@@ -45,3 +45,15 @@ tests/test_util_io.py.
 - `pytest -q`: 15 passed.
 
 READY_FOR_VERIFICATION: T01
+
+VERIFIED_PASS: T01 — Checked config.py (DATA_DIR/OUT_DIR, STAGE_FILES for all 6
+stages, HTTP_RATE_LIMIT=2, PER_HOST_DELAY=1.0, HTTP_TIMEOUT=10, RETRY_MAX=5,
+MCP_SCANNER_PATH env-overridable, user_agent_for raising ValueError without '@'
+and no default contact/UA constant), util_net.py (retry_with_backoff with
+injectable sleep, TokenBucket async context manager with injectable
+time_fn/sleep_fn), util_io.py (write_stage atomic temp-then-rename with
+cleanup on failure, read_jsonl/append_jsonl round-trip, missing-file ->
+[]), and .gitignore (data/, out/, *.jsonl, .env, __pycache__). Ran `python -m
+pytest -q`: 15 passed, offline, no live network/sleep/subprocess. All 5
+acceptance criteria verified directly against source and fixtures. Set
+passes:true for T01 in prd.json.

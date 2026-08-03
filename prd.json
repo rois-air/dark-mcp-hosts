@@ -110,7 +110,7 @@
         "WHEN write_stage is interrupted mid-write, THEN the destination file is never left partially written",
         "WHEN append_jsonl adds a record then read_jsonl reads the file, THEN every appended record round-trips"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T02",
