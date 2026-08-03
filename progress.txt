@@ -115,3 +115,92 @@ Streaming confirmed (`for line in f`, no full-file list-of-parsed-lines).
 Both .json.gz (gzip.open) and plain .json paths supported. Ran `python -m
 pytest -q`: 21 passed (offline, 0.09s, no network/sleep/subprocess). Set
 passes:true for T02 in prd.json.
+
+---
+
+## T03 - Stage 2 - MCP probe with full raw capture (the MCP-Scanner seam)
+
+### What was implemented
+- `darkhosts/stages/s2_probe.py` — owns the DNS + HTTP walk; imports only
+  MCP-Scanner's pure grading logic (`fingerprint_headers`, `best_tier`,
+  `parse_sse_json`, plus `MCP_PATHS`/`MCP_ACCEPT`/`MCP_PROTOCOL_VERSION`)
+  and its candidate-host/URL construction (`MCPServerScanner.candidate_hosts`
+  / `.base_url`), via a guarded `sys.path` insertion at `MCP_SCANNER_PATH`
+  that raises a clear `RuntimeError` if the path is missing or the import
+  fails — never a bare `ModuleNotFoundError`.
+- Per seed target: resolves each candidate host's A/AAAA/CNAME chain
+  (`resolve_host`, mirrors mcprecon's stage3_dns retry/backoff shape) and
+  writes a single `layer_reached="dns"` capture (path/method both `None`)
+  when the host doesn't resolve — HTTP is only attempted once `dns.status
+  == "OK"`.
+- For a resolving host, walks `MCP_PATHS` doing a bare GET (graded like
+  MCP-Scanner's `check_mcp_get`, off the same 2048-byte-capped body used
+  for `body_snippet` — no second full-body request); if not high-tier and
+  the GET actually reached HTTP, follows with an `initialize` POST (graded
+  like `check_jsonrpc_endpoint`). A connection that failed before HTTP
+  (tcp/tls layer) skips the POST — retrying the same dead endpoint teaches
+  nothing. The walk stops the whole target the moment any capture grades
+  `tier == "high"` (mirrors MCP-Scanner's own early-exit); a target that
+  never lights up gets the full walk so a dark verdict has real evidence.
+- Every capture (hit or miss) is appended to `data/02_captures.jsonl`
+  immediately via `append_jsonl`, flat-keyed by `(ip, port, host, path,
+  method)`. On resume, `read_jsonl(output_path)` seeds `existing_by_key` +
+  a `(ip,port,host)->dns_result` cache so neither DNS nor HTTP is re-issued
+  for anything already on record (a cached miss for a host short-circuits
+  that host entirely on the next run).
+- Throttling: a shared `TokenBucket(HTTP_RATE_LIMIT)` wraps every real
+  request, plus an explicit `sleep_fn(PER_HOST_DELAY)` before every request
+  to the same host after the first live one made *this run* (cached/skipped
+  requests don't count) — same shape as MCP-Scanner's own per-host spacing.
+  Every request carries `config.user_agent_for(contact)`; `run()` raises
+  `ValueError` before touching the network if `--contact` is missing.
+- `tests/test_s2_probe.py` — inline `FakeResolver`/`FakeClient` (no files
+  under `tests/fixtures/`, same precedent as T02's inline gzip fixtures):
+  one alive target (FastMCP-style 406 + `mcp-session-id`, 3000-byte body)
+  and one NXDOMAIN target. Covers: one capture line per attempt including
+  the DNS miss; high-tier grading + early-exit (exactly one GET issued,
+  asserted via the fake client's call log); NXDOMAIN → single
+  `layer_reached="dns"` capture; body cap at 2048; headers carried
+  verbatim; a second `run()` against the same output file with fakes whose
+  plans are *empty* (would KeyError/raise if anything were re-probed) making
+  zero calls and adding zero new lines; missing `--contact` raises before
+  any fake is touched.
+
+### Files changed
+Added: darkhosts/stages/s2_probe.py, tests/test_s2_probe.py.
+
+### Learnings
+- `MCPServerScanner.__init__` (mcp_scanner.py:277-278) does filesystem I/O
+  at construction — `os.makedirs(f'mcp_scan_results_{timestamp}')` in the
+  CWD — even though the PRD's "construction must do no I/O" claim is true
+  for *network* I/O (confirmed: `shodan.Shodan.__init__` only sets
+  attributes, no request). Left uncaught this would litter
+  `mcp_scan_results_dark-mcp-hosts/` into the repo root on every stage-2
+  run/test. Fixed by building the one shared scanner instance inside a
+  `tempfile.TemporaryDirectory()` with a chdir-there/chdir-back (`_new_scanner`
+  in s2_probe.py) — the directory it creates lands in the tempdir and is
+  discarded; we only ever call its pure methods (`candidate_hosts`,
+  `base_url`) afterward, which don't touch `self.output_dir`. Verified no
+  `mcp_scan_results_*` directory appears after running the suite.
+- Deliberately deviated from MCP-Scanner's own ladder in two ways, both
+  footprint-reducing and consistent with CLAUDE.md's throttle/minimal-
+  footprint stance rather than MCP-Scanner's general-scanner posture:
+  (1) skip the `initialize` POST when the GET never reached the HTTP layer
+  (tcp/tls-level failure) — MCP-Scanner retries it anyway since its
+  `check_mcp_get` swallows exceptions internally; (2) fold the "content GET"
+  lane (MCP-Scanner's `check_http_content`, a second full GET to hunt
+  keywords in HTML) into grading the *same* GET response's already-captured
+  2048-byte body instead of issuing a second live request — nothing in the
+  acceptance criteria required a byte-for-byte replay of MCP-Scanner's
+  request count, and one fewer live request per miss matters at
+  seed-list scale.
+- `capture.dns` intentionally matches the PRD's documented shape exactly
+  (`status`/`a`/`aaaa`/`cname_chain`, no extra field) — a dangling CNAME's
+  final hop not resolving already surfaces as `a`/`aaaa` staying empty
+  (a plain A/AAAA query auto-chases the CNAME chain), so stage 4's future
+  DANGLING_CNAME check can read `cname_chain` truthy + `status != OK`
+  straight off this file with zero network, no `cname_target_resolves`
+  field needed.
+- `python -m pytest -q`: 28 passed (21 prior + 7 new), offline, 0.38s.
+
+READY_FOR_VERIFICATION: T03

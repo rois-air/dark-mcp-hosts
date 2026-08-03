@@ -17,3 +17,14 @@ READY_FOR_VERIFICATION: T02
   committed: 63d0645  feat: T02 - implementer work (orchestrated)
 -- VERIFIER --
 T02 verified — all 4 acceptance criteria PASS against actual source, `pytest -q` green (21 passed, offline). Updated `passes: true` in prd.json and appended `VERIFIED_PASS: T02` to progress.txt.
+  committed: 1e6cf40  chore: verify T02 passes acceptance criteria
+  -> T02 PASSED (2/11)
+
+======== Iter 3 — story T03 (2/11 done, retry 0) ========
+-- IMPLEMENTER --
+
+- `darkhosts/stages/s2_probe.py`: owns the DNS + HTTP walk, importing only MCP-Scanner's pure grading functions and host/URL construction via a guarded `sys.path` insertion. Resolves DNS per candidate host, only probes HTTP if it resolves, walks `MCP_PATHS` with GET (+ conditional initialize POST), grades tier via the imported graders, and persists every attempt — including misses — as one JSONL line, resumable by `(ip,port,host,path,method)` key.
+- Found and worked around an undocumented side effect: `MCPServerScanner.__init__` does `os.makedirs()` on construction — fixed by building the scanner inside a temp cwd.
+- `tests/test_s2_probe.py`: 7 new offline tests covering all 5 acceptance criteria (one-line-per-attempt, high-tier grading + NXDOMAIN miss, resume/no-reissue, body cap, verbatim headers).
+
+Full suite: 28 passed, offline, 0.38s. Progress logged and `READY_FOR_VERIFICATION: T03` appended — not setting `passes:true` per implementer instructions.
