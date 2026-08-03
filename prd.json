@@ -219,7 +219,7 @@
         "WHEN RDAP is unavailable / the TLD has no RDAP / a network error occurs, THEN lookup returns INCONCLUSIVE (never UNREGISTERED)",
         "No real network occurs in tests (transport injected)"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T07",

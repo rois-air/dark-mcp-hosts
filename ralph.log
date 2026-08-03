@@ -55,3 +55,6 @@ T05 verified and passed all 4 acceptance criteria — `prd.json` updated with `p
 ======== Iter 6 — story T06 (5/11 done, retry 0) ========
 -- IMPLEMENTER --
 T06 (RDAP registration lookup) implemented: `darkhosts/rdap.py` exposes an async `lookup(registrable_domain, client, contact, bootstrap=None, bucket=None)` returning `REGISTERED`/`UNREGISTERED`/`INCONCLUSIVE`, resolving the TLD's RDAP base via IANA's bootstrap registry, using the injected async client + throttle + contact User-Agent. `python -m pytest -q`: 50 passed, fully offline. Progress.txt updated with `READY_FOR_VERIFICATION: T06`; `passes` left `false` for the verifier.
+  committed: 1cc8b54  feat: T06 - implementer work (orchestrated)
+-- VERIFIER --
+T06 (RDAP registration lookup) passes all 4 acceptance criteria — full suite green at 50 tests, fully offline. Set `passes:true` in prd.json and appended VERIFIED_PASS to progress.txt.

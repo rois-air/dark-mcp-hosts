@@ -436,3 +436,23 @@ Added: darkhosts/rdap.py, tests/test_rdap.py.
 - `python -m pytest -q`: 50 passed (43 prior + 7 new), offline, 0.44s.
 
 READY_FOR_VERIFICATION: T06
+
+VERIFIED_PASS: T06 — Checked darkhosts/rdap.py directly against all 4 acceptance
+criteria: 404 -> UNREGISTERED (line 61-62, test_404_is_unregistered also asserts
+the exact queried URL); 200 -> REGISTERED (line 63-64, test_200_is_registered);
+INCONCLUSIVE (never UNREGISTERED) covers three distinct paths — unsupported TLD
+(_base_url_for_tld returns None, zero HTTP calls made, verified by
+test_unsupported_tld_is_inconclusive_never_unregistered asserting
+client.calls == []), non-200/404 status (test_other_status_is_inconclusive, 500),
+and any raised exception (test_network_error_is_inconclusive_never_unregistered,
+plus bootstrap-fetch failure at line 48-49); no real network in any test — every
+test injects a fake client (FakeClient/BootstrapClient/BoomClient/ExplodingClient)
+and a NoThrottle fake bucket, confirmed no httpx.AsyncClient or socket is ever
+constructed. Adversarial checks beyond the implementer's notes: confirmed
+TokenBucket(config.HTTP_RATE_LIMIT) (the default bucket path) is never exercised
+in tests since every test injects its own bucket; confirmed user_agent_for raises
+ValueError for a contact without '@' before any request
+(test_contact_without_at_raises_before_any_request uses an ExplodingClient that
+would fail the test if called). Ran `python -m pytest -q`: 50 passed, 0.42s, fully
+offline (test_no_network_at_import.py included and green). Set passes:true for
+T06 in prd.json.
