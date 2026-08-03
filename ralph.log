@@ -14,3 +14,6 @@ T01 verified and marked passing: all 5 acceptance criteria hold against the actu
 T02 (Stage 1 seed) is implemented: `darkhosts/stages/s1_seed.py` streams a shodan-download NDJSON export (gzipped or plain), dedupes by `(ip, port)`, skips malformed lines, and writes seed records with `hostnames`/`ssl` preserved unchanged plus the fixed `baseline_evidence`. Added `tests/test_s1_seed.py` with inline-generated fixtures. Full suite: 21 passed, offline. Logged a note in progress.txt for T03 about the `ip` vs `ip_str` field name mismatch it'll need to bridge when calling MCP-Scanner's graders.
 
 READY_FOR_VERIFICATION: T02
+  committed: 63d0645  feat: T02 - implementer work (orchestrated)
+-- VERIFIER --
+T02 verified — all 4 acceptance criteria PASS against actual source, `pytest -q` green (21 passed, offline). Updated `passes: true` in prd.json and appended `VERIFIED_PASS: T02` to progress.txt.

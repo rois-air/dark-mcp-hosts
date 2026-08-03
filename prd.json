@@ -131,7 +131,7 @@
         "WHEN a record has hostnames and an ssl.cert subtree, THEN both survive into the seed record unchanged",
         "Every seed record carries baseline_evidence = 'medium: banner session-id leak'"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T03",

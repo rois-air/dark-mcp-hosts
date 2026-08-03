@@ -104,3 +104,14 @@ Added: darkhosts/stages/s1_seed.py, tests/test_s1_seed.py.
 - `python -m pytest -q`: 21 passed (15 from T01 + 6 new), offline.
 
 READY_FOR_VERIFICATION: T02
+
+VERIFIED_PASS: T02 — Checked darkhosts/stages/s1_seed.py directly against
+all 4 acceptance criteria: dedup by (ip,port) via a `seen` dict keyed on
+(str(ip), port) with first-occurrence-wins (line 49-58); malformed JSON
+lines and lines missing ip/port are caught and counted via `malformed`,
+never raise; hostnames and ssl subtree copied verbatim (rec.get("hostnames"),
+rec.get("ssl")); baseline_evidence hardcoded to the exact required string.
+Streaming confirmed (`for line in f`, no full-file list-of-parsed-lines).
+Both .json.gz (gzip.open) and plain .json paths supported. Ran `python -m
+pytest -q`: 21 passed (offline, 0.09s, no network/sleep/subprocess). Set
+passes:true for T02 in prd.json.
