@@ -296,3 +296,56 @@ value-equality via read_stage. Ran `python -m pytest -q`: 35 passed, 0.36s, full
 offline (no network/sleep/subprocess — stage 3 is pure over an already-captured
 file, no injected seams needed). No dry-run applicable yet (s6_output not built).
 Set passes:true for T04 in prd.json.
+
+---
+
+## T05 - Provider fingerprint database + matcher
+
+### What was implemented
+- `darkhosts/platforms.json` — vendored verbatim from
+  `/data/dev/dark-mcp-domains/mcprecon/fingerprints.json` (58 platform
+  records: `platform`, `cname_patterns`, `body_fingerprint`, `confirmation`,
+  `vulnerable`, `caveat`). Every `not_claimable`/`manual` record already has
+  `vulnerable: false` in the source DB, matching the "never claim a
+  non-claimable platform vulnerable" requirement with zero edits needed.
+- `darkhosts/platforms.py` — `match_cname(target)` (glob match against
+  `cname_patterns`, first hit wins) and `match_body(text)` (substring match
+  against `body_fingerprint`, returns `(platform, snippet)` or `(None,
+  None)`), a near-verbatim port of mcprecon's `fingerprints.py` (same
+  docstring explaining the `confirmation` taxonomy), just repointed at
+  `platforms.json` and `darkhosts/`.
+- `tests/fixtures/http_bodies/` — three small fixture bodies written by hand
+  (Vercel 404, S3 `NoSuchBucket` XML, Fastly unknown-domain page), each
+  containing its platform's exact `body_fingerprint` substring, used to
+  exercise both the CNAME lane and the body lane against the same expected
+  platform per the acceptance criteria's explicit fixture-directory path.
+- `tests/test_platforms.py` — vulnerable-CNAME match, not_claimable-body
+  match (`vulnerable=False`), the three fixture bodies matching on both
+  lanes, every `not_claimable`/`manual` record asserted `vulnerable=False`
+  across the whole DB, every record has the required key set, JSON loads
+  without error, and a no-network-in-source guard mirroring mcprecon's.
+
+### Files changed
+Added: darkhosts/platforms.json, darkhosts/platforms.py,
+tests/test_platforms.py, tests/fixtures/http_bodies/vercel_404.html,
+tests/fixtures/http_bodies/s3_no_bucket.xml,
+tests/fixtures/http_bodies/fastly_unknown_domain.html.
+
+### Learnings
+- mcp-graveyard (named in the PRD as a second source to fold platform
+  coverage from) does not exist anywhere under `/data/dev` in this
+  environment (`find / -iname '*graveyard*'` turns up nothing) — only
+  mcprecon's fingerprints.json was available to vendor from. Proceeded with
+  mcprecon's DB alone (58 platforms, already covers the well-known
+  can-i-take-over-xyz set including the not_claimable/manual/target_nxdomain
+  lanes) rather than fabricating graveyard-sourced entries; a future
+  iteration with access to mcp-graveyard can extend platforms.json in place
+  without touching platforms.py.
+- Kept platforms.py byte-for-byte close to mcprecon's fingerprints.py
+  (same two functions, same behavior) since CLAUDE.md names mcprecon's
+  `fingerprints.json` as the template to mirror and there was no reason to
+  deviate — this project's `match_cname`/`match_body` API is exactly what
+  T07 (stage 4 takeover) will need to call.
+- `python -m pytest -q`: 43 passed (35 prior + 8 new), offline, 0.42s.
+
+READY_FOR_VERIFICATION: T05

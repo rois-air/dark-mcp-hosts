@@ -40,3 +40,9 @@ T04 (Stage 3 — classify live vs dark) is implemented: `darkhosts/stages/s3_cla
   committed: 8c13641  feat: T04 - implementer work (orchestrated)
 -- VERIFIER --
 T04 verified: all 6 acceptance criteria pass, 35 tests green offline. `prd.json` set `passes:true` for T04 and `progress.txt` updated with `VERIFIED_PASS: T04`.
+  committed: 6eedda6  chore: verify T04 passes acceptance criteria
+  -> T04 PASSED (4/11)
+
+======== Iter 5 — story T05 (4/11 done, retry 0) ========
+-- IMPLEMENTER --
+Implemented **T05 — Provider fingerprint database + matcher**: vendored `darkhosts/platforms.json` (58 platforms from mcprecon's fingerprints.json — mcp-graveyard wasn't available anywhere in this environment, noted in progress.txt), `darkhosts/platforms.py` with `match_cname`/`match_body`, and fixture bodies + tests under `tests/fixtures/http_bodies/`. `pytest -q`: 43 passed, offline. Appended notes to progress.txt and signaled `READY_FOR_VERIFICATION: T05`. Not setting `passes:true` — that's the verifier's job.
