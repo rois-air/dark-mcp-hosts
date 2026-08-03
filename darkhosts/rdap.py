@@ -13,7 +13,26 @@ REGISTERED = "REGISTERED"
 UNREGISTERED = "UNREGISTERED"
 INCONCLUSIVE = "INCONCLUSIVE"
 
-BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.rdap.json"
+BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
+
+
+async def fetch_bootstrap(client, contact, bucket=None):
+    """Fetch the IANA RDAP bootstrap registry ONCE so many lookups can share it.
+
+    Returns the parsed registry, or {} on any failure (every lookup then resolves
+    INCONCLUSIVE — never a false UNREGISTERED). Fetch this at the top of a batch
+    and pass it into lookup(bootstrap=...) so the registry isn't re-fetched per
+    domain.
+    """
+    bucket = bucket or TokenBucket(config.HTTP_RATE_LIMIT)
+    headers = {"User-Agent": config.user_agent_for(contact)}
+    try:
+        async with bucket:
+            resp = await client.get(BOOTSTRAP_URL, headers=headers)
+        resp.raise_for_status()
+        return resp.json()
+    except Exception:
+        return {}
 
 
 def _base_url_for_tld(tld, bootstrap):

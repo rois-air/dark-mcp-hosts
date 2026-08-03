@@ -30,8 +30,18 @@ def user_agent_for(contact: str) -> str:
     return USER_AGENT_TEMPLATE.format(contact=contact)
 
 
-HTTP_RATE_LIMIT = 2  # requests/sec, global throttle
+# Global egress cap. Politeness to any single victim is enforced by PER_HOST_DELAY
+# + one-request-per-host-at-a-time, NOT by this number; since a census spreads load
+# across thousands of distinct hosts, the global cap can be high without hammering
+# anyone. Keep it >= PROBE_CONCURRENCY so the bucket isn't the bottleneck.
+HTTP_RATE_LIMIT = 40  # requests/sec, global throttle
+# Distinct targets probed concurrently. Each target still walks its own host
+# sequentially with PER_HOST_DELAY, so no single host sees concurrent requests.
+PROBE_CONCURRENCY = 25
 PER_HOST_DELAY = 1.0  # seconds, minimum gap between requests to the same host
+# Concurrent `claude` subprocesses in the LLM stage. Each is a heavyweight CLI
+# process, so keep this modest; the calls are blocking I/O parallelised by threads.
+LLM_CONCURRENCY = 1
 HTTP_TIMEOUT = 10  # seconds
 RETRY_MAX = 5
 MCP_SCANNER_PATH = os.environ.get("MCP_SCANNER_PATH", "/data/dev/MCP-Scanner")

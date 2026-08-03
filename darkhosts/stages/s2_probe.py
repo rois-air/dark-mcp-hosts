@@ -380,12 +380,25 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
     if owns_client:
         client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT)
 
-    async def _main():
-        try:
-            for seed in seed_records:
+    # Probe distinct targets concurrently; the semaphore bounds fan-out. Appends
+    # and the shared dedup dicts carry no `await`, so within one event loop they are
+    # atomic — no lock needed. Per-target errors are isolated so one bad host cannot
+    # abort a census of thousands.
+    sem = asyncio.Semaphore(config.PROBE_CONCURRENCY)
+
+    async def _one(seed):
+        async with sem:
+            try:
                 await _probe_target(seed, scanner, mcp_scanner, resolver, client,
                                      bucket, user_agent, sleep_fn, output_path,
                                      existing_by_key, dns_cache)
+            except Exception:
+                logger.exception("probe failed for %s:%s",
+                                 seed.get("ip"), seed.get("port"))
+
+    async def _main():
+        try:
+            await asyncio.gather(*(_one(s) for s in seed_records))
         finally:
             if owns_client:
                 await client.aclose()

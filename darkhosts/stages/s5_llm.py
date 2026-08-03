@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 from .. import config
 from ..util_io import read_jsonl, read_stage, write_stage
@@ -138,7 +139,10 @@ def run(input_path=None, captures_path=None, verdicts_path=None, seed_path=None,
 
     existing_by_hash = {r["input_hash"]: r for r in _read_stage_or_empty(output_path)}
 
-    results = []
+    # Partition targets into cached passthroughs and records needing a fresh
+    # verdict, preserving state order via positional slots.
+    slots = []
+    todo = []
     for record in state:
         if record["resolution_status"] not in TARGET_STATUSES:
             continue
@@ -148,23 +152,45 @@ def run(input_path=None, captures_path=None, verdicts_path=None, seed_path=None,
         facts = _facts_for(record, captures, seed_by_target, verdict_by_target)
         input_hash = _input_hash(facts)
 
+        idx = len(slots)
+        slots.append(None)
         cached = existing_by_hash.get(input_hash)
         if cached is not None and not force:
-            results.append(cached)
-            continue
+            slots[idx] = cached
+        else:
+            todo.append((idx, ip, port, input_hash, facts))
 
-        llm = verdict_fn(facts)
-        results.append({
-            "ip": ip,
-            "port": port,
-            "input_hash": input_hash,
-            "llm": {
+    def _compute(item):
+        idx, ip, port, input_hash, facts = item
+        try:
+            llm = verdict_fn(facts)
+            out = {
                 "is_plausibly_mcp": llm["is_plausibly_mcp"],
                 "relevance_reason": llm["relevance_reason"],
                 "priority": llm["priority"],
                 "one_line_verdict": llm["one_line_verdict"],
-            },
-        })
+            }
+        except Exception as exc:  # one bad LLM call must not abort the batch
+            out = {
+                "is_plausibly_mcp": None,
+                "relevance_reason": f"llm error: {exc.__class__.__name__}",
+                "priority": "low",
+                "one_line_verdict": "LLM verdict unavailable",
+            }
+        return idx, {"ip": ip, "port": port, "input_hash": input_hash, "llm": out}
 
-    write_stage(output_path, results)
-    return results
+    # verdict_fn calls are independent blocking subprocesses; run them in a small
+    # thread pool. Cached-only runs skip the pool entirely.
+    if todo:
+        done = 0
+        with ThreadPoolExecutor(max_workers=config.LLM_CONCURRENCY) as pool:
+            for idx, rec in pool.map(_compute, todo):
+                slots[idx] = rec
+                done += 1
+                # Checkpoint completed slots so a mid-run failure (e.g. quota) is
+                # resumable and progress is observable; input_hash makes it idempotent.
+                if done % 25 == 0:
+                    write_stage(output_path, [s for s in slots if s is not None])
+
+    write_stage(output_path, slots)
+    return slots

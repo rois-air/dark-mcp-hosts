@@ -150,7 +150,12 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
 
     async def _main():
         verdicts = []
+        nonlocal rdap_bootstrap
         try:
+            # Fetch the IANA RDAP bootstrap once for the whole batch (live runs pass
+            # None); without this the RDAP_UNREGISTERED lane never resolves a registry.
+            if rdap_bootstrap is None:
+                rdap_bootstrap = await rdap.fetch_bootstrap(client, contact, bucket)
             for record in state:
                 if record["resolution_status"] not in DARK_STATUSES:
                     continue
