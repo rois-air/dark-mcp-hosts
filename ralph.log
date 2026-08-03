@@ -100,3 +100,6 @@ T10 verified — all 4 acceptance criteria pass, full suite green (69 passed, of
 ======== Iter 11 — story T11 (10/11 done, retry 0) ========
 -- IMPLEMENTER --
 Implemented T11: added `tests/test_detection_only.py` (8 passing tests enforcing the detection-only boundary at the source level), `README.md`, and `requirements.txt`. Full suite: 77 passed, offline. Dry-run verified end to end. Logged to progress.txt and signaled `READY_FOR_VERIFICATION: T11`.
+  committed: f248706  feat: T11 - implementer work (orchestrated)
+-- VERIFIER --
+T11 verified and passed — all four acceptance criteria hold up under an adversarial check (non-vacuous detection-only scanner, outbound primitives correctly confined, README accurate, requirements.txt installable), and a real unmocked `--dry-run` produced clean output. Set `passes:true` for T11 in prd.json and appended VERIFIED_PASS to progress.txt. All 11 stories now pass with pytest green (77/77) — the PRD's exit condition is met.

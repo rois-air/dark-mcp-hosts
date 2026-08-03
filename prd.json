@@ -327,7 +327,7 @@
         "README documents the detection-only boundary, the run command with --contact, and the before-you-disclose caveats",
         "requirements.txt is present and installable"
       ],
-      "passes": false
+      "passes": true
     }
   ]
 }

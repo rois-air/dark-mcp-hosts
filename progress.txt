@@ -1024,3 +1024,39 @@ Added: tests/test_detection_only.py, README.md, requirements.txt.
 - `python -m pytest -q`: 77 passed (69 prior + 8 new), offline, 1.14s.
 
 READY_FOR_VERIFICATION: T11
+
+VERIFIED_PASS: T11 — Checked tests/test_detection_only.py, README.md, and
+requirements.txt directly against all 4 acceptance criteria and ran the real
+suite: (1) test_detection_only passes and is provably non-vacuous —
+test_action_verb_scan_would_fail_if_one_were_added feeds the scanner a
+fabricated `register_domain(`/`claim_bucket(` call and asserts it IS flagged,
+while RDAP status labels (`RDAP_UNREGISTERED`, `rdap.UNREGISTERED`, no
+trailing paren) are NOT; independently grepped
+darkhosts/*.py + darkhosts/stages/*.py for
+`\b(register|claim|purchase|provision|buy)[a-zA-Z_]*\(` — zero hits, matching
+the test's own conclusion; also independently verified the primitive
+allow-list (httpx.AsyncClient(/client.get(/client.post(/resolver.resolve(/
+subprocess.run) against a fresh grep of the whole package — every occurrence
+lines up exactly with the files test_detection_only.py hardcodes as owning
+that lane (s2_probe.py: DNS+GET+POST+client construction; s4_takeover.py:
+one confirming GET+client construction; rdap.py: GET; s5_llm.py: subprocess),
+no leaks. (2) test_no_network_at_import.py still present and green. (3) read
+README.md as a first-time reader: detection-only boundary up top with the
+bounded footprint list, `pip install` + `--contact` run command, full stage
+table, all 6 resolution-status meanings, all 3 verdict-method meanings, and
+a "before you disclose" section matching CLAUDE.md/PRD's three caveats
+(RDAP INCONCLUSIVE not safe to ignore, DEAD_A_RECORD needs a second look,
+confirm every purchasable domain with the registrar) — no gaps. (4) `python
+-m pip install --dry-run -r requirements.txt` succeeds (httpx, dnspython
+already satisfied); requirements.txt's claude-CLI note is a full-line
+comment (pip-safe). Ran `python -m pytest -q`: 77 passed, 1.02s, fully
+offline. Adversarial check beyond the implementer's notes: deleted
+data/+out/ and ran `python -m darkhosts --contact you@example.org --dry-run`
+for real (unmocked) end to end — funnel log line printed, 2 candidates in
+out/candidates.csv, no duplicate targets, every row has a resolution_status,
+the DANGLING_CNAME/Amazon-S3 row (verdict_takeoverable=True) sorts ahead of
+the ALIVE_MCP row (tracked, blank verdict columns, not dropped), both rows
+carry distinct LLM fields; `git status --short` afterward shows only the
+pre-existing ralph.log diff — data/ and out/ stay untracked/gitignored, no
+secrets or captures leaked into git. Set passes:true for T11 in prd.json.
+All 11 stories now pass; pytest is green (77/77) — exit condition met.
