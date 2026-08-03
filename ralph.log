@@ -49,3 +49,9 @@ Implemented **T05 — Provider fingerprint database + matcher**: vendored `darkh
   committed: 5fac71e  feat: T05 - implementer work (orchestrated)
 -- VERIFIER --
 T05 verified and passed all 4 acceptance criteria — `prd.json` updated with `passes:true` and `progress.txt` has the `VERIFIED_PASS: T05` entry.
+  committed: 09eeefa  chore: verify T05 passes acceptance criteria
+  -> T05 PASSED (5/11)
+
+======== Iter 6 — story T06 (5/11 done, retry 0) ========
+-- IMPLEMENTER --
+T06 (RDAP registration lookup) implemented: `darkhosts/rdap.py` exposes an async `lookup(registrable_domain, client, contact, bootstrap=None, bucket=None)` returning `REGISTERED`/`UNREGISTERED`/`INCONCLUSIVE`, resolving the TLD's RDAP base via IANA's bootstrap registry, using the injected async client + throttle + contact User-Agent. `python -m pytest -q`: 50 passed, fully offline. Progress.txt updated with `READY_FOR_VERIFICATION: T06`; `passes` left `false` for the verifier.

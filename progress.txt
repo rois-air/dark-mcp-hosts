@@ -367,3 +367,72 @@ confirmation in {not_claimable, manual} have vulnerable=true across all 58
 records (not just the DB-wide test's assumption). Ran `python -m pytest -q`:
 43 passed, 0.40s, fully offline (no network/sleep/subprocess in platforms.py or
 test_platforms.py). Set passes:true for T05 in prd.json.
+
+---
+
+## T06 - RDAP registration lookup
+
+### Verification plan (one sentence per acceptance criterion)
+- 404 -> UNREGISTERED: inject a fake async client returning a 404 response
+  for the registry's `/domain/...` URL and assert `rdap.lookup` returns
+  `rdap.UNREGISTERED`.
+- 200 -> REGISTERED: same shape with a 200 response, assert `REGISTERED`.
+- RDAP unavailable / TLD has no RDAP / network error -> INCONCLUSIVE (never
+  UNREGISTERED): assert an empty bootstrap registry (no service listed for
+  the TLD) short-circuits to `INCONCLUSIVE` with zero HTTP calls, a non-
+  200/404 status (500) maps to `INCONCLUSIVE`, and a client that raises
+  (`ConnectionError`) also maps to `INCONCLUSIVE`.
+- No real network occurs in tests: every test injects a fake async client
+  (no `httpx.AsyncClient`/socket ever constructed) and a `NoThrottle` fake
+  in place of `TokenBucket`, so nothing sleeps on real time or hits a real
+  socket either.
+
+### What was implemented
+- `darkhosts/rdap.py` — `lookup(registrable_domain, client, contact,
+  bootstrap=None, bucket=None)`, an async function (matching stage 2's
+  `httpx.AsyncClient`-injected style rather than mcprecon's sync
+  `requests`-based `RdapClient` class). Resolves the TLD's RDAP base URL
+  from the IANA `dns.rdap.json` bootstrap registry (fetched via the
+  injected `client` and cacheable by the caller across many lookups by
+  passing the same `bootstrap` dict back in — T07 will fetch it once per
+  stage-4 run), and only queries that registry's `/domain/{registrable_domain}`
+  endpoint if a base URL exists for the TLD. 404 -> `UNREGISTERED`, 200 ->
+  `REGISTERED`, anything else (unsupported TLD, non-200/404 status, or any
+  exception) -> `INCONCLUSIVE`, never `UNREGISTERED`. Every request goes
+  through `config.user_agent_for(contact)` (raises `ValueError` before any
+  request for a contact without '@') and an injected `TokenBucket`-shaped
+  `bucket` async context manager for throttling.
+- `tests/test_rdap.py` — fake async client + `NoThrottle` bucket fixture,
+  covering: 404/200 mapping, an empty bootstrap registry short-circuiting
+  to INCONCLUSIVE with zero HTTP calls, a non-200/404 status, a raising
+  client, fetching the bootstrap itself via the injected client when
+  omitted (asserts both URLs called in order), and the missing-'@'-contact
+  ValueError firing before any request (client that would raise if called).
+
+### Files changed
+Added: darkhosts/rdap.py, tests/test_rdap.py.
+
+### Learnings
+- Deliberately did NOT port mcprecon's `RdapClient` class (sync
+  `requests` + instance-level per-registrable-domain cache + `tldextract`
+  eTLD+1 computation) even though CLAUDE.md names mcprecon's `rdap.py` as
+  a rough template. Two reasons: (1) T06's requirement text explicitly
+  specifies `lookup(registrable_domain)` — the eTLD+1 computation is left
+  to the caller (T07, which already needs the final CNAME target /
+  hostname to compute it from), so rdap.py doesn't need `tldextract` as a
+  new dependency at all; (2) this project's established async style
+  (`httpx.AsyncClient` + `TokenBucket`, see s2_probe.py) is a better fit
+  than mcprecon's sync `requests` + manual `time.sleep` throttle. No
+  internal caching either — T06's acceptance criteria never require it
+  (unlike mcprecon's "ten subdomains cost one request" test), and a
+  stateless function is simpler; T07 can hold its own `bootstrap` dict
+  across a whole stage-4 run to avoid re-fetching it per candidate, which
+  covers the same real-world throttling concern without adding cache
+  state inside rdap.py itself.
+- `tld = registrable_domain.rsplit(".", 1)[-1]` intentionally mirrors
+  mcprecon's own tld-from-eTLD+1 split (e.g. "co.uk" -> "uk"), which
+  matches how IANA's bootstrap registry keys services (single-label TLDs,
+  even for domains under multi-label public suffixes like ".co.uk").
+- `python -m pytest -q`: 50 passed (43 prior + 7 new), offline, 0.44s.
+
+READY_FOR_VERIFICATION: T06
