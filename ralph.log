@@ -46,3 +46,6 @@ T04 verified: all 6 acceptance criteria pass, 35 tests green offline. `prd.json`
 ======== Iter 5 — story T05 (4/11 done, retry 0) ========
 -- IMPLEMENTER --
 Implemented **T05 — Provider fingerprint database + matcher**: vendored `darkhosts/platforms.json` (58 platforms from mcprecon's fingerprints.json — mcp-graveyard wasn't available anywhere in this environment, noted in progress.txt), `darkhosts/platforms.py` with `match_cname`/`match_body`, and fixture bodies + tests under `tests/fixtures/http_bodies/`. `pytest -q`: 43 passed, offline. Appended notes to progress.txt and signaled `READY_FOR_VERIFICATION: T05`. Not setting `passes:true` — that's the verifier's job.
+  committed: 5fac71e  feat: T05 - implementer work (orchestrated)
+-- VERIFIER --
+T05 verified and passed all 4 acceptance criteria — `prd.json` updated with `passes:true` and `progress.txt` has the `VERIFIED_PASS: T05` entry.

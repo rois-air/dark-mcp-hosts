@@ -349,3 +349,21 @@ tests/fixtures/http_bodies/fastly_unknown_domain.html.
 - `python -m pytest -q`: 43 passed (35 prior + 8 new), offline, 0.42s.
 
 READY_FOR_VERIFICATION: T05
+
+VERIFIED_PASS: T05 — Checked darkhosts/platforms.json and darkhosts/platforms.py
+directly against all 4 acceptance criteria: match_cname("foo.vercel.app") returns
+the Vercel record with vulnerable=true (glob match via fnmatch.fnmatch); match_body
+on the Fastly not_claimable body returns vulnerable=false; all three shipped
+fixtures under tests/fixtures/http_bodies/ (vercel_404.html, s3_no_bucket.xml,
+fastly_unknown_domain.html) manually inspected and confirmed to contain their
+platform's exact body_fingerprint substring, and their paired CNAME targets match
+the same platform's cname_patterns glob; platforms.json loads as valid JSON (58
+records) and every record has all 6 required keys (programmatically verified, not
+just the tested sample). Adversarial checks beyond the implementer's notes:
+confirmed platforms.json is byte-identical to
+/data/dev/dark-mcp-domains/mcprecon/fingerprints.json (diff clean — no silent
+edits during vendoring), and programmatically confirmed zero records with
+confirmation in {not_claimable, manual} have vulnerable=true across all 58
+records (not just the DB-wide test's assumption). Ran `python -m pytest -q`:
+43 passed, 0.40s, fully offline (no network/sleep/subprocess in platforms.py or
+test_platforms.py). Set passes:true for T05 in prd.json.

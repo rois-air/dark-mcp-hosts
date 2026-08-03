@@ -199,7 +199,7 @@
         "WHEN the shipped fixture bodies under tests/fixtures/http_bodies/ are matched, THEN they map to the expected platforms on both the CNAME and body lanes",
         "platforms.json is valid JSON and every record has all required keys"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T06",
