@@ -67,3 +67,9 @@ T07 (stage 4 takeover verdict) is implemented: `darkhosts/stages/s4_takeover.py`
   committed: 2239ba9  feat: T07 - implementer work (orchestrated)
 -- VERIFIER --
 T07 verified PASS — all 5 acceptance criteria confirmed against the actual code (`s4_takeover.py`) and a green, fully offline 56-test suite. `prd.json` now has `passes:true` for T07, and `progress.txt` has the VERIFIED_PASS entry with details. Next story in line is T08 (LLM judgment layer).
+  committed: f1f5185  chore: verify T07 passes acceptance criteria
+  -> T07 PASSED (7/11)
+
+======== Iter 8 — story T08 (7/11 done, retry 0) ========
+-- IMPLEMENTER --
+T08 (Stage 5 - LLM judgment layer) is implemented: `darkhosts/stages/s5_llm.py` processes the dark-subset ∪ ALIVE_MCP targets through an injected `verdict_fn`, caches by a hash of deterministic inputs, and only ever extracts the four named LLM fields so nothing else can overwrite deterministic data. All 61 tests pass (5 new). Progress logged and marked `READY_FOR_VERIFICATION: T08` — not setting `passes:true` per the implementer's role.

@@ -578,3 +578,97 @@ register/claim/purchase/provision verbs — none found. Ran `python -m pytest -q
 56 passed, 0.96s, fully offline (no live network/sleep/subprocess). No dry-run
 possible yet (s6_output/CLI not built) — consistent with pipeline stage order.
 Set passes:true for T07 in prd.json.
+
+---
+
+## T08 - Stage 5 - LLM judgment layer (Claude CLI, injected)
+
+### Verification plan (one sentence per acceptance criterion)
+- Stub verdict_fn, no subprocess: run the stage with an in-process stub
+  `verdict_fn` and assert 05_llm.json is written from its reply with no
+  `subprocess`/`claude` import ever touched.
+- ALIVE_NOT_MCP/INCONCLUSIVE excluded: mix those two statuses with an
+  ALIVE_MCP target in 03_state.json and assert only the ALIVE_MCP ip is sent
+  to verdict_fn (call count == 1).
+- Re-run skip via hash cache: run once (verdict_fn called once), run again
+  against the same output file with the same facts (verdict_fn call count
+  stays 1), then run with `force=True` (call count becomes 2).
+- Live verdict_fn argv: call `live_verdict_fn` with an injected fake `run_fn`
+  that records the argv instead of executing anything, and assert
+  'claude'/'-p'/'--model'/'sonnet' are all present in it.
+- Four fields never replace deterministic fields: feed a stub reply that
+  also tries to smuggle in `ip`/`resolution_status` keys and assert the
+  output record's `ip` is untouched and its `llm` dict has exactly the four
+  named keys, nothing extra.
+
+### What was implemented
+- `darkhosts/stages/s5_llm.py` — `run(input_path=None, captures_path=None,
+  verdicts_path=None, seed_path=None, output_path=None, verdict_fn=None,
+  force=False)` reads `data/03_state.json`, filters to
+  `s3_classify.DARK_STATUSES | {"ALIVE_MCP"}` (`TARGET_STATUSES`), and for
+  each candidate builds a `facts` dict (`ip`, `port`, `hosts`,
+  `resolution_status`, `tier` — best tier across that target's captures,
+  `server_info` — best-effort parse of an initialize-response body if any
+  capture's `body_snippet` happens to carry one, `cert` — the seed record's
+  raw `ssl` subtree if `01_seed.json` is present, and `takeover_verdict` —
+  the dark subset's verdict from `04_verdicts.json` when one exists).
+  `verdicts_path`/`seed_path` are optional inputs (`_read_stage_or_empty`
+  falls back to `[]` if the file doesn't exist) since a target's `04`/`01`
+  entry may legitimately be absent (ALIVE_MCP has no takeover verdict at
+  all).
+- Caching: `_input_hash(facts)` is a `sha256` of the facts dict serialized
+  with `sort_keys=True`. `run()` loads any existing `05_llm.json` records
+  keyed by `input_hash`; a hash already present is reused verbatim and
+  `verdict_fn` is never called for it (`--force`, wired as the `force` arg,
+  bypasses the cache). This is what makes cache re-interpretation possible
+  with zero network per CLAUDE.md's "cache is sacred" rule.
+- `run()` only ever reads the four named keys (`is_plausibly_mcp`,
+  `relevance_reason`, `priority`, `one_line_verdict`) back out of whatever
+  `verdict_fn` returns and writes exactly those into the record's `llm`
+  dict — anything else `verdict_fn` returns (even a deterministic-looking
+  key like `ip` or `resolution_status`) is silently dropped, so the LLM
+  narrator can never overwrite a deterministic field even if it tried.
+- `live_verdict_fn(facts, run_fn=None)` builds the argv
+  `["claude", "-p", <prompt>, "--model", "sonnet", "--output-format",
+  "json"]`, calls the injectable `run_fn` (defaults to `subprocess.run`),
+  and parses stdout in two layers: the CLI's own `--output-format json`
+  envelope (pulling its `"result"` field, which is itself a JSON string
+  when the model followed instructions), then that inner JSON for the four
+  fields. Retries once (two total attempts) on any parse failure
+  (`json.JSONDecodeError`/`KeyError`/`TypeError`/`ValueError`), then raises.
+  This is `run()`'s default `verdict_fn` when the caller doesn't inject one
+  — mirrors s2/s4's pattern of defaulting the live client when not
+  overridden — so a future CLI (T10) gets real behavior for free in live
+  mode while every test always injects a stub.
+- `tests/test_s5_llm.py` — covers all 5 acceptance criteria per the
+  verification plan above, using an in-process stub `verdict_fn` (never a
+  real `subprocess`) plus one test that injects a fake `run_fn` into
+  `live_verdict_fn` directly to assert its argv without spawning `claude`.
+
+### Files changed
+Added: darkhosts/stages/s5_llm.py, tests/test_s5_llm.py.
+
+### Learnings
+- `04_verdicts.json` and `01_seed.json` are genuinely optional inputs to
+  this stage (an ALIVE_MCP target has no takeover verdict; a unit test of
+  s5 in isolation has no reason to fabricate a seed file) — `read_stage`
+  raises `FileNotFoundError` on a missing path, so a small
+  `_read_stage_or_empty` wrapper (`os.path.exists` guard) was needed rather
+  than reusing `read_stage` directly for those two.
+- Deliberately did NOT parse Shodan's `ssl.cert` subtree down to just the
+  SAN list (would need a new certificate-parsing dependency or hand-rolled
+  ASN.1 poking) — passed the whole raw `ssl` subtree through as `cert`
+  instead. The requirement is that the model gets to see the cert SAN data;
+  Shodan's raw subtree already carries it, so there's nothing to extract
+  that isn't already there.
+- The two-layer parse in `live_verdict_fn` (CLI JSON envelope, then the
+  model's own JSON reply nested inside its `"result"` string) is a bet on
+  how `claude -p ... --output-format json` actually shapes its output;
+  since the live path is never exercised by tests (only via an injected
+  `run_fn` fake), this is a best-effort design decision rather than
+  something verified against the real CLI — worth a second look if a live
+  run ever throws in T10's integration.
+- `python -m pytest -q`: 61 passed (56 prior + 5 new), offline, 1.01s. No
+  dry-run possible yet (s6_output/CLI not built).
+
+READY_FOR_VERIFICATION: T08
