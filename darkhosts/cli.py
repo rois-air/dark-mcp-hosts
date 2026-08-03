@@ -1,0 +1,259 @@
+"""CLI orchestrator: wires the six stages together with resume + dry-run.
+
+main() inspects which stage files already exist and resumes at the first
+missing one, unless overridden by --from-stage/--only-stage/--force.
+--dry-run runs the whole pipeline against an offline fixture seed with a
+stub resolver/HTTP client/verdict_fn - no outbound connection, no `claude`
+subprocess.
+"""
+import argparse
+import gzip
+import json
+import logging
+import os
+import sys
+import tempfile
+import time
+
+import dns.resolver
+
+from . import config
+from .stages import s1_seed, s2_probe, s3_classify, s4_takeover, s5_llm, s6_output
+
+logger = logging.getLogger(__name__)
+
+# Stages that open an outbound connection and therefore require --contact.
+LIVE_STAGES_NEEDING_CONTACT = {2, 4}
+
+
+def _first_missing_stage():
+    for n in range(1, 7):
+        if not os.path.exists(config.STAGE_FILES[f"{n:02d}"]):
+            return n
+    return 6
+
+
+def _stages_to_run(args):
+    if args.only_stage:
+        return [args.only_stage]
+    if args.from_stage:
+        start = args.from_stage
+    elif args.force:
+        start = 1
+    else:
+        start = _first_missing_stage()
+    return list(range(start, 7))
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="darkhosts")
+    parser.add_argument("--contact", help="research contact address (required for stages 2/4)")
+    parser.add_argument("--seed", help="path to the shodan-download .json.gz (or .json) export")
+    parser.add_argument("--from-stage", type=int, choices=range(1, 7),
+                         help="start at this stage number, ignoring the resume check")
+    parser.add_argument("--only-stage", type=int, choices=range(1, 7),
+                         help="run exactly this stage and nothing else")
+    parser.add_argument("--force", action="store_true",
+                         help="ignore existing stage files / caches and redo the work")
+    parser.add_argument("--dry-run", action="store_true",
+                         help="run the whole pipeline offline against a fixture seed")
+    return parser
+
+
+def _run_stage(n, contact, seed, force, resolver=None, client=None,
+               takeover_client=None, verdict_fn=None, sleep_fn=None,
+               rdap_bootstrap=None, timings=None):
+    timings = timings if timings is not None else {}
+    if n == 1:
+        s1_seed.run(input_path=seed)
+    elif n == 2:
+        s2_probe.run(contact=contact, resolver=resolver, client=client, sleep_fn=sleep_fn)
+    elif n == 3:
+        s3_classify.run()
+    elif n == 4:
+        s4_takeover.run(contact=contact, client=takeover_client, rdap_bootstrap=rdap_bootstrap)
+    elif n == 5:
+        s5_llm.run(verdict_fn=verdict_fn, force=force)
+    elif n == 6:
+        s6_output.run(contact=contact, stage_timings=dict(timings))
+
+
+# ---- dry-run fixtures ------------------------------------------------
+
+_DRY_RUN_CONTACT = "dryrun@example.org"
+_DRY_RUN_S3_BODY_PATH = os.path.join(
+    config.BASE_DIR, "tests", "fixtures", "http_bodies", "s3_no_bucket.xml")
+
+_DRY_RUN_ALIVE_HOST = "mcp.dryrun-alive.example"
+_DRY_RUN_DARK_HOST = "old.dryrun-dark.example"
+
+
+def _write_dry_run_seed(path):
+    """A tiny gzipped-NDJSON shodan-download export, generated on the fly -
+    *.json.gz is gitignored (it's how the real seed export stays out of git),
+    so there's nothing to check in here; same as T02's inline gzip fixtures.
+    """
+    records = [
+        {"ip_str": "203.0.113.10", "port": 443, "hostnames": [_DRY_RUN_ALIVE_HOST], "ssl": {}},
+        {"ip_str": "203.0.113.20", "port": 443, "hostnames": [_DRY_RUN_DARK_HOST], "ssl": {}},
+    ]
+    with gzip.open(path, "wt") as f:
+        for r in records:
+            f.write(json.dumps(r) + "\n")
+
+
+async def _no_sleep(seconds):
+    return None
+
+
+class _DryRunResolver:
+    """A/AAAA/CNAME plan for the two fixture hosts. Anything unplanned is
+    NXDOMAIN, same default a real dead name would produce.
+    """
+
+    def __init__(self, plan):
+        self._plan = plan
+
+    async def resolve(self, name, rdtype):
+        outcome = self._plan.get((name, rdtype), dns.resolver.NXDOMAIN())
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+class _DryRunResponse:
+    def __init__(self, status_code, headers=None, content=b""):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.content = content
+
+
+class _DryRunProbeClient:
+    """Stage 2's GET/POST client. Unplanned calls 404 rather than raise, so
+    an extra candidate host the fixture didn't anticipate doesn't crash the
+    demo - it just reads as a miss, same as a real non-MCP host would.
+    """
+
+    def __init__(self, plan):
+        self._plan = plan
+
+    async def get(self, url, headers=None):
+        return self._plan.get(("GET", url), _DryRunResponse(404))
+
+    async def post(self, url, headers=None, json=None):
+        return self._plan.get(("POST", url), _DryRunResponse(404))
+
+
+class _DryRunTakeoverClient:
+    """Stage 4's body-confirmation client (GET only)."""
+
+    def __init__(self, plan):
+        self._plan = plan
+
+    async def get(self, url, headers=None):
+        return self._plan.get(url, _DryRunResponse(404))
+
+
+def _dry_run_verdict_fn(facts):
+    if facts["resolution_status"] == "ALIVE_MCP":
+        return {
+            "is_plausibly_mcp": True,
+            "relevance_reason": "responded with a high-tier MCP fingerprint",
+            "priority": "low",
+            "one_line_verdict": "still alive - no action needed",
+        }
+    return {
+        "is_plausibly_mcp": True,
+        "relevance_reason": "was leaking mcp-session-id, now a dangling CNAME to a claimable S3 bucket",
+        "priority": "high",
+        "one_line_verdict": "dangling CNAME to an unclaimed S3 bucket - notify the domain owner",
+    }
+
+
+def _dry_run_seams(seed_path):
+    alive_host = _DRY_RUN_ALIVE_HOST
+    dark_host = _DRY_RUN_DARK_HOST
+    bucket_host = "dangling-example-bucket.s3.amazonaws.com"
+
+    resolver = _DryRunResolver({
+        (alive_host, "A"): ["203.0.113.10"],
+        (alive_host, "AAAA"): dns.resolver.NoAnswer(),
+        (alive_host, "CNAME"): dns.resolver.NoAnswer(),
+        (dark_host, "A"): dns.resolver.NXDOMAIN(),
+        (dark_host, "AAAA"): dns.resolver.NXDOMAIN(),
+        (dark_host, "CNAME"): [bucket_host],
+        (bucket_host, "CNAME"): dns.resolver.NoAnswer(),
+    })
+
+    probe_client = _DryRunProbeClient({
+        ("GET", f"https://{alive_host}:443/mcp"): _DryRunResponse(
+            406,
+            {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2", "content-type": "application/json"},
+            b'{"jsonrpc": "2.0"}',
+        ),
+    })
+
+    with open(_DRY_RUN_S3_BODY_PATH, "rb") as f:
+        s3_body = f.read()
+    takeover_client = _DryRunTakeoverClient({
+        f"https://{bucket_host}/": _DryRunResponse(404, content=s3_body),
+    })
+
+    return {
+        "seed": seed_path,
+        "contact": _DRY_RUN_CONTACT,
+        "resolver": resolver,
+        "client": probe_client,
+        "takeover_client": takeover_client,
+        "verdict_fn": _dry_run_verdict_fn,
+        "sleep_fn": _no_sleep,
+        "rdap_bootstrap": {"services": []},  # no TLD supported -> INCONCLUSIVE, zero HTTP calls
+    }
+
+
+def _execute(stages, contact, seed, force, seams):
+    timings = {}
+    for n in stages:
+        t0 = time.perf_counter()
+        _run_stage(
+            n, contact, seed, force,
+            resolver=seams["resolver"], client=seams["client"],
+            takeover_client=seams["takeover_client"], verdict_fn=seams["verdict_fn"],
+            sleep_fn=seams["sleep_fn"], rdap_bootstrap=seams["rdap_bootstrap"],
+            timings=timings,
+        )
+        timings[f"stage_{n:02d}"] = round(time.perf_counter() - t0, 3)
+    logger.info("darkhosts: completed stage(s) %s", stages)
+
+
+def main(argv=None):
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    args = build_parser().parse_args(argv)
+    stages = _stages_to_run(args)
+
+    if args.dry_run:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            seed_path = os.path.join(tmpdir, "dry_run_seed.json.gz")
+            _write_dry_run_seed(seed_path)
+            seams = _dry_run_seams(seed_path)
+            _execute(stages, seams["contact"], seed_path, args.force, seams)
+        return
+
+    contact, seed = args.contact, args.seed
+    if 1 in stages and not seed:
+        print("darkhosts: --seed PATH is required to run stage 1", file=sys.stderr)
+        sys.exit(2)
+    if not contact and any(n in LIVE_STAGES_NEEDING_CONTACT for n in stages):
+        print(
+            "darkhosts: --contact is required for stage 2/4 (they open outbound "
+            "connections); none was given",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    seams = {"resolver": None, "client": None, "takeover_client": None,
+             "verdict_fn": None, "sleep_fn": None, "rdap_bootstrap": None}
+    _execute(stages, contact, seed, args.force, seams)
+
+
+if __name__ == "__main__":
+    main()

@@ -803,3 +803,110 @@ no structural anomalies, observed_at correctly reflects capture time not run tim
 Ran `python -m pytest -q`: 65 passed, 1.08s, fully offline (no live network/sleep/
 subprocess). No CLI/dry-run to exercise yet (T10 not built) — consistent with
 pipeline stage order. Set passes:true for T09 in prd.json.
+
+---
+
+## T10 - CLI orchestrator with resume + dry-run
+
+### Verification plan (one sentence per acceptance criterion)
+- `--dry-run` runs offline: run `cli.main(["--dry-run"])` with `httpx.AsyncClient`
+  and `subprocess.run` monkeypatched to raise if touched at all, and assert
+  `out/candidates.json`/`.csv` are produced anyway (proving neither was needed).
+- Missing `--contact` on a live stage errors early: call `cli.main` with `--seed`
+  but no `--contact` against a completely empty stage-file set (so stages 1-6,
+  including 2 and 4, are all pending) and assert `SystemExit(2)` plus a
+  "contact" message on stderr, with a spy confirming zero stage `run()` calls.
+- Resume at stage 04: pre-create 01/02/03 stage files, spy on every stage's
+  `run`, call `cli.main` with only `--contact`, and assert exactly `[4, 5, 6]`
+  were called.
+- `--only-stage N` runs exactly that stage: spy on every stage's `run` and
+  assert only stage 3 fired when `--only-stage 3` is passed, even though
+  nothing has been run yet.
+
+### What was implemented
+- `darkhosts/cli.py` — `build_parser()` (`--contact`, `--seed`, `--from-stage`,
+  `--only-stage`, `--force`, `--dry-run`) and `main(argv=None)`.
+  `_stages_to_run(args)` picks the stage range to execute: `--only-stage N` is
+  just `[N]`; otherwise the start is `--from-stage` if given, else stage 1 if
+  `--force`, else `_first_missing_stage()` (the first stage number whose
+  `config.STAGE_FILES[...]` doesn't exist on disk yet — `os.path.exists`, no
+  parsing needed since existence alone is the resume signal). Every stage from
+  that start through 6 runs.
+- Before touching any stage, `main()` fails fast and clearly: stage 1 in the
+  planned range with no `--seed` -> `sys.exit(2)`; stage 2 or 4 in the planned
+  range with no `--contact` -> `sys.exit(2)` with a message naming both flags.
+  This happens *before* `_execute` calls anything, so a missing-contact run
+  never even attempts stage 1. (Stage 2/4 also raise `ValueError` internally if
+  handed `contact=None` directly — this is a second, earlier gate for the CLI
+  path specifically, not a replacement for those in-stage guards.)
+- `_execute(stages, contact, seed, force, seams)` is the one loop that calls
+  each stage's `run()` with `config`'s default paths (no path overrides — the
+  CLI always operates on the real `data/`/`out/` locations), timing each stage
+  with `time.perf_counter()` into a `timings` dict that's handed to stage 6 as
+  `stage_timings` (T09 already accepts and embeds it; stage 6 can't time
+  itself so its own duration is simply absent from its own header, matching
+  T09's own note that only a caller that invokes every stage can time all of
+  them).
+- `--dry-run`: builds a self-contained offline scenario with no committed
+  fixture file at all. `_write_dry_run_seed(path)` gzip-writes two synthetic
+  Shodan-shaped NDJSON lines straight to a `tempfile.TemporaryDirectory()`
+  path at run time (mirrors T02's own inline-gzip-fixture precedent) — a
+  checked-in `tests/fixtures/dry_run_seed.json.gz` was the first approach but
+  `.gitignore`'s `*.json.gz` line (there specifically to keep the *real* seed
+  export out of git) blocks it, and carving out an exception felt like fighting
+  the ignore rule's actual intent for a fixture that's three lines of Python to
+  generate anyway. `_dry_run_seams(seed_path)` wires: a `_DryRunResolver`
+  (dict-plan `resolve(name, rdtype)`, defaults to NXDOMAIN — same shape as
+  `test_s2_probe.py`'s `FakeResolver`) with one alive host (A record + a
+  FastMCP-style 406/`mcp-session-id` response) and one host with a dangling
+  CNAME to `dangling-example-bucket.s3.amazonaws.com`; a `_DryRunProbeClient`
+  (stage 2's GET/POST, unplanned calls 404 instead of raising, so an
+  unanticipated candidate host reads as a miss rather than crashing the demo);
+  a `_DryRunTakeoverClient` (stage 4's body-confirm GET) that serves the
+  **already-vendored** `tests/fixtures/http_bodies/s3_no_bucket.xml` (T05's
+  fixture) for the bucket host, so the dangling CNAME resolves to
+  `PROVIDER_FINGERPRINT`/`Amazon S3`/`takeoverable=true` via the real
+  platforms.json record, not a fabricated one; `rdap_bootstrap={"services": []}`
+  short-circuits Lane A to INCONCLUSIVE with zero HTTP calls (no TLD entry to
+  match); and a `_dry_run_verdict_fn` stub (no `subprocess`, no `claude`) that
+  narrates the alive vs. dark case differently so the CSV has two distinct,
+  readable LLM verdicts.
+- `darkhosts/__main__.py` — `from .cli import main`, `if __name__ == "__main__"`.
+- `tests/test_cli.py` — covers all 4 acceptance criteria per the verification
+  plan above, using `monkeypatch.setitem(config.STAGE_FILES, ...)` to redirect
+  every stage's default I/O path into `tmp_path` (every stage reads
+  `config.STAGE_FILES[...]` at call time, not at import time, so patching the
+  dict in place works uniformly across all six stages with zero path-override
+  plumbing needed in cli.py itself) and a `_spy_stage_runs` helper that
+  monkeypatches each stage module's `run` to a call-recording stub for the
+  resume/only-stage tests.
+
+### Files changed
+Added: darkhosts/cli.py, darkhosts/__main__.py, tests/test_cli.py.
+
+### Learnings
+- `config.STAGE_FILES` is a single shared dict every stage module reads via
+  `config.STAGE_FILES["0N"]` inside its own `run()` — never copied at import
+  time — so `monkeypatch.setitem` on that one dict is enough to redirect the
+  entire pipeline's I/O in tests without adding path-override parameters to
+  `cli.py`'s stage dispatch at all. Confirmed by grepping every stage file for
+  `STAGE_FILES` usage before relying on it.
+- The real gotcha of this story was the `.gitignore`'s `*.json.gz` line
+  colliding with a checked-in dry-run seed fixture — caught by running
+  `git status --short` after first creating the file and noticing it never
+  showed up as untracked. Generating it in a tempdir at dry-run time instead
+  (rather than adding a `.gitignore` exception) keeps the ignore rule doing
+  exactly one job (real seed exports never reach git) and needed no exception
+  syntax at all.
+- Manually ran `python -m darkhosts --contact you@example.org --dry-run` end
+  to end (real CLI invocation, not just pytest) and read `out/candidates.csv`
+  as a first-time reader: two rows, no duplicate targets, every row has a
+  `resolution_status`, the dangling-CNAME/S3 row sorts first (takeoverable),
+  the live `ALIVE_MCP` row is tracked with blank verdict columns rather than
+  dropped, and both rows carry distinct, sensible LLM fields from the stub.
+  Also manually exercised the missing-`--contact` early error and
+  `--only-stage 3` against real (non-mocked) stage files on disk — both
+  behaved as the acceptance criteria describe.
+- `python -m pytest -q`: 69 passed (65 prior + 4 new), offline, 1.04s.
+
+READY_FOR_VERIFICATION: T10

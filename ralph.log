@@ -85,3 +85,9 @@ T09 (Stage 6 - final output) is implemented: `darkhosts/stages/s6_output.py` joi
   committed: 41b4a75  feat: T09 - implementer work (orchestrated)
 -- VERIFIER --
 T09 passes all 4 acceptance criteria and the full offline suite (65 passed). Set `passes: true` in prd.json and appended `VERIFIED_PASS: T09` to progress.txt.
+  committed: cf333a9  chore: verify T09 passes acceptance criteria
+  -> T09 PASSED (9/11)
+
+======== Iter 10 — story T10 (9/11 done, retry 0) ========
+-- IMPLEMENTER --
+T10 (CLI orchestrator with resume + dry-run) is implemented, all 69 tests pass, and the dry-run was manually verified end-to-end. Progress logged and marked `READY_FOR_VERIFICATION: T10`. Git is left for the orchestrator.
