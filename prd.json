@@ -1,0 +1,333 @@
+{
+  "project": "dark-mcp-hosts",
+  "version": "1.0.0",
+  "format": "ralph-prd",
+  "completion_promise": "COMPLETE",
+  "max_iterations": 40,
+  "context": {
+    "purpose": "Detection-only reconnaissance pipeline for responsible disclosure. Seeds from a Shodan `shodan download` export of hosts whose TLS banner leaked `mcp-session-id` (query: port:443 \"mcp-session-id\" -http.html:\"mcp-session-id\"), actively probes each host with MCP fingerprint logic, decides which have gone DARK (once served MCP, now absent), and for the dark subset assesses domain acquirability / subdomain-takeover. An LLM stage adds a judgment layer over the deterministic facts.",
+    "language": "python3",
+    "scope_in": [
+      "Read a shodan-download gzipped-NDJSON export as the seed",
+      "Active MCP fingerprint probe per host, persisting EVERY probe (including misses) as immutable raw captures so interpretation re-runs offline",
+      "DNS resolution (A / AAAA / CNAME chain) captured at probe time",
+      "Deterministic dark classification from the probe failure layer",
+      "One polite HTTP GET per dark candidate + RDAP + provider-fingerprint match for takeover",
+      "LLM (Claude CLI, sonnet) judgment layer: is_plausibly_mcp / relevance_reason / priority / one_line_verdict",
+      "JSON + CSV output for later summarization"
+    ],
+    "scope_out": [
+      "NEVER register, claim, purchase, or provision any domain, bucket, app, or provider resource — detection and reporting only.",
+      "No brute forcing, no port scanning, no exploitation, no authentication attempts, no MCP tool calls.",
+      "The LLM never decides dark-state, resolution status, RDAP result, or platform fingerprint — those are deterministic and auditable.",
+      "No standalone summarization/report layer (done separately over the output JSON)."
+    ],
+    "ethics_constraints": [
+      "Every outbound request carries a User-Agent naming this as security research with a contact address; config.user_agent_for(contact) is the only builder and rejects a contact without an '@'.",
+      "Throttle all outbound traffic; at most one concurrent request per host; inherit MCP-Scanner's per-host delay.",
+      "Active footprint is bounded to: the MCP probe (stage 2) + at most one GET per dark candidate (stage 4). Enforced by a source-level test."
+    ],
+    "seed_note": "The Shodan query selects `mcp-session-id` present in the banner but NOT in http.html — the CORS/Access-Control-Expose-Headers 'medium: banner session-id leak' population. Every seed record carries that fixed baseline evidence; stage 2 either upgrades it (still answers -> high) or the host is dark.",
+    "mcp_scanner_import": "Stage 2 imports MCP-Scanner's PURE graders from MCP_SCANNER_PATH (default /data/dev/MCP-Scanner): fingerprint_headers, best_tier, parse_sse_json, cert_names, candidate_hosts/construct_urls (via MCPServerScanner('dummy',...), which does NO I/O at construction — proven by MCP-Scanner's test_fingerprints.py). MCP-Scanner's own HTTP layer strips raw headers/bodies and drops misses, so stage 2 OWNS the HTTP walk and raw capture; it reuses only the grading brain."
+  },
+  "architecture": {
+    "pattern": "linear stage pipeline, file-in / file-out, resume by deleting an output",
+    "principles": [
+      "Each stage reads one file and writes one file; independently re-runnable and unit-testable against fixtures.",
+      "Collection (network) and interpretation (pure) are split on the captures.jsonl boundary: raw captures are immutable and append-only; every downstream verdict is a pure, disposable derivation.",
+      "Re-interpreting after a rule tweak = delete the derived file and re-run; zero network.",
+      "Network-touching stages take an injected resolver / HTTP client / LLM function so the whole suite is offline.",
+      "main() inspects which intermediate files exist and resumes from the first missing stage unless overridden."
+    ],
+    "stage_files": {
+      "01": "data/01_seed.json",
+      "02": "data/02_captures.jsonl",
+      "03": "data/03_state.json",
+      "04": "data/04_verdicts.json",
+      "05": "data/05_llm.json",
+      "06": "out/candidates.json"
+    }
+  },
+  "record_schema": {
+    "target": "string - ip:port or host:port key",
+    "ip": "string",
+    "port": "integer",
+    "hosts": "array of candidate hostnames (real vhosts before bare IP)",
+    "baseline_evidence": "string - always 'medium: banner session-id leak' for this seed",
+    "capture": {
+      "host": "string",
+      "path": "string",
+      "method": "string",
+      "layer_reached": "enum: dns | tcp | tls | http",
+      "dns": { "status": "enum: OK | NXDOMAIN | NO_RECORDS | SERVFAIL | TIMEOUT", "a": "array", "aaaa": "array", "cname_chain": "array" },
+      "http_status": "integer or null",
+      "headers": "object - all response headers (fingerprint source)",
+      "body_snippet": "string - capped at 2048 bytes",
+      "tier": "enum: high | medium | low | null",
+      "error": "string or null - exception class on failure",
+      "observed_at": "ISO-8601 UTC"
+    },
+    "resolution_status": "enum: ALIVE_MCP | ALIVE_NOT_MCP | NO_DNS | DANGLING_CNAME | DEAD_A_RECORD | INCONCLUSIVE",
+    "verdict": { "takeoverable": "boolean", "method": "enum: RDAP_UNREGISTERED | PROVIDER_FINGERPRINT | NONE", "platform": "string or null", "confidence": "enum: high | medium | low" },
+    "llm": { "is_plausibly_mcp": "boolean", "relevance_reason": "string", "priority": "enum: high | medium | low", "one_line_verdict": "string" }
+  },
+  "loop_instructions": {
+    "per_iteration": [
+      "Read this PRD and progress.txt.",
+      "Select the highest-priority story whose passes is false and whose depends_on all pass.",
+      "Before coding, write one sentence per acceptance criterion on how you will verify it.",
+      "Implement ONLY that story, fully — no stubs, no TODOs. Match existing code style.",
+      "Run pytest; all tests must pass. A live-network / claude-spawning / real-sleep test is a DEFECT.",
+      "Append to progress.txt and signal READY_FOR_VERIFICATION."
+    ],
+    "exit_condition": "All stories pass and pytest is green. Then output <promise>COMPLETE</promise>.",
+    "hard_rules": [
+      "Never implement code that registers, claims, purchases, or provisions any third-party resource.",
+      "Never weaken the throttle, the contact-User-Agent identification, or the detection-only footprint.",
+      "Never re-probe / re-resolve / re-call the LLM when a cached intermediate covers the record.",
+      "The LLM stage may only ADD is_plausibly_mcp/relevance_reason/priority/one_line_verdict; it must never change a deterministic field."
+    ]
+  },
+  "stories": [
+    {
+      "id": "T01",
+      "title": "Project skeleton, config, and shared utilities",
+      "priority": 1,
+      "depends_on": [],
+      "status": "pending",
+      "description": "Package layout, config module, atomic stage IO, and network helpers every later stage reuses.",
+      "requirements": [
+        "Package layout: darkhosts/{__init__,config,util_net,util_io}.py, darkhosts/stages/, tests/, data/, out/",
+        "config.py holds: DATA_DIR/OUT_DIR paths, STAGE_FILES map, HTTP_RATE_LIMIT (req/sec, default 2), PER_HOST_DELAY (default 1.0), HTTP_TIMEOUT, RETRY_MAX (default 5), MCP_SCANNER_PATH (default /data/dev/MCP-Scanner), and user_agent_for(contact) which returns a UA containing the word 'research' and the contact, raising ValueError if contact lacks '@'",
+        "util_net.py provides retry_with_backoff(fn) with exponential backoff plus jitter and an injectable sleep, and a token-bucket throttle usable as an async context manager with an injectable clock",
+        "util_io.py provides read_stage/write_stage (JSON, atomic write-temp-then-rename, creates parent dirs) and read_jsonl/append_jsonl for the captures layer",
+        ".gitignore excludes data/, out/, *.jsonl, .env, __pycache__"
+      ],
+      "acceptance_criteria": [
+        "WHEN darkhosts (and every submodule) is imported, THEN no network call occurs at import time",
+        "WHEN user_agent_for is called with a contact lacking '@', THEN it raises ValueError; with a valid contact THEN the UA contains 'research' and the contact",
+        "WHEN retry_with_backoff wraps a fn that fails twice then succeeds, THEN it returns the success value using the injected sleep (never real time); WHEN it always fails THEN it raises after RETRY_MAX attempts",
+        "WHEN write_stage is interrupted mid-write, THEN the destination file is never left partially written",
+        "WHEN append_jsonl adds a record then read_jsonl reads the file, THEN every appended record round-trips"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T02",
+      "title": "Stage 1 - seed from the shodan-download export",
+      "priority": 2,
+      "depends_on": ["T01"],
+      "status": "pending",
+      "description": "Read the gzipped-NDJSON shodan-download export into normalized seed records.",
+      "requirements": [
+        "s1_seed.py reads a .json.gz (or plain .json) NDJSON export, one Shodan banner dict per line, streaming (never loads the whole file into a list of parsed lines at once beyond what dedup needs)",
+        "Emit one seed record per unique (ip, port) with ip, port, hostnames (as given), the raw ssl/cert subtree needed by cert_names, and baseline_evidence = 'medium: banner session-id leak'",
+        "Dedupe by (ip, port); log the funnel (lines read -> unique targets) and warn if the count is implausibly small",
+        "Write data/01_seed.json"
+      ],
+      "acceptance_criteria": [
+        "WHEN given a fixture .json.gz with duplicate (ip,port) lines, THEN 01_seed.json contains one record per unique (ip,port)",
+        "WHEN a line is malformed JSON, THEN it is skipped and counted, not fatal",
+        "WHEN a record has hostnames and an ssl.cert subtree, THEN both survive into the seed record unchanged",
+        "Every seed record carries baseline_evidence = 'medium: banner session-id leak'"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T03",
+      "title": "Stage 2 - MCP probe with full raw capture (the MCP-Scanner seam)",
+      "priority": 3,
+      "depends_on": ["T01", "T02"],
+      "status": "pending",
+      "description": "Import MCP-Scanner's pure graders; own the DNS+HTTP walk; persist every probe including misses as immutable raw captures.",
+      "requirements": [
+        "Import from MCP_SCANNER_PATH: fingerprint_headers, best_tier, parse_sse_json, cert_names, and construct candidate hosts/URLs via MCPServerScanner('dummy','ts','ua') (construction must do no I/O). Guard the sys.path insertion; fail with a clear error if the path is wrong",
+        "For each seed target: resolve DNS (A/AAAA/CNAME chain) per candidate host and record it as the dns layer; only attempt HTTP if the host resolves",
+        "Walk MCP paths per host: do the real GET (and the initialize POST / content GET as MCP-Scanner's ladder dictates), recording the FULL raw exchange per probe: host, path, method, layer_reached, dns, http_status, ALL response headers, body_snippet capped at 2048 bytes, tier (from the imported graders), error class",
+        "Persist EVERY probe attempt as one line in data/02_captures.jsonl — INCLUDING misses (NXDOMAIN, refused, timeout, non-MCP response). Never drop a target for lack of signal",
+        "Key captures by (ip,port,host,path,method); on re-run, skip probes already present in the file (resume)",
+        "The resolver and HTTP client are injected; inherit PER_HOST_DELAY and never more than one concurrent request per host",
+        "Requests carry the contact User-Agent from config.user_agent_for"
+      ],
+      "acceptance_criteria": [
+        "WHEN the stage runs against an injected fake resolver + HTTP client serving fixtures, THEN captures.jsonl has one line per (host,path,method) attempted, INCLUDING misses, and NO real network occurs",
+        "WHEN a host returns the FastMCP 406 + mcp-session-id fixture, THEN its capture tier is 'high'; WHEN a host is NXDOMAIN, THEN a capture with layer_reached='dns', dns.status='NXDOMAIN', tier=null is written",
+        "WHEN the stage is re-run with a captures.jsonl already covering some targets, THEN those probes are not re-issued (verify by asserting the injected client's call count)",
+        "WHEN a response body exceeds 2048 bytes, THEN body_snippet is capped at 2048 bytes",
+        "Every capture carries all response headers verbatim (the fingerprint source), not just signal names"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T04",
+      "title": "Stage 3 - classify live vs dark (pure)",
+      "priority": 4,
+      "depends_on": ["T03"],
+      "status": "pending",
+      "description": "Pure function over captures.jsonl assigning one resolution_status per target.",
+      "requirements": [
+        "s3_classify.py reads data/02_captures.jsonl and writes data/03_state.json — one record per target with resolution_status and the evidence that decided it",
+        "resolution_status rules: ALIVE_MCP if any capture tier is 'high'; ALIVE_NOT_MCP if some path answered HTTP but no MCP tier; NO_DNS if every host is NXDOMAIN/NO_RECORDS; DANGLING_CNAME if a CNAME chain exists but its final target does not resolve; DEAD_A_RECORD if a live A record but every connection failed; INCONCLUSIVE for SERVFAIL/timeout-only",
+        "INCONCLUSIVE is NEVER dark — route it to a review list, never a candidate",
+        "Purely a function of the captures file — no network, deterministic, re-runnable"
+      ],
+      "acceptance_criteria": [
+        "WHEN a target has a high-tier capture, THEN resolution_status = ALIVE_MCP",
+        "WHEN every candidate host is NXDOMAIN, THEN resolution_status = NO_DNS (dark)",
+        "WHEN a CNAME chain's final target does not resolve, THEN resolution_status = DANGLING_CNAME (dark)",
+        "WHEN a host answered HTTP with no MCP tier, THEN resolution_status = ALIVE_NOT_MCP and it is not treated as dark",
+        "WHEN captures are SERVFAIL/timeout only, THEN resolution_status = INCONCLUSIVE and the target is excluded from the dark set",
+        "Running the stage twice on the same captures yields identical 03_state.json"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T05",
+      "title": "Provider fingerprint database + matcher",
+      "priority": 5,
+      "depends_on": ["T01"],
+      "status": "pending",
+      "description": "Vendored takeover-fingerprint DB and CNAME/body matchers, seeded from mcprecon and enriched from mcp-graveyard's platform coverage.",
+      "requirements": [
+        "platforms.json vendored: per platform record platform, cname_patterns (globs), body_fingerprint (or null), confirmation (body|target_nxdomain|manual|not_claimable), vulnerable (bool), caveat. Seed from /data/dev/dark-mcp-domains/mcprecon/fingerprints.json and fold in any platforms mcp-graveyard's probe_cname_takeover covers that it misses",
+        "platforms.py: match_cname(final_cname_target) and match_body(html) returning the matched platform record (or None)",
+        "not_claimable / manual platforms must never be reported vulnerable even on a full match"
+      ],
+      "acceptance_criteria": [
+        "WHEN a CNAME target matches a vulnerable platform's pattern, THEN match_cname returns that platform with vulnerable=true",
+        "WHEN a body matches an ownership-verifying (not_claimable) platform, THEN match_body returns it with vulnerable=false",
+        "WHEN the shipped fixture bodies under tests/fixtures/http_bodies/ are matched, THEN they map to the expected platforms on both the CNAME and body lanes",
+        "platforms.json is valid JSON and every record has all required keys"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T06",
+      "title": "RDAP registration lookup",
+      "priority": 5,
+      "depends_on": ["T01"],
+      "status": "pending",
+      "description": "RDAP query returning registered / unregistered / inconclusive, with an injected transport.",
+      "requirements": [
+        "rdap.py exposes a lookup(registrable_domain) -> enum REGISTERED | UNREGISTERED | INCONCLUSIVE with an injected HTTP transport",
+        "RDAP 'not found' (404) => UNREGISTERED; a found object => REGISTERED; ccTLDs/registries without RDAP or errors => INCONCLUSIVE (never UNREGISTERED)",
+        "Requests carry the contact User-Agent and are throttled"
+      ],
+      "acceptance_criteria": [
+        "WHEN RDAP returns 404 for a domain, THEN lookup returns UNREGISTERED",
+        "WHEN RDAP returns a registered object, THEN lookup returns REGISTERED",
+        "WHEN RDAP is unavailable / the TLD has no RDAP / a network error occurs, THEN lookup returns INCONCLUSIVE (never UNREGISTERED)",
+        "No real network occurs in tests (transport injected)"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T07",
+      "title": "Stage 4 - takeover verdict (dark subset only)",
+      "priority": 6,
+      "depends_on": ["T04", "T05", "T06"],
+      "status": "pending",
+      "description": "For dark candidates only, combine RDAP and provider-fingerprint evidence into one verdict per target.",
+      "requirements": [
+        "s4_takeover.py reads data/03_state.json, processes ONLY dark statuses (NO_DNS, DANGLING_CNAME, DEAD_A_RECORD), writes data/04_verdicts.json",
+        "Lane A RDAP_UNREGISTERED: the registrable domain is unregistered -> takeoverable=true, confidence high (takes priority, needs no manual confirmation)",
+        "Lane B PROVIDER_FINGERPRINT: final CNAME target matches a vulnerable platform, optionally confirmed by the not-found body -> takeoverable=true, confidence high when both match else medium; not_claimable/manual platforms => takeoverable=false",
+        "At most ONE HTTP GET per candidate (for the body lane), throttled, contact-UA, injected client; DEAD_A_RECORD with a failed connection stays takeoverable=false, confidence low, flagged for manual review",
+        "ALIVE_MCP / ALIVE_NOT_MCP / INCONCLUSIVE are never processed here"
+      ],
+      "acceptance_criteria": [
+        "WHEN a dark target's registrable domain is RDAP-unregistered, THEN verdict.method=RDAP_UNREGISTERED, takeoverable=true, confidence=high",
+        "WHEN a dangling CNAME points at a vulnerable platform and the body confirms, THEN method=PROVIDER_FINGERPRINT, takeoverable=true, confidence=high",
+        "WHEN the CNAME matches only a not_claimable platform, THEN takeoverable=false",
+        "WHEN a DEAD_A_RECORD connection merely failed with no fingerprint, THEN takeoverable=false, confidence=low, flagged for review",
+        "No ALIVE_* or INCONCLUSIVE target appears in 04_verdicts.json; at most one GET per candidate is issued (assert injected client call count)"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T08",
+      "title": "Stage 5 - LLM judgment layer (Claude CLI, injected)",
+      "priority": 7,
+      "depends_on": ["T04", "T07"],
+      "status": "pending",
+      "description": "Add an LLM verdict over the deterministic facts for the dark and live-MCP subsets, via an injected verdict function; cached.",
+      "requirements": [
+        "s5_llm.py processes only targets whose resolution_status is a dark status OR ALIVE_MCP; writes data/05_llm.json",
+        "verdict_fn(record) -> {is_plausibly_mcp, relevance_reason, priority (high|medium|low), one_line_verdict} is INJECTED. The live implementation builds a `claude -p <prompt> --model sonnet --output-format json` subprocess call, parses stdout, retries once on a parse error; tests inject a stub and never spawn claude",
+        "The prompt hands the model the deterministic facts (hostname, cert SAN, serverInfo if any, resolution_status, tier, takeover verdict) and asks ONLY for the four judgment fields; the stage must never let the LLM output overwrite a deterministic field",
+        "Cache by a stable hash of the record's deterministic inputs; on re-run, skip records whose hash is already in 05_llm.json unless --force"
+      ],
+      "acceptance_criteria": [
+        "WHEN the stage runs with a stub verdict_fn, THEN 05_llm.json is written from the stub and NO subprocess or network occurs",
+        "WHEN a target is ALIVE_NOT_MCP or INCONCLUSIVE, THEN it is NOT sent to the LLM",
+        "WHEN the stage is re-run and a record's deterministic-input hash already exists in 05_llm.json, THEN verdict_fn is not called again for it (assert call count)",
+        "WHEN the live verdict_fn is constructed, THEN the command it would run includes 'claude', '-p', '--model', 'sonnet' (assert the argv without executing it)",
+        "The four LLM fields never replace any deterministic field on the record"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T09",
+      "title": "Stage 6 - final output (JSON + CSV)",
+      "priority": 8,
+      "depends_on": ["T07", "T08"],
+      "status": "pending",
+      "description": "Merge all stages into one record per target plus a run header; emit JSON and CSV.",
+      "requirements": [
+        "s6_output.py joins 03_state / 04_verdicts / 05_llm into one record per target and writes out/candidates.json and out/candidates.csv",
+        "Run header: tool version, config used (contact, rate limits), funnel counts at each stage, stage timings; observed_at is the evidence time, not the write time",
+        "Live targets are tracked in the output (not dropped) so a future run can tell if they later go dark; dark takeover candidates sort first",
+        "CSV has one row per target with resolution_status, takeover fields (dark rows), and LLM fields where present; no duplicate targets"
+      ],
+      "acceptance_criteria": [
+        "WHEN output is generated from fixtures, THEN candidates.json has a run header with funnel counts and one record per unique target",
+        "WHEN a target is ALIVE_MCP, THEN it appears in the output (tracked), not dropped",
+        "WHEN the CSV is read, THEN there are no duplicate targets and every row has a resolution_status",
+        "Dark takeoverable candidates sort ahead of live/non-takeoverable rows"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T10",
+      "title": "CLI orchestrator with resume + dry-run",
+      "priority": 9,
+      "depends_on": ["T09"],
+      "status": "pending",
+      "description": "Wire the stages into a resumable CLI.",
+      "requirements": [
+        "python -m darkhosts with flags: --contact (required for any live stage), --seed PATH (the shodan-download export), --from-stage N, --only-stage N, --force, --dry-run",
+        "main() inspects which stage files exist and resumes from the first missing one unless overridden",
+        "--dry-run runs the entire pipeline against tests/fixtures/ writing out/candidates.* with NO outbound connection and NO claude spawn (uses stub resolver/client/verdict_fn)",
+        "Missing --contact on a live stage is a clear, early error"
+      ],
+      "acceptance_criteria": [
+        "WHEN --dry-run is passed, THEN the full pipeline runs offline and out/candidates.json + .csv are produced with no network and no claude subprocess",
+        "WHEN a live stage is requested without --contact, THEN the CLI errors clearly before any connection",
+        "WHEN stage files 01..03 exist and the run is not forced, THEN execution resumes at stage 04",
+        "WHEN --only-stage N is passed, THEN exactly that stage runs"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T11",
+      "title": "Detection-only guard, README, and disclosure notes",
+      "priority": 10,
+      "depends_on": ["T10"],
+      "status": "pending",
+      "description": "Lock the ethical boundary with a source-level test and document the tool.",
+      "requirements": [
+        "tests/test_detection_only.py asserts no stage's source contains resource-acquiring verbs (register/claim/purchase/provision/buy) as actions and that the only outbound calls are the probe + one GET per dark candidate + RDAP + the injected LLM",
+        "tests/test_no_network_at_import.py stays green",
+        "README.md: the detection-only boundary up top, how to run (with --contact), the stage table, resolution-status and verdict meanings, and a 'before you disclose' section (RDAP inconclusive is not available; DEAD_A_RECORD needs a second look; confirm each purchasable domain with the registrar)",
+        "requirements.txt lists httpx and dnspython; note the claude CLI is an external dependency for the live LLM stage only"
+      ],
+      "acceptance_criteria": [
+        "WHEN test_detection_only runs, THEN it passes and would FAIL if a register/claim/purchase action were added to any stage",
+        "WHEN the full pytest suite runs, THEN it is green and entirely offline",
+        "README documents the detection-only boundary, the run command with --contact, and the before-you-disclose caveats",
+        "requirements.txt is present and installable"
+      ],
+      "passes": false
+    }
+  ]
+}

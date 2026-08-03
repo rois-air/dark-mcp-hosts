@@ -1,0 +1,6 @@
+# dark-mcp-hosts — Ralph progress log
+
+Stories T01..T11 in prd.json. Implementer appends per-story notes here and signals
+READY_FOR_VERIFICATION; the verifier appends VERIFIED_PASS / VERIFIED_FAIL.
+
+---
