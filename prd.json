@@ -285,7 +285,7 @@
         "WHEN the CSV is read, THEN there are no duplicate targets and every row has a resolution_status",
         "Dark takeoverable candidates sort ahead of live/non-takeoverable rows"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T10",

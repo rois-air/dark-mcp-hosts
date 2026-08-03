@@ -82,3 +82,6 @@ T08 verified — all 5 acceptance criteria pass, full suite green (61 passed, of
 ======== Iter 9 — story T09 (8/11 done, retry 0) ========
 -- IMPLEMENTER --
 T09 (Stage 6 - final output) is implemented: `darkhosts/stages/s6_output.py` joins 03/04/05 into `out/candidates.json` + `.csv`, keeps live targets tracked with null verdict/llm, sorts takeoverable dark candidates first, and stamps `observed_at` from capture evidence rather than write time. All 65 tests pass (4 new). Progress logged and marked `READY_FOR_VERIFICATION: T09` — not setting `passes:true` per the implementer role.
+  committed: 41b4a75  feat: T09 - implementer work (orchestrated)
+-- VERIFIER --
+T09 passes all 4 acceptance criteria and the full offline suite (65 passed). Set `passes: true` in prd.json and appended `VERIFIED_PASS: T09` to progress.txt.

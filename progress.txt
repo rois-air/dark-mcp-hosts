@@ -780,3 +780,26 @@ Added: darkhosts/stages/s6_output.py, tests/test_s6_output.py.
 - `python -m pytest -q`: 65 passed (61 prior + 4 new), offline, 1.08s.
 
 READY_FOR_VERIFICATION: T09
+
+VERIFIED_PASS: T09 — Checked darkhosts/stages/s6_output.py directly against all 4
+acceptance criteria: (1) candidates.json run header carries tool_version/config/
+funnel (seed_targets/captures/targets_classified/dark_candidates/llm_judged/
+takeoverable)/stage_timings plus one candidate per unique target —
+test_output_has_run_header_with_funnel_and_one_record_per_target; (2) ALIVE_MCP
+target tracked with verdict=None, not dropped —
+test_alive_mcp_target_is_tracked_not_dropped; (3) CSV has no duplicate targets and
+every row has resolution_status — test_csv_has_no_duplicate_targets_and_every_row_has_resolution_status;
+(4) dark takeoverable candidate sorts first via _sort_key=(not takeoverable, target) —
+test_dark_takeoverable_candidates_sort_first. Adversarial checks beyond the
+implementer's notes: cross-checked s4_takeover.py's ({**record, "rdap_status",
+"verdict"}) and s5_llm.py's ({"ip","port",...,"llm"}) output shapes against
+s6_output.py's join keys/field extraction — no mismatch; grepped s6_output.py for
+register/claim/purchase/provision/buy verbs — none; confirmed
+`import darkhosts.stages.s6_output` touches no network; manually ran the full
+stage-6 join over hand-built fixtures covering all 4 resolution statuses
+(NO_DNS+RDAP_UNREGISTERED, ALIVE_MCP, ALIVE_NOT_MCP, INCONCLUSIVE) and inspected
+both candidates.json and candidates.csv as a first-time reader — no duplicates,
+no structural anomalies, observed_at correctly reflects capture time not run time.
+Ran `python -m pytest -q`: 65 passed, 1.08s, fully offline (no live network/sleep/
+subprocess). No CLI/dry-run to exercise yet (T10 not built) — consistent with
+pipeline stage order. Set passes:true for T09 in prd.json.
