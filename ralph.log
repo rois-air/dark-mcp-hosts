@@ -76,3 +76,9 @@ T08 (Stage 5 - LLM judgment layer) is implemented: `darkhosts/stages/s5_llm.py` 
   committed: 4040302  feat: T08 - implementer work (orchestrated)
 -- VERIFIER --
 T08 verified — all 5 acceptance criteria pass, full suite green (61 passed, offline). Set `passes:true` for T08 in prd.json and appended `VERIFIED_PASS: T08` to progress.txt.
+  committed: a6e3822  chore: verify T08 passes acceptance criteria
+  -> T08 PASSED (8/11)
+
+======== Iter 9 — story T09 (8/11 done, retry 0) ========
+-- IMPLEMENTER --
+T09 (Stage 6 - final output) is implemented: `darkhosts/stages/s6_output.py` joins 03/04/05 into `out/candidates.json` + `.csv`, keeps live targets tracked with null verdict/llm, sorts takeoverable dark candidates first, and stamps `observed_at` from capture evidence rather than write time. All 65 tests pass (4 new). Progress logged and marked `READY_FOR_VERIFICATION: T09` — not setting `passes:true` per the implementer role.

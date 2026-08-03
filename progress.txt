@@ -695,3 +695,88 @@ input so the cache is stable across runs. Ran `python -m pytest -q`: 61 passed,
 0.98s, fully offline (no live network/sleep/subprocess). No dry-run possible yet
 (s6_output/CLI not built) — consistent with pipeline stage order. Set passes:true
 for T08 in prd.json.
+
+---
+
+## T09 - Stage 6 - final output (JSON + CSV)
+
+### Verification plan (one sentence per acceptance criterion)
+- Run header + one record per target: build 03_state with two targets plus
+  matching 02/04/05 fixtures, run s6_output.run, assert the header's funnel
+  counts match and `len(candidates) == 2`.
+- ALIVE_MCP tracked, not dropped: state with only an ALIVE_MCP record (no 04
+  entry at all) and assert it still appears in `candidates` with
+  `verdict: None`.
+- CSV has no duplicate targets and every row has a resolution_status: mix
+  ALIVE_MCP/NO_DNS/DEAD_A_RECORD, read the CSV back with `csv.DictReader`,
+  assert unique `target` values and a non-empty `resolution_status` on every
+  row.
+- Dark takeoverable candidates sort first: mix an ALIVE_MCP, a non-
+  takeoverable DEAD_A_RECORD, and a takeoverable NO_DNS target and assert
+  the takeoverable one is `candidates[0]`.
+
+### What was implemented
+- `darkhosts/stages/s6_output.py` — `run(state_path=None, verdicts_path=None,
+  llm_path=None, seed_path=None, captures_path=None, output_path=None,
+  csv_path=None, contact=None, stage_timings=None)` reads `03_state.json`
+  (the full target universe — live and dark) and left-joins in `04_verdicts.json`
+  and `05_llm.json` by `(ip, port)`; a target absent from either (every
+  ALIVE_* target has no verdict, and a target not yet LLM-judged has no
+  `llm`) gets `None` there rather than being dropped or erroring.
+  `01_seed.json`/`04_verdicts.json`/`05_llm.json` are read via a small
+  `_read_stage_or_empty` (same pattern as s5_llm's), since s6 needs to
+  tolerate any of those three files simply not existing yet (an isolated
+  test, or a partial run stopped at stage 03) even though the full pipeline
+  always writes them (see Learnings).
+- `observed_at` per target is the evidence time: `_latest_observed_at` scans
+  `02_captures.jsonl` once and keeps the max `observed_at` string per
+  `(ip, port)` (ISO-8601 UTC timestamps sort lexicographically), never the
+  moment stage 6 itself runs — matches the requirement verbatim.
+  `target` is rendered as `f"{ip}:{port}"` per `record_schema.target`'s
+  "ip:port ... key" wording (hostnames vary per candidate host and aren't a
+  stable key; ip:port already is one throughout every earlier stage).
+- Sorting: `_sort_key` returns `(not takeoverable, target)` — Python sorts
+  `False` before `True`, so every candidate with a takeoverable verdict
+  sorts ahead of every other row, with `target` as a stable tiebreaker
+  within each group. A target with no verdict at all (every ALIVE_* row)
+  is treated as `takeoverable=False` for sorting purposes only; its
+  `verdict` field itself stays `None` in the output, not a fabricated dict.
+- The run header carries `tool_version`, `config` (contact + the two rate
+  limits — HTTP_RATE_LIMIT/PER_HOST_DELAY — the PRD names as "config used"),
+  a `funnel` dict (seed/captures/classified/dark/llm-judged/takeoverable
+  counts), and `stage_timings` (passed through from the caller — T10's CLI
+  will be the one that actually times each stage; s6 itself doesn't invoke
+  the other stages so it has nothing to time on its own).
+- CSV: one row per candidate (same sorted order as the JSON), flattening
+  `verdict`/`llm` sub-dicts into prefixed columns (`verdict_takeoverable`,
+  `llm_priority`, ...) that are blank when the target has no verdict/llm —
+  written directly with `csv.DictWriter`, no atomic-rename dance (that
+  guarantee only matters for the JSON stage files earlier stages resume
+  from; the CSV is a terminal, human-facing artifact, not something any
+  stage re-reads).
+- `tests/test_s6_output.py` — covers all 4 acceptance criteria per the
+  verification plan above, using the same inline-fixture-builder style as
+  `test_s4_takeover.py`/`test_s5_llm.py`.
+
+### Files changed
+Added: darkhosts/stages/s6_output.py, tests/test_s6_output.py.
+
+### Learnings
+- `03_state.json` (not `04_verdicts.json`) is the right join anchor — it's
+  the only stage file that ever contains every target including live ones;
+  `04`/`05` are strict subsets (dark-only, dark∪ALIVE_MCP respectively), so
+  starting a join from either of those would silently drop the exact rows
+  (ALIVE_NOT_MCP/INCONCLUSIVE) the PRD says must still show up "tracked" in
+  the final CSV even with an all-null verdict/llm.
+- Confirmed `write_stage` always writes even an empty list (`s4_takeover.run`
+  and `s5_llm.run` both call `write_stage(output_path, results)`
+  unconditionally, `results` included), so in the full pipeline `04`/`05`
+  always exist by the time stage 6 runs; the `_read_stage_or_empty` guard
+  mainly matters for isolated tests/partial resumes, not the happy path.
+- No CLI/dry-run to exercise yet (T10 not built) — same situation every
+  prior stage-only story has been in; the acceptance criteria and inline
+  fixtures are the only offline verification surface available until T10
+  wires `--dry-run` through all six stages.
+- `python -m pytest -q`: 65 passed (61 prior + 4 new), offline, 1.08s.
+
+READY_FOR_VERIFICATION: T09
