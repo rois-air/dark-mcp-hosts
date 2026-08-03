@@ -306,7 +306,7 @@
         "WHEN stage files 01..03 exist and the run is not forced, THEN execution resumes at stage 04",
         "WHEN --only-stage N is passed, THEN exactly that stage runs"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T11",

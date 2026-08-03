@@ -910,3 +910,31 @@ Added: darkhosts/cli.py, darkhosts/__main__.py, tests/test_cli.py.
 - `python -m pytest -q`: 69 passed (65 prior + 4 new), offline, 1.04s.
 
 READY_FOR_VERIFICATION: T10
+
+VERIFIED_PASS: T10 — Checked darkhosts/cli.py directly against all 4 acceptance
+criteria and ran the real suite: (1) --dry-run runs the full pipeline offline —
+test_dry_run_produces_output_offline monkeypatches httpx.AsyncClient and
+subprocess.run to raise if touched at all; independently ran
+`python -m darkhosts --contact you@example.org --dry-run` for real (unmocked) and
+read out/candidates.csv/.json as a first-time reader: 2 candidates, no duplicate
+targets, DANGLING_CNAME/S3 row sorts first with verdict_takeoverable=True,
+ALIVE_MCP row tracked (not dropped) with blank verdict columns, every row has
+resolution_status, distinct sensible LLM fields per row; confirmed data/+out/ stay
+gitignored (git status clean after the run, git check-ignore -v confirms both
+paths). (2) missing --contact on a live stage — main() checks contact/seed
+requirements before _execute is ever called (cli.py:242-255);
+test_missing_contact_on_live_stage_errors_before_any_run confirms SystemExit(2),
+"contact" in stderr, and zero spied stage calls. (3) resume at stage 04 —
+_first_missing_stage() scans config.STAGE_FILES via os.path.exists;
+test_resume_starts_at_first_missing_stage asserts calls == [4, 5, 6] with 01/02/03
+pre-created. (4) --only-stage N — _stages_to_run short-circuits to [N] immediately;
+test_only_stage_runs_exactly_that_stage asserts calls == [3]. Adversarial checks
+beyond the implementer's notes: cross-checked every stage's run() signature
+(s2_probe/s4_takeover/s5_llm/s6_output) against the params cli._run_stage actually
+passes — all match; grepped cli.py for register/claim/purchase/provision verbs —
+none; noted one pre-existing cosmetic gap NOT attributable to T10 — ALIVE_MCP
+records carry an empty top-level hosts list in candidates.json/csv because
+s3_classify's ALIVE_MCP evidence branch never includes a "hosts" key (T04, already
+verified passing) — not a T10 defect, left as-is. Ran `python -m pytest -q`: 69
+passed, 1.04s, fully offline (no live network/sleep/subprocess). Set passes:true
+for T10 in prd.json.

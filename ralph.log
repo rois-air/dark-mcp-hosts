@@ -91,3 +91,6 @@ T09 passes all 4 acceptance criteria and the full offline suite (65 passed). Set
 ======== Iter 10 — story T10 (9/11 done, retry 0) ========
 -- IMPLEMENTER --
 T10 (CLI orchestrator with resume + dry-run) is implemented, all 69 tests pass, and the dry-run was manually verified end-to-end. Progress logged and marked `READY_FOR_VERIFICATION: T10`. Git is left for the orchestrator.
+  committed: 5bac33e  feat: T10 - implementer work (orchestrated)
+-- VERIFIER --
+T10 verified — all 4 acceptance criteria pass, full suite green (69 passed, offline), dry-run output inspected and sane. Set `passes:true` in prd.json and appended `VERIFIED_PASS: T10` to progress.txt. Only T11 (detection-only guard, README) remains.
