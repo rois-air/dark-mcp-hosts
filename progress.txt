@@ -672,3 +672,26 @@ Added: darkhosts/stages/s5_llm.py, tests/test_s5_llm.py.
   dry-run possible yet (s6_output/CLI not built).
 
 READY_FOR_VERIFICATION: T08
+
+VERIFIED_PASS: T08 — Checked darkhosts/stages/s5_llm.py directly against all 5
+acceptance criteria and ran the real suite: (1) stub verdict_fn writes 05_llm.json
+from the stub with no subprocess/network touched — test_stub_verdict_fn_no_subprocess;
+(2) TARGET_STATUSES = DARK_STATUSES | {"ALIVE_MCP"} filters ALIVE_NOT_MCP/INCONCLUSIVE
+out before verdict_fn is ever called — test_alive_not_mcp_and_inconclusive_excluded
+(call count 1, only the ALIVE_MCP ip present); (3) sha256-over-sorted-facts
+input_hash cache skips verdict_fn on re-run (call count stays 1) and --force
+bypasses it (call count becomes 2) — test_rerun_with_existing_hash_skips_verdict_fn;
+(4) live_verdict_fn's argv contains 'claude'/'-p'/'--model'/'sonnet', asserted via
+an injected fake run_fn that never spawns a real process —
+test_live_verdict_fn_argv_includes_claude_flags; (5) run() only reads the four named
+keys back off verdict_fn's return into a nested llm dict, a sneaky reply smuggling
+ip/resolution_status is dropped and the record's real ip survives untouched —
+test_llm_fields_never_replace_deterministic_fields. Adversarial checks beyond the
+implementer's notes: grepped s5_llm.py — subprocess.run appears only inside function
+bodies (default-arg binding and the actual call site), never at import time; ran
+tests/test_s5_llm.py in isolation (5 passed, 0.14s) to confirm no live subprocess
+spawns; confirmed _facts_for/_input_hash carry no timestamp or other non-deterministic
+input so the cache is stable across runs. Ran `python -m pytest -q`: 61 passed,
+0.98s, fully offline (no live network/sleep/subprocess). No dry-run possible yet
+(s6_output/CLI not built) — consistent with pipeline stage order. Set passes:true
+for T08 in prd.json.

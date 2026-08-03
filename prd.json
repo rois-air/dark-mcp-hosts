@@ -264,7 +264,7 @@
         "WHEN the live verdict_fn is constructed, THEN the command it would run includes 'claude', '-p', '--model', 'sonnet' (assert the argv without executing it)",
         "The four LLM fields never replace any deterministic field on the record"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T09",
