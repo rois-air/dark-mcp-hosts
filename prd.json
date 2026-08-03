@@ -242,7 +242,7 @@
         "WHEN a DEAD_A_RECORD connection merely failed with no fingerprint, THEN takeoverable=false, confidence=low, flagged for review",
         "No ALIVE_* or INCONCLUSIVE target appears in 04_verdicts.json; at most one GET per candidate is issued (assert injected client call count)"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T08",

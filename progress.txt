@@ -549,3 +549,32 @@ Added: darkhosts/stages/s4_takeover.py, tests/test_s4_takeover.py.
   dry-run yet (s6_output/CLI aren't built).
 
 READY_FOR_VERIFICATION: T07
+
+VERIFIED_PASS: T07 — Checked darkhosts/stages/s4_takeover.py directly against all
+5 acceptance criteria and ran the real suite: (1) RDAP-unregistered domain wins
+outright — method=RDAP_UNREGISTERED/takeoverable=true/confidence=high, Lane B
+short-circuited entirely (test_rdap_unregistered_takes_priority); (2) dangling
+CNAME to Amazon S3 (real platforms.json record: confirmation="body",
+vulnerable=true) confirmed by the S3 not-found body — method=PROVIDER_FINGERPRINT/
+takeoverable=true/confidence=high, exactly one GET to the S3 host
+(test_dangling_cname_confirmed_by_body); (3) CNAME matching only Fastly (real
+record: confirmation="not_claimable", vulnerable=false) — takeoverable=false,
+zero HTTP calls since a non-body-confirmation platform never triggers a GET
+(test_not_claimable_cname_match_is_never_takeoverable); (4) DEAD_A_RECORD with no
+CNAME/RDAP match — method=NONE/takeoverable=false/confidence=low/review=true
+(test_dead_a_record_with_no_fingerprint_is_flagged_for_review); (5) ALIVE_MCP/
+ALIVE_NOT_MCP/INCONCLUSIVE excluded from output and call count matches exactly
+(test_alive_and_inconclusive_targets_are_excluded_and_no_extra_gets). Adversarial
+checks beyond the implementer's notes: independently pulled the real Amazon S3
+and Fastly records from platforms.json to confirm the test fixtures aren't
+fabricated; verified the "one GET" cap is correctly scoped to the body-confirm
+lane only (RDAP is a separate, already-approved lane from T06, not counted
+against it — matches T07's requirement text "at most ONE HTTP GET per candidate
+(for the body lane)"); confirmed the whole stage runs sequentially (no asyncio
+concurrency), so "at most one concurrent request per host" holds trivially;
+missing --contact raises ValueError before any request via an ExplodingClient
+that would fail loudly if touched; grepped s4_takeover.py/rdap.py for
+register/claim/purchase/provision verbs — none found. Ran `python -m pytest -q`:
+56 passed, 0.96s, fully offline (no live network/sleep/subprocess). No dry-run
+possible yet (s6_output/CLI not built) — consistent with pipeline stage order.
+Set passes:true for T07 in prd.json.

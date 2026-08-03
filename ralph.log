@@ -64,3 +64,6 @@ T06 (RDAP registration lookup) passes all 4 acceptance criteria — full suite g
 ======== Iter 7 — story T07 (6/11 done, retry 0) ========
 -- IMPLEMENTER --
 T07 (stage 4 takeover verdict) is implemented: `darkhosts/stages/s4_takeover.py` combines RDAP and provider-fingerprint lanes for the dark subset only, with at most one confirming GET per candidate. All 56 tests pass offline. Progress logged with `READY_FOR_VERIFICATION: T07`; `passes` left `false` for the verifier per instructions.
+  committed: 2239ba9  feat: T07 - implementer work (orchestrated)
+-- VERIFIER --
+T07 verified PASS — all 5 acceptance criteria confirmed against the actual code (`s4_takeover.py`) and a green, fully offline 56-test suite. `prd.json` now has `passes:true` for T07, and `progress.txt` has the VERIFIED_PASS entry with details. Next story in line is T08 (LLM judgment layer).
