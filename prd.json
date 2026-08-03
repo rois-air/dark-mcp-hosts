@@ -179,7 +179,7 @@
         "WHEN captures are SERVFAIL/timeout only, THEN resolution_status = INCONCLUSIVE and the target is excluded from the dark set",
         "Running the stage twice on the same captures yields identical 03_state.json"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T05",

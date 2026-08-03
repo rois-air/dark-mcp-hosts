@@ -282,3 +282,17 @@ Added: darkhosts/stages/s3_classify.py, tests/test_s3_classify.py.
 - `python -m pytest -q`: 35 passed (28 prior + 7 new), offline, 0.42s.
 
 READY_FOR_VERIFICATION: T04
+
+VERIFIED_PASS: T04 — Checked darkhosts/stages/s3_classify.py directly against all 6
+acceptance criteria: high-tier capture -> ALIVE_MCP (tier=="high" checked first);
+every-host NXDOMAIN/NO_RECORDS -> NO_DNS and present in DARK_STATUSES; CNAME chain
+present + final status != OK -> DANGLING_CNAME, checked before the blanket NO_DNS
+rule (verified the precedence deliberately handles a dangling host mixed with a
+plain-NXDOMAIN host); layer_reached=="http" with no high tier -> ALIVE_NOT_MCP,
+confirmed absent from DARK_STATUSES; SERVFAIL/TIMEOUT-only falls through to
+INCONCLUSIVE, confirmed excluded from DARK_STATUSES; determinism verified via
+filecmp.cmp byte-identical output across two separate runs/output paths plus
+value-equality via read_stage. Ran `python -m pytest -q`: 35 passed, 0.36s, fully
+offline (no network/sleep/subprocess — stage 3 is pure over an already-captured
+file, no injected seams needed). No dry-run applicable yet (s6_output not built).
+Set passes:true for T04 in prd.json.
