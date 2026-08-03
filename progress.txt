@@ -57,3 +57,50 @@ cleanup on failure, read_jsonl/append_jsonl round-trip, missing-file ->
 pytest -q`: 15 passed, offline, no live network/sleep/subprocess. All 5
 acceptance criteria verified directly against source and fixtures. Set
 passes:true for T01 in prd.json.
+
+---
+
+## T02 - Stage 1 - seed from the shodan-download export
+
+### What was implemented
+- `darkhosts/stages/s1_seed.py` — `run(input_path, output_path=None)` streams a
+  shodan-download export line by line (`.json.gz` via `gzip.open(..., "rt")`,
+  plain `.json` via `open`), parsing one Shodan banner dict per line. Malformed
+  JSON lines and lines missing `ip`/`port` are skipped and counted, not fatal.
+  Dedupes by `(ip, port)` — first occurrence wins, later duplicate lines for
+  the same target are dropped. Each seed record keeps exactly what stage 2's
+  MCP-Scanner graders need: `ip`, `port`, `hostnames` (as given), `ssl` (the
+  raw subtree `cert_names` reads `ssl.cert` from, kept unchanged), and
+  `baseline_evidence = "medium: banner session-id leak"`. Logs the funnel
+  (lines read -> unique targets, malformed count) and warns if a non-empty
+  input yields zero unique targets. Writes via the existing `write_stage`
+  (atomic) to `config.STAGE_FILES["01"]` by default.
+- `tests/test_s1_seed.py` — builds gzip/plain NDJSON fixtures inline (no
+  checked-in binary blob needed) covering: dedup by (ip,port), first-occurrence-
+  wins on duplicates, malformed line skipped not fatal, hostnames/ssl.cert
+  survive unchanged, every record carries baseline_evidence, and plain `.json`
+  (non-gzipped) input also works.
+
+### Files changed
+Added: darkhosts/stages/s1_seed.py, tests/test_s1_seed.py.
+
+### Learnings
+- mcprecon (the sibling CLAUDE.md names as template) has no seed-from-export
+  stage of its own — it seeds from a live crt.sh HTTP call, not a file — so
+  s1_seed.py has no direct sibling analog; it's a plain streaming-NDJSON
+  normalizer instead, only reusing this repo's own `util_io.write_stage`.
+  MCP-Scanner's `cert_names(result)` reads `(result.get('ssl') or {}).get('cert')`
+  and `candidate_hosts` reads `result['hostnames']` — checked this in
+  /data/dev/MCP-Scanner/mcp_scanner.py before deciding the seed record shape,
+  so stage 2 can hand a seed record straight to those graders (note:
+  `candidate_hosts`'s IP fallback reads `result['ip_str']`, not `result['ip']` —
+  stage 2 will need to project `ip` -> `ip_str` when calling into MCP-Scanner,
+  since T02's schema is `ip` per prd.json's requirements list).
+- Used Shodan's `ip_str` field as the canonical ip when present (falls back to
+  `ip`), since that's the string form MCP-Scanner's own graders expect.
+- Generated gzip fixtures inline in the test via `gzip.open(tmp_path, "wt")`
+  rather than committing a binary `.json.gz` fixture file — simpler, no binary
+  diff to review, and still exercises the real gzip-NDJSON code path.
+- `python -m pytest -q`: 21 passed (15 from T01 + 6 new), offline.
+
+READY_FOR_VERIFICATION: T02
