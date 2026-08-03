@@ -94,3 +94,9 @@ T10 (CLI orchestrator with resume + dry-run) is implemented, all 69 tests pass, 
   committed: 5bac33e  feat: T10 - implementer work (orchestrated)
 -- VERIFIER --
 T10 verified — all 4 acceptance criteria pass, full suite green (69 passed, offline), dry-run output inspected and sane. Set `passes:true` in prd.json and appended `VERIFIED_PASS: T10` to progress.txt. Only T11 (detection-only guard, README) remains.
+  committed: 9ba29f0  chore: verify T10 passes acceptance criteria
+  -> T10 PASSED (10/11)
+
+======== Iter 11 — story T11 (10/11 done, retry 0) ========
+-- IMPLEMENTER --
+Implemented T11: added `tests/test_detection_only.py` (8 passing tests enforcing the detection-only boundary at the source level), `README.md`, and `requirements.txt`. Full suite: 77 passed, offline. Dry-run verified end to end. Logged to progress.txt and signaled `READY_FOR_VERIFICATION: T11`.

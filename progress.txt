@@ -938,3 +938,89 @@ s3_classify's ALIVE_MCP evidence branch never includes a "hosts" key (T04, alrea
 verified passing) — not a T10 defect, left as-is. Ran `python -m pytest -q`: 69
 passed, 1.04s, fully offline (no live network/sleep/subprocess). Set passes:true
 for T10 in prd.json.
+
+---
+
+## T11 - Detection-only guard, README, and disclosure notes
+
+### Verification plan (one sentence per acceptance criterion)
+- test_detection_only passes and would fail on a real action: scan every
+  `darkhosts/*.py`/`darkhosts/stages/*.py` file for a resource-acquiring verb
+  used as a call (`register_domain(`, `claim_bucket(`, ...) and assert none
+  exist, plus a same-file self-test that feeds the scanner a fabricated
+  `client.register_domain(name)` snippet and asserts it IS flagged.
+- test_no_network_at_import stays green: left untouched, reran it as part of
+  the full suite.
+- README documents the boundary/run command/before-you-disclose: read it back
+  as a first-time reader after writing it and checked it names the bounded
+  footprint, `--contact`, the stage table, resolution-status/verdict meanings,
+  and the three before-you-disclose caveats from the PRD text verbatim.
+- requirements.txt present and installable: ran `pip install --dry-run -r
+  requirements.txt`.
+
+### What was implemented
+- `tests/test_detection_only.py` — `ACTION_VERB_RE` matches
+  `register/claim/purchase/provision/buy` (plus any `[a-zA-Z_]*` suffix, so
+  `register_domain(`/`claimBucket(` are caught) only when immediately
+  followed by `(`, so it flags calls but not status labels like
+  `RDAP_UNREGISTERED`/`rdap.UNREGISTERED` (no trailing paren) or substrings
+  inside words like "unregistered" (`\b` fails mid-word). A second test feeds
+  the same scanner function a fabricated action call and a real status-label
+  string, proving the check isn't vacuous (would fail if a real action were
+  added, doesn't false-positive on the RDAP status labels that already exist
+  in rdap.py/s4_takeover.py). A third parametrized test confines each
+  outbound primitive (`httpx.AsyncClient(`, `client.get(`, `client.post(`,
+  `resolver.resolve(`, `subprocess.run`) to exactly the stage file(s) that
+  own that lane per CLAUDE.md (s2_probe.py for the MCP probe + DNS,
+  s4_takeover.py for the one confirming GET, rdap.py for RDAP's GET,
+  s5_llm.py for the `claude` subprocess) — grepped every `darkhosts/*.py`
+  first to confirm the current allow-list is exhaustive and correct before
+  writing the assertions. A last test bans scanning/brute-force primitives
+  (`socket.connect`, `nmap`, `masscan`, `paramiko`, `ftplib`) outright.
+- `README.md` — detection-only boundary up top (the bounded footprint list,
+  the source-level test that enforces it, the contact-UA requirement), how
+  to run (`pip install` + `python -m darkhosts --contact ... --seed ...`,
+  every CLI flag, the `--dry-run` offline-inspection command), a stage table
+  (file, input -> output), resolution-status meanings (all 6), verdict
+  method meanings (all 3), and a "before you disclose" section covering the
+  three caveats CLAUDE.md/PRD name verbatim: RDAP inconclusive isn't safe to
+  ignore, DEAD_A_RECORD needs a second look, confirm every purchasable
+  domain with the registrar before notifying anyone.
+- `requirements.txt` — `httpx`, `dnspython`, plus a comment block (full-line,
+  not inline — pip only honors line-leading `#`) noting the `claude` CLI is
+  an external, non-pip dependency needed only for the live LLM stage, and
+  that every test/`--dry-run` path stubs it out.
+
+### Files changed
+Added: tests/test_detection_only.py, README.md, requirements.txt.
+
+### Learnings
+- The regex had to distinguish an action call from a pre-existing status
+  label: `rdap.py`/`s4_takeover.py` already use `REGISTERED`/`UNREGISTERED`/
+  `RDAP_UNREGISTERED` as RDAP result constants, and CLAUDE.md's own hard-rule
+  text uses the word "register" in prose. Requiring the verb be immediately
+  followed by `(` (a call) rather than just word-matching the verb anywhere
+  cleanly separates "used as an action" (banned) from "appears as a noun/
+  status label" (fine) — confirmed by grepping the whole package for the four
+  banned verbs first and seeing zero hits, then writing the self-test to
+  prove the checker isn't just passing because it's a no-op.
+- `re.findall` on a pattern with a capturing group returns only the group's
+  text, not the full match — first draft of the self-test asserted the full
+  `"register_domain("` string and got back `"register"` instead. Switched
+  the verb alternation to a non-capturing group `(?:...)` so `findall`
+  returns the whole match, which is what both tests actually want to assert
+  on.
+- Confirmed by grep that `cli.py` only mentions "subprocess" in a docstring
+  (never imports or calls it) and never imports `httpx`/constructs a client
+  itself — the CLI wires stage `run()` functions together but doesn't open
+  connections on its own behalf, so it needed no entry in the primitive
+  allow-list.
+- Manually reran `python -m darkhosts --contact you@example.org --dry-run`
+  after adding these files (first deleting the stale `data/`/`out/` from
+  T10's own manual run) and read `out/candidates.csv` fresh: still 2 rows,
+  no duplicates, dark/takeoverable row first, `git status --short` confirms
+  `data/`/`out/` stay untracked and only the three new files plus the
+  pre-existing `ralph.log` diff show up.
+- `python -m pytest -q`: 77 passed (69 prior + 8 new), offline, 1.14s.
+
+READY_FOR_VERIFICATION: T11

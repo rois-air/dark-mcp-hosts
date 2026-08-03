@@ -1,0 +1,8 @@
+httpx
+dnspython
+
+# The `claude` CLI is an external dependency, only needed for the live LLM
+# stage (stage 5). It is not a pip package - install it separately
+# (https://github.com/anthropics/claude-code) and make sure `claude` is on
+# PATH. Every test and --dry-run run stub the LLM stage out, so `claude` is
+# not required to develop or test this repo.
