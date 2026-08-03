@@ -28,3 +28,6 @@ T02 verified — all 4 acceptance criteria PASS against actual source, `pytest -
 - `tests/test_s2_probe.py`: 7 new offline tests covering all 5 acceptance criteria (one-line-per-attempt, high-tier grading + NXDOMAIN miss, resume/no-reissue, body cap, verbatim headers).
 
 Full suite: 28 passed, offline, 0.38s. Progress logged and `READY_FOR_VERIFICATION: T03` appended — not setting `passes:true` per implementer instructions.
+  committed: 6bf24ca  feat: T03 - implementer work (orchestrated)
+-- VERIFIER --
+T03 verified — all 5 acceptance criteria pass, 28/28 tests green and offline. Set `passes:true` in prd.json and appended `VERIFIED_PASS: T03` to progress.txt.

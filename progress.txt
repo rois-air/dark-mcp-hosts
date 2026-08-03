@@ -204,3 +204,26 @@ Added: darkhosts/stages/s2_probe.py, tests/test_s2_probe.py.
 - `python -m pytest -q`: 28 passed (21 prior + 7 new), offline, 0.38s.
 
 READY_FOR_VERIFICATION: T03
+
+VERIFIED_PASS: T03 — Checked darkhosts/stages/s2_probe.py directly against all 5
+acceptance criteria and ran the real suite (not the implementer's claims):
+(1) one capture line per (host,path,method) attempted including the DNS-only miss,
+no real network (fakes only) — test_one_capture_line_per_attempt_including_miss;
+(2) FastMCP 406 + mcp-session-id fixture grades tier='high' with early-exit (only
+one GET issued) — test_high_tier_fixture_grades_high_and_stops_the_walk; NXDOMAIN
+host writes layer_reached='dns', dns.status='NXDOMAIN', tier=null —
+test_nxdomain_host_records_dns_layer_miss; (3) re-run against an existing
+captures.jsonl makes zero calls on a second run with fakes whose plans are empty
+(would KeyError if anything were reissued) and line count stays unchanged —
+test_rerun_does_not_reissue_already_captured_probes; (4) 3000-byte body truncates
+to exactly 2048 bytes — test_body_snippet_capped_at_2048_bytes; (5) headers dict
+round-trips verbatim, no filtering — test_headers_carried_verbatim. Adversarial
+checks beyond the implementer's notes: confirmed MCPServerScanner.__init__ really
+does os.makedirs at construction and that _new_scanner's tempdir/chdir sandbox
+keeps it out of the repo (git status clean, no mcp_scan_results_* dir after the
+run); confirmed shodan.Shodan.__init__ (used internally) does no network call;
+confirmed fingerprint_headers/best_tier/parse_sse_json/candidate_hosts/base_url/
+MCP_PATHS/MCP_ACCEPT/MCP_PROTOCOL_VERSION all exist in
+/data/dev/MCP-Scanner/mcp_scanner.py exactly as imported/used. Ran `python -m
+pytest -q`: 28 passed, 0.38s, fully offline (no live network/sleep/subprocess).
+Set passes:true for T03 in prd.json.

@@ -156,7 +156,7 @@
         "WHEN a response body exceeds 2048 bytes, THEN body_snippet is capped at 2048 bytes",
         "Every capture carries all response headers verbatim (the fingerprint source), not just signal names"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T04",
