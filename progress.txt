@@ -456,3 +456,96 @@ ValueError for a contact without '@' before any request
 would fail the test if called). Ran `python -m pytest -q`: 50 passed, 0.42s, fully
 offline (test_no_network_at_import.py included and green). Set passes:true for
 T06 in prd.json.
+
+---
+
+## T07 - Stage 4 - takeover verdict (dark subset only)
+
+### Verification plan (one sentence per acceptance criterion)
+- RDAP-unregistered -> RDAP_UNREGISTERED/true/high: build a NO_DNS target
+  whose host's registrable domain gets a 404 from the injected RDAP client
+  and assert the verdict dict exactly.
+- Dangling CNAME to a vulnerable platform confirmed by body -> PROVIDER_FINGERPRINT/true/high:
+  point a DANGLING_CNAME target's cname_chain at an S3 bucket pattern, have
+  the injected client return the S3 "bucket does not exist" body for the one
+  confirming GET, assert the verdict and that exactly one GET hit that host.
+- CNAME matches only a not_claimable platform -> takeoverable=false: point a
+  CNAME at Fastly (not_claimable, vulnerable=false in platforms.json) and
+  assert takeoverable is False with zero HTTP calls (vulnerable=false means
+  no body GET is even attempted).
+- DEAD_A_RECORD with a failed connection and no fingerprint -> false/low/flagged:
+  a DEAD_A_RECORD target with no CNAME match asserts
+  method=NONE/confidence=low/review=True.
+- No ALIVE_*/INCONCLUSIVE in output + at most one GET per candidate: mix all
+  four dark statuses plus ALIVE_MCP/ALIVE_NOT_MCP/INCONCLUSIVE in one state
+  file, assert only the dark ip appears in 04_verdicts.json and the fake
+  client's total call count matches exactly what each dark lane needed.
+
+### What was implemented
+- `darkhosts/stages/s4_takeover.py` - `run(input_path=None, captures_path=None,
+  output_path=None, contact=None, client=None, rdap_bootstrap=None)` reads
+  `data/03_state.json`, filters to `s3_classify.DARK_STATUSES` (reused, not
+  redefined), and for each dark target combines two lanes into one
+  `verdict` dict:
+  - Lane A (`rdap.lookup`, injected `client` + `rdap_bootstrap`): if the
+    primary host's registrable domain is RDAP-`UNREGISTERED`, that wins
+    outright - `method=RDAP_UNREGISTERED`, `takeoverable=true`,
+    `confidence=high` - and short-circuits Lane B entirely (no body GET is
+    even attempted), which is also what keeps the footprint at "one GET
+    per candidate" rather than "one GET always".
+  - Lane B (`darhosts.platforms.match_cname`/`match_body`): the final CNAME
+    target (last hop of `dns.cname_chain`, or the host itself if there is
+    no chain) is matched against the platform DB. A body-confirming GET is
+    only issued when the matched platform is `vulnerable` AND
+    `confirmation == "body"` - a `not_claimable`/`manual` match (already
+    `vulnerable=false` in platforms.json per T05) never triggers a GET at
+    all, and a `target_nxdomain` platform is confirmed by the
+    `DANGLING_CNAME` status itself with no GET needed either.
+  - Neither lane confirming anything on a `DEAD_A_RECORD` target sets
+    `method=NONE`, `takeoverable=false`, `confidence=low`, and a `review:
+    true` flag (the PRD's "flagged for manual review", not itself in
+    `record_schema`'s verdict shape but a harmless extra key present on
+    every verdict, `false` elsewhere).
+  - `_registrable_domain(host)` is a small local heuristic (last two
+    labels, or last three when the second-to-last label is a common
+    ccTLD second-level like `co`/`com`/`gov`) rather than a `tldextract`
+    dependency - T06's progress notes already decided against adding
+    `tldextract` to this project and left eTLD+1 computation to the
+    caller, so this is that caller.
+  - `captures_path` defaults to `config.STAGE_FILES["02"]` but is an
+    explicit override param (matching every other stage's `input_path`
+    injectability) - stage 4 needs the raw `dns.cname_chain` per host that
+    `03_state.json`'s `evidence.hosts` list alone doesn't carry.
+- `tests/test_s4_takeover.py` - a small `FakeClient` (url -> `FakeResponse`
+  plan, raises `KeyError` on any unplanned call, so an accidental extra GET
+  fails the test loudly) covering all 5 acceptance criteria plus a
+  missing-`--contact` guard (asserts `ValueError` before any request via an
+  `ExplodingClient`).
+
+### Files changed
+Added: darkhosts/stages/s4_takeover.py, tests/test_s4_takeover.py.
+
+### Learnings
+- `03_state.json` (T04's output) only carries `evidence.hosts` (a list of
+  hostnames), not the raw `dns` dict - the CNAME chain needed for Lane B
+  isn't in it. Rather than growing T04's evidence shape retroactively,
+  stage 4 re-reads `02_captures.jsonl` itself (`_load_host_dns`, mirroring
+  `s3_classify._host_dns`'s "first capture seen per host" pattern) to get
+  `cname_chain` - captures are immutable and append-only per CLAUDE.md, so
+  re-reading them from a later stage is exactly the intended shape, not a
+  workaround.
+- Deliberately did NOT prefetch/cache the IANA RDAP bootstrap registry
+  across candidates within a single stage-4 run (mcprecon's `RdapClient`
+  caches it on the instance) - `rdap.lookup`'s own `bootstrap` param
+  already lets a caller inject a pre-fetched one, so a future perf pass
+  can add that prefetch in `run()` with zero change to `rdap.py` or the
+  verdict logic; skipping it now keeps this story's diff to just the two
+  lanes the acceptance criteria actually test.
+- Confirmed programmatically that every `not_claimable`/`manual` platform
+  in `platforms.json` already has `vulnerable: false` (T05's guarantee),
+  so `takeoverable = cname_platform["vulnerable"]` alone is correct with no
+  extra `confirmation != "not_claimable"` re-check needed.
+- `python -m pytest -q`: 56 passed (50 prior + 6 new), offline, 0.92s. No
+  dry-run yet (s6_output/CLI aren't built).
+
+READY_FOR_VERIFICATION: T07
