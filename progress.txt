@@ -4,3 +4,44 @@ Stories T01..T11 in prd.json. Implementer appends per-story notes here and signa
 READY_FOR_VERIFICATION; the verifier appends VERIFIED_PASS / VERIFIED_FAIL.
 
 ---
+
+## T01 - Project skeleton, config, and shared utilities
+
+### What was implemented
+- `darkhosts/__init__.py`, `darkhosts/stages/__init__.py` — empty package markers.
+- `darkhosts/config.py` — `DATA_DIR`/`OUT_DIR` (resolved from package location, not
+  CWD), `STAGE_FILES` map for all 6 stages, `HTTP_RATE_LIMIT=2`, `PER_HOST_DELAY=1.0`,
+  `HTTP_TIMEOUT=10`, `RETRY_MAX=5`, `MCP_SCANNER_PATH` (env-overridable, defaults to
+  `/data/dev/MCP-Scanner`), and `user_agent_for(contact)`. No default contact/UA
+  constant exists (would be a silent-identification bypass).
+- `darkhosts/util_net.py` — `retry_with_backoff(fn, ...)` (injectable `sleep`) and
+  `TokenBucket` (async context manager, injectable `time_fn`/`sleep_fn`).
+- `darkhosts/util_io.py` — `read_stage`/`write_stage` (atomic write-temp-then-rename)
+  for the JSON stage files, plus `read_jsonl`/`append_jsonl` for the append-only
+  captures layer (`read_jsonl` returns `[]` for a missing file).
+- `tests/__init__.py`, `tests/test_no_network_at_import.py`, `tests/test_config.py`,
+  `tests/test_util_net.py`, `tests/test_util_io.py`.
+- `.gitignore` already covered `data/`, `out/`, `*.jsonl`, `.env`, `ralph.lock` from
+  the initial scaffold — no change needed.
+
+### Files changed
+Added: darkhosts/__init__.py, darkhosts/config.py, darkhosts/util_net.py,
+darkhosts/util_io.py, darkhosts/stages/__init__.py, tests/__init__.py,
+tests/test_no_network_at_import.py, tests/test_config.py, tests/test_util_net.py,
+tests/test_util_io.py.
+
+### Learnings
+- Mirrored `/data/dev/dark-mcp-domains/mcprecon`'s config/util_net/util_io almost
+  verbatim (same retry/TokenBucket/atomic-write shapes) since CLAUDE.md names it as
+  the template; only additions beyond that sibling are the JSONL helpers, which this
+  project needs for the append-only capture layer (mcprecon has no equivalent).
+  `tests/__init__.py` present so pytest's rootdir insertion makes `import darkhosts`
+  work with no `setup.py`/editable install, same as mcprecon.
+- `DATA_DIR`/`OUT_DIR` are resolved from the package's own path (`__file__`), not the
+  process CWD, so stages behave the same regardless of where `python -m darkhosts` is
+  invoked from.
+- No `__main__.py`/`cli.py` yet — those belong to T10 and weren't in T01's
+  requirements list.
+- `pytest -q`: 15 passed.
+
+READY_FOR_VERIFICATION: T01

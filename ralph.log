@@ -1,0 +1,5 @@
+Starting local Ralph (orchestrator-commit, passcount-driven), max 40 iterations
+
+======== Iter 1 — story T01 (0/11 done, retry 0) ========
+-- IMPLEMENTER --
+T01 done: package skeleton, config, and shared I/O/networking utilities, all 15 tests passing offline. Signaled `READY_FOR_VERIFICATION: T01` in progress.txt.

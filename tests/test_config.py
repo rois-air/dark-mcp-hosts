@@ -1,0 +1,29 @@
+import pytest
+
+from darkhosts import config
+
+
+def test_no_default_contact_or_user_agent_exists():
+    """A default contact address would be a bypass of the --contact precondition:
+    stages could identify this research with an address nobody reads.
+    """
+    assert not hasattr(config, "CONTACT_EMAIL")
+    assert not hasattr(config, "USER_AGENT")
+
+
+def test_user_agent_for_identifies_research_and_contact():
+    ua = config.user_agent_for("team@example.org")
+    assert "research" in ua
+    assert "team@example.org" in ua
+
+
+@pytest.mark.parametrize("bad", [None, "", "nobody", "  "])
+def test_user_agent_for_rejects_unreachable_contact(bad):
+    with pytest.raises(ValueError):
+        config.user_agent_for(bad)
+
+
+def test_stage_files_map_covers_all_six_stages():
+    assert set(config.STAGE_FILES) == {"01", "02", "03", "04", "05", "06"}
+    assert config.STAGE_FILES["02"].endswith("02_captures.jsonl")
+    assert config.STAGE_FILES["06"].endswith("candidates.json")
