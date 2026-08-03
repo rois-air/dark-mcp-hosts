@@ -227,3 +227,58 @@ MCP_PATHS/MCP_ACCEPT/MCP_PROTOCOL_VERSION all exist in
 /data/dev/MCP-Scanner/mcp_scanner.py exactly as imported/used. Ran `python -m
 pytest -q`: 28 passed, 0.38s, fully offline (no live network/sleep/subprocess).
 Set passes:true for T03 in prd.json.
+
+---
+
+## T04 - Stage 3 - classify live vs dark (pure)
+
+### What was implemented
+- `darkhosts/stages/s3_classify.py` — `run(input_path=None, output_path=None)`
+  reads `data/02_captures.jsonl`, groups captures by `(ip, port)`, and writes
+  `data/03_state.json` with one `{ip, port, resolution_status, evidence}`
+  record per target, sorted by `(ip, port)` for a deterministic re-run.
+  `classify_target(captures)` is the pure per-target decision, checked in
+  this precedence order: (1) any capture `tier == "high"` -> `ALIVE_MCP`;
+  (2) any capture that reached `layer_reached == "http"` -> `ALIVE_NOT_MCP`
+  (an HTTP answer beats any other host's DNS trouble - the service is up);
+  (3) any host whose `dns.cname_chain` is non-empty but whose `dns.status
+  != "OK"` -> `DANGLING_CNAME` (checked before the blanket NXDOMAIN rule
+  since it's the more specific, more actionable signal); (4) every host's
+  `dns.status` in `{NXDOMAIN, NO_RECORDS}` -> `NO_DNS`; (5) any host with
+  `dns.status == "OK"` (so DNS resolves but no capture ever reached HTTP,
+  i.e. every connection failed at tcp/tls) -> `DEAD_A_RECORD`; (6) otherwise
+  (SERVFAIL/TIMEOUT only, or an unresolvable mix) -> `INCONCLUSIVE`, which
+  `DARK_STATUSES` (a module-level `{NO_DNS, DANGLING_CNAME, DEAD_A_RECORD}`
+  set) deliberately excludes so stage 4 can filter on it later.
+  Per-host DNS evidence is read from the first capture seen for each host
+  (`_host_dns`), since every capture for a resolving host — and the single
+  DNS-miss line for a non-resolving one — carries the same `dns` dict.
+- `tests/test_s3_classify.py` — one test per resolution_status (`ALIVE_MCP`,
+  `NO_DNS`, `DANGLING_CNAME`, `ALIVE_NOT_MCP`, `INCONCLUSIVE`,
+  `DEAD_A_RECORD`) plus a determinism test that runs the stage twice against
+  the same captures file into two different output paths and asserts the
+  files are byte-identical (`filecmp.cmp`) as well as value-equal.
+
+### Files changed
+Added: darkhosts/stages/s3_classify.py, tests/test_s3_classify.py.
+
+### Learnings
+- No live import needed here at all — this is the first stage that is
+  100% pure over an already-captured file, matching the PRD's "no network,
+  deterministic, re-runnable" requirement literally (no injected resolver/
+  client/clock to fake).
+- The trickiest ordering call was DANGLING_CNAME vs. NO_DNS: a host with a
+  dangling CNAME chain still ends up with `dns.status` of NXDOMAIN or
+  NO_RECORDS (per T03's `resolve_host`, an A/AAAA query auto-chases the
+  CNAME and simply fails to find a final record), so "every host status in
+  {NXDOMAIN, NO_RECORDS}" would otherwise misfire as NO_DNS on a dangling
+  target. Checking for a non-empty `cname_chain` first (regardless of how
+  many other hosts are plain NXDOMAIN) surfaces the more actionable
+  takeover lead instead of burying it under a generic "nothing resolved"
+  verdict.
+- Kept `evidence` as a small dict (`reason` + `hosts` list where relevant)
+  rather than dumping the raw capture list — enough to audit the decision
+  without re-embedding the entire captures file inside 03_state.json.
+- `python -m pytest -q`: 35 passed (28 prior + 7 new), offline, 0.42s.
+
+READY_FOR_VERIFICATION: T04

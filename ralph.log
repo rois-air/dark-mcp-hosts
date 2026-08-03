@@ -31,3 +31,9 @@ Full suite: 28 passed, offline, 0.38s. Progress logged and `READY_FOR_VERIFICATI
   committed: 6bf24ca  feat: T03 - implementer work (orchestrated)
 -- VERIFIER --
 T03 verified — all 5 acceptance criteria pass, 28/28 tests green and offline. Set `passes:true` in prd.json and appended `VERIFIED_PASS: T03` to progress.txt.
+  committed: de4a58a  chore: verify T03 passes acceptance criteria
+  -> T03 PASSED (3/11)
+
+======== Iter 4 — story T04 (3/11 done, retry 0) ========
+-- IMPLEMENTER --
+T04 (Stage 3 — classify live vs dark) is implemented: `darkhosts/stages/s3_classify.py` groups captures by target and assigns one `resolution_status`, with `tests/test_s3_classify.py` covering all six statuses plus determinism. Full suite: 35 passed. Logged to progress.txt with `READY_FOR_VERIFICATION: T04` — not setting `passes:true` (verifier's job).
