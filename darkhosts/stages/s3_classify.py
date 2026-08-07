@@ -7,10 +7,23 @@ resolution_status per target, favoring the most specific dark signal
 calling anything dark on ambiguous DNS evidence (SERVFAIL/timeout ->
 INCONCLUSIVE, routed to review, never a candidate).
 """
+import ipaddress
+
 from .. import config
 from ..util_io import read_jsonl, write_stage
 
 DARK_STATUSES = {"NO_DNS", "DANGLING_CNAME", "DEAD_A_RECORD"}
+
+
+def is_ip_literal(host):
+    """A bare IP is never a dark *name* — you cannot buy or claim an address.
+    Old captures forward-resolved IP candidates as if they were hostnames
+    (NXDOMAIN), so guard against those slipping into the dark/takeover set."""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
 
 
 def host_dark_reason(dns):
@@ -113,7 +126,7 @@ def run(input_path=None, output_path=None):
         dark_hosts = [
             {"host": h, "reason": reason}
             for h, d in _host_dns(captures)
-            if (reason := host_dark_reason(d))
+            if not is_ip_literal(h) and (reason := host_dark_reason(d))
         ]
         records.append({
             "ip": ip,

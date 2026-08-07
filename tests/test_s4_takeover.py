@@ -202,6 +202,28 @@ def test_dark_host_on_live_ip_is_still_takeoverable(tmp_path):
     assert client.calls == ["https://rdap.example-registry.com/domain/ghost.com"]
 
 
+def test_bare_ip_dark_host_is_never_a_takeover_candidate(tmp_path):
+    # An IP literal that old captures forward-resolved as a name (NXDOMAIN) must
+    # not be judged buyable — registrable "248.7" would NS-fallback to NXDOMAIN
+    # and falsely report UNREGISTERED. The IP-literal guard drops it entirely.
+    state = [_state("101.132.248.7", 443, "NO_DNS", ["101.132.248.7"])]
+    captures = [_capture("101.132.248.7", 443, "101.132.248.7",
+                         {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []})]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    class ExplodingResolver:
+        async def resolve(self, *a, **k):
+            raise AssertionError("a bare IP must never reach the NS fallback")
+
+    output_path = tmp_path / "04_verdicts.json"
+    s4_takeover.run(input_path=str(state_path), captures_path=str(captures_path),
+                    output_path=str(output_path), contact=CONTACT,
+                    client=FakeClient({}), rdap_bootstrap=BOOTSTRAP,
+                    resolver=ExplodingResolver())
+    verdicts = read_stage(str(output_path))
+    assert verdicts == []  # no dark name, no review flag, nothing emitted
+
+
 def test_missing_contact_raises_before_any_request(tmp_path):
     state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
     state_path, captures_path = _setup(tmp_path, state, [])

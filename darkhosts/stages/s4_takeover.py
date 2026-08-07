@@ -26,7 +26,7 @@ from .. import config, rdap
 from ..platforms import match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import TokenBucket
-from .s3_classify import host_dark_reason
+from .s3_classify import host_dark_reason, is_ip_literal
 
 # Not a full public-suffix-list lookup (that needs tldextract, which this
 # project deliberately doesn't depend on - see rdap.py). Good enough for the
@@ -69,6 +69,8 @@ def _dark_hosts(host_dns):
     """
     dark = []
     for host, dns in host_dns.items():
+        if is_ip_literal(host):
+            continue  # a bare IP is not a buyable/claimable name
         reason = host_dark_reason(dns)
         if reason and not _is_provider_generic(host):
             dark.append((host, dns, reason))
