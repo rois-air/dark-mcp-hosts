@@ -8,3 +8,4 @@ out/
 *.json.gz
 ralph.lock
 *.log
+ralph.log
