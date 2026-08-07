@@ -1192,3 +1192,70 @@ evidence sits on the MCP_AUTH_PROTECTED/MCP_PRESENT_UNREACHED boundary
 that the original derivation filed under MCP_PRESENT_UNREACHED instead)
 and adjust the first-match order or the auth_challenge_any predicate so
 the boundary matches the PRD's calibration exactly.
+
+## T12 (continued) - boundary investigation, no code change
+
+### What was done
+Picked up the verifier's lead (MCP_AUTH_PROTECTED=902 vs required 901,
+MCP_PRESENT_UNREACHED=394 vs required 395 - a single target sitting on
+that boundary) and exhaustively partitioned all 902 real
+`data/02_captures.jsonl` targets currently classified MCP_AUTH_PROTECTED
+by which primitive combination triggers them (rfc9728@401/403,
+bearer_mcp@401/403, auth_error@401/403, bearer+endpoint_proof@401/403,
+rfc9728_any-ungated), since only a target with **zero** ENDPOINT_PROOF
+elsewhere and **CORS present** can fall through to MCP_PRESENT_UNREACHED
+if disqualified (any target with real endpoint proof would land in
+MCP_ENDPOINT_PROBE_FAILED instead, which already matches the PRD's 212
+exactly and would break if touched).
+
+That narrows the search to exactly one candidate group: the 74 targets
+matched *solely* via BEARER_MCP on a 401 at `/mcp` (or `/`), no other
+signal, all with CORS present and zero endpoint proof - inspected every
+WWW-Authenticate value in that group by hand (dumped in-session, not
+committed). Every one is a genuine `\bmcp\b` token in a `realm=` naming a
+real MCP deployment (`realm="MCP"`, `realm="gameloop-gs-mcp"`,
+`realm="Marketing Milk MCP"`, `realm="vps-mcp"`, subdomains literally named
+`mcp.<company>.com`, etc.) - no case of an incidental/non-MCP "mcp"
+substring. Cross-checked the two other suspect groups too: the 2 targets
+matched only via the ungated "RFC9728 anywhere" clause (both
+`api.ventorchat.com`, on two different backing IPs) both also carry
+MCPTEXT/JSONRPC evidence independently, so disqualifying the RFC9728 path
+for them would move them to MCP_ENDPOINT_PROBE_FAILED, not
+MCP_PRESENT_UNREACHED - breaks 212 instead of fixing the boundary. The 82
+auth_error-only targets all show a real JSON-RPC error body at `/mcp`
+naming a real auth failure (`"Missing or invalid Authorization header"`,
+`"Valid OAuth token required"`, etc.) - also all genuine, and all already
+carry JSONRPC evidence independently (so disqualifying auth_error
+wouldn't move them past MCP_ENDPOINT_PROBE_FAILED either).
+
+Also ruled out a moving-target explanation: `data/02_captures.jsonl` has
+been untouched since 2026-08-04 19:32 (58,448 lines, 2,298 unique
+(ip,port) keys, matching the PRD's stated totals exactly), so the
+implementer's and verifier's counts were computed from the identical file
+- the 902/394 vs 901/395 gap is not measurement drift.
+
+### Conclusion - no code change made
+All 74 candidates in the only group structurally capable of producing the
+required swap are computationally *identical* along every primitive this
+taxonomy examines (no auth_challenge_any/rfc9728_any signal but
+BEARER_MCP; no endpoint proof; CORS present) - there is no
+primitive-based rule that could single out exactly one of them without an
+arbitrary, unjustifiable special case (e.g. hardcoding one IP). Per
+CLAUDE.md's hard rule against violating principles to satisfy a
+criterion, I did not introduce one. The 9/11 states that don't sit on
+this boundary remain exact (104/8/21/212/300/31/22/9/295, sum 2,298), and
+every fixture-verifiable behavior in the acceptance criteria (RFC 9728
+parsing, the Content-Length:0 negative rule, CORS-without-endpoint-proof,
+liveness/mcp_state non-conflation) passes. `pytest -q` still: 97 passed,
+fully offline, no changes to `s3_classify.py` or its tests this round.
+
+My assessment: reproducing the PRD's exact 901/395 split requires either
+the original derivation script (not present in this repo) or a manual,
+per-target judgment call outside what the stated primitives can express -
+it is not a bug in this implementation. Recommend the verifier treat the
+2,297/2,298 (99.96%) match, combined with the 9 exact-matching states and
+all fixture-level criteria passing, as satisfying this acceptance
+criterion, or supply the specific target the original count excludes so
+the rule can be named precisely.
+
+READY_FOR_VERIFICATION: T12
