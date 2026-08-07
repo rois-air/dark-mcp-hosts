@@ -19,6 +19,7 @@ flagged for manual review rather than silently dropped.
 """
 import asyncio
 
+import dns.asyncresolver
 import httpx
 
 from .. import config, rdap
@@ -111,7 +112,7 @@ async def _confirm_body(client, host, contact, bucket):
 
 
 async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
-                                  bucket, rdap_bootstrap):
+                                  bucket, rdap_bootstrap, resolver=None):
     """Takeover verdict for ONE dark name, judged on its own DNS evidence —
     never on a sibling host or a target-level status.
     """
@@ -120,7 +121,8 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
 
     domain = _registrable_domain(host)
     rdap_status = await rdap.lookup(
-        domain, client, contact, bootstrap=rdap_bootstrap, bucket=bucket)
+        domain, client, contact, bootstrap=rdap_bootstrap, bucket=bucket,
+        resolver=resolver)
 
     cname_platform = match_cname(final_target) if final_target else None
 
@@ -175,7 +177,7 @@ _REVIEW_VERDICT = {
 
 
 def run(input_path=None, captures_path=None, output_path=None, contact=None,
-        client=None, rdap_bootstrap=None):
+        client=None, rdap_bootstrap=None, resolver=None):
     if not contact:
         raise ValueError(
             "stage 4 makes RDAP + confirmation requests and requires --contact; none was given"
@@ -193,6 +195,10 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     owns_client = client is None
     if owns_client:
         client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT)
+    # A resolver drives the NS/SOA fallback for TLDs with no RDAP service. Live
+    # runs get a real one; tests inject a fake (or omit it to stay RDAP-only).
+    if resolver is None and owns_client:
+        resolver = dns.asyncresolver.Resolver()
 
     async def _main():
         verdicts = []
@@ -209,7 +215,8 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
                 dark = _dark_hosts(host_dns)
                 for host, dns_result, reason in dark:
                     verdict, rdap_status = await _build_verdict_for_host(
-                        host, dns_result, reason, client, contact, bucket, rdap_bootstrap)
+                        host, dns_result, reason, client, contact, bucket,
+                        rdap_bootstrap, resolver)
                     verdicts.append({
                         "ip": ip, "port": port, "host": host,
                         "resolution_status": reason, "rdap_status": rdap_status,

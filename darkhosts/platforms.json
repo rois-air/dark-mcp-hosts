@@ -462,5 +462,45 @@
     "confirmation": "not_claimable",
     "vulnerable": false,
     "caveat": "UserVoice no longer permits claiming an arbitrary host-mapped domain. Label only."
+  },
+  {
+    "platform": "DuckDNS",
+    "cname_patterns": ["*.duckdns.org"],
+    "body_fingerprint": null,
+    "confirmation": "target_nxdomain",
+    "vulnerable": true,
+    "caveat": "Free open-registration dynamic DNS: once a subdomain stops resolving, anyone can register the same name at duckdns.org and point it at their own IP."
+  },
+  {
+    "platform": "Azure Container Apps",
+    "cname_patterns": ["*.azurecontainerapps.io"],
+    "body_fingerprint": null,
+    "confirmation": "not_claimable",
+    "vulnerable": false,
+    "caveat": "The default FQDN embeds the Container Apps environment's unguessable hash (e.g. bluestone-1842589c.westeurope...); a stranger cannot recreate the same name, so this is a platform label only, not a takeover. Contrast *.cloudapp.azure.com, whose DNS label IS user-chosen."
+  },
+  {
+    "platform": "Cloudflare Pages",
+    "cname_patterns": ["*.pages.dev"],
+    "body_fingerprint": null,
+    "confirmation": "manual",
+    "vulnerable": false,
+    "caveat": "A deleted Pages project frees its <project>.pages.dev name, re-registerable by creating a project with that name, but Cloudflare reserves some names. Confirm by hand; label only here."
+  },
+  {
+    "platform": "Cloudflare Workers",
+    "cname_patterns": ["*.workers.dev"],
+    "body_fingerprint": null,
+    "confirmation": "not_claimable",
+    "vulnerable": false,
+    "caveat": "Names are <worker>.<account-subdomain>.workers.dev; the account subdomain is account-scoped and not blindly reclaimable. Label only."
+  },
+  {
+    "platform": "Render",
+    "cname_patterns": ["*.onrender.com"],
+    "body_fingerprint": null,
+    "confirmation": "manual",
+    "vulnerable": false,
+    "caveat": "A deleted Render service frees its <service>.onrender.com name; re-registerable by creating a service with that name, but needs a human to confirm availability. Label only here."
   }
 ]

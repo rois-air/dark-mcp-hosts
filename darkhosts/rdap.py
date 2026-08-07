@@ -6,6 +6,9 @@ ccTLDs/registries have no RDAP service at all - those must never be reported
 UNREGISTERED, so the TLD's RDAP base URL is resolved from IANA's bootstrap
 registry first and only queried when one exists.
 """
+import dns.exception
+import dns.resolver
+
 from . import config
 from .util_net import TokenBucket
 
@@ -14,6 +17,31 @@ UNREGISTERED = "UNREGISTERED"
 INCONCLUSIVE = "INCONCLUSIVE"
 
 BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
+
+
+async def _dns_registration_status(registrable_domain, resolver):
+    """Fallback for TLDs with no RDAP service: ask DNS whether the registrable
+    domain is delegated. A registered domain has NS at the registry; an
+    unregistered one returns NXDOMAIN. This is the same NS/SOA probe used to
+    calibrate .ninja by hand, now automatic. DNS-only, no new dependency.
+
+    ponytail: a registered-but-undelegated domain (no NS set) reads as
+    UNREGISTERED here — rare, and the caller keeps RDAP as the primary source;
+    this only runs when RDAP can't answer at all. SERVFAIL/timeout -> INCONCLUSIVE.
+    """
+    try:
+        answer = await resolver.resolve(registrable_domain, "NS")
+        return REGISTERED if answer else UNREGISTERED
+    except dns.resolver.NXDOMAIN:
+        return UNREGISTERED
+    except dns.resolver.NoAnswer:
+        # The name exists (holds other records) but has no NS at this level —
+        # it is registered, just not the apex we expected. Treat as REGISTERED.
+        return REGISTERED
+    except (dns.exception.Timeout, dns.resolver.NoNameservers):
+        return INCONCLUSIVE
+    except Exception:
+        return INCONCLUSIVE
 
 
 async def fetch_bootstrap(client, contact, bucket=None):
@@ -42,7 +70,8 @@ def _base_url_for_tld(tld, bootstrap):
     return None
 
 
-async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=None):
+async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=None,
+                 resolver=None):
     """Return REGISTERED / UNREGISTERED / INCONCLUSIVE for `registrable_domain`
     (an eTLD+1, e.g. "example.com").
 
@@ -50,7 +79,10 @@ async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=Non
     `bootstrap` is the IANA dns.rdap.json bootstrap registry; inject it in
     tests (or pass a pre-fetched one across many lookups) to avoid re-
     fetching it on every call. `bucket` is an injected TokenBucket-shaped
-    async context manager for throttling.
+    async context manager for throttling. `resolver` is an optional
+    dns.asyncresolver-shaped resolver; when the TLD has no RDAP service and a
+    resolver is given, registration is settled by an NS/SOA lookup instead of
+    giving up as INCONCLUSIVE. Pass no resolver to keep the RDAP-only behaviour.
     """
     bucket = bucket or TokenBucket(config.HTTP_RATE_LIMIT)
     headers = {"User-Agent": config.user_agent_for(contact)}
@@ -70,6 +102,10 @@ async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=Non
     tld = registrable_domain.rsplit(".", 1)[-1]
     base = _base_url_for_tld(tld, bootstrap)
     if base is None:
+        # No RDAP for this TLD. Fall back to a DNS delegation check when a
+        # resolver is available; otherwise stay INCONCLUSIVE (never guess).
+        if resolver is not None:
+            return await _dns_registration_status(registrable_domain, resolver)
         return INCONCLUSIVE
 
     try:

@@ -57,6 +57,21 @@ def test_fixture_bodies_match_expected_platform_on_body_and_cname_lanes():
         assert cname_platform["platform"] == expected_platform, filename
 
 
+def test_duckdns_open_registration_is_vulnerable():
+    platform = match_cname("abandoned.duckdns.org")
+    assert platform is not None
+    assert platform["platform"] == "DuckDNS"
+    assert platform["vulnerable"] is True
+
+
+def test_azure_container_apps_labelled_but_not_takeoverable():
+    # real census shape: the env hash makes the default FQDN unguessable
+    platform = match_cname("bluestone-1842589c.westeurope.azurecontainerapps.io")
+    assert platform is not None
+    assert platform["platform"] == "Azure Container Apps"
+    assert platform["vulnerable"] is False  # recognised, not a takeover
+
+
 def test_not_claimable_and_manual_platforms_are_never_vulnerable():
     for platform in PLATFORMS:
         if platform["confirmation"] in {"not_claimable", "manual"}:
