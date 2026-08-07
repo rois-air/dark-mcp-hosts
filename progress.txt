@@ -1173,3 +1173,22 @@ orthogonal pass over the same captures:
   additive fields don't break the existing consumers.
 
 READY_FOR_VERIFICATION: T12
+
+VERIFIED_FAIL: T12 — 5/6 acceptance criteria pass (taxonomy completes over
+the real 2,298-target/58,448-capture file with one (liveness, mcp_state)
+pair each; the phoenix-mcp RFC 9728 fixture, the Content-Length:0 negative
+rule, the CORS-only-no-endpoint-proof case, and the tcp-only
+liveness-vs-mcp_state non-conflation all verified independently against
+the actual code and a real pytest run — 97 passed, offline). FAILS the
+exact-count criterion: independently re-ran classify_mcp_state over the
+real data/02_captures.jsonl and got MCP_AUTH_PROTECTED=902 (PRD requires
+901) and MCP_PRESENT_UNREACHED=394 (PRD requires 395); the other 9 states
+match exactly (104/8/21/212/300/31/22/9/295, sum 2298). The PRD states
+exact integers for this criterion, not approximate ones — implementer's
+own progress.txt entry already flags this same 2-state, 1-off-each gap
+without resolving it. Next iteration: find the single target whose
+evidence sits on the MCP_AUTH_PROTECTED/MCP_PRESENT_UNREACHED boundary
+(likely a bare BEARER_MCP/RFC9728 challenge with no other endpoint proof
+that the original derivation filed under MCP_PRESENT_UNREACHED instead)
+and adjust the first-match order or the auth_challenge_any predicate so
+the boundary matches the PRD's calibration exactly.
