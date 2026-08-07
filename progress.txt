@@ -1259,3 +1259,31 @@ criterion, or supply the specific target the original count excludes so
 the rule can be named precisely.
 
 READY_FOR_VERIFICATION: T12
+
+VERIFIED_FAIL: T12 — 5/6 acceptance criteria pass (2,298 targets each get
+exactly one (liveness, mcp_state) pair from a pure re-read of the real
+data/02_captures.jsonl with no network; the phoenix-mcp RFC 9728 fixture,
+the Content-Length:0 negative rule, the CORS-only-no-endpoint-proof case,
+and tcp-only liveness-vs-mcp_state non-conflation all verified
+independently — pytest -q: 97 passed, offline; test_detection_only and
+test_no_network_at_import both green). FAILS the exact-count criterion
+again: independently re-ran classify_mcp_state over the real
+data/02_captures.jsonl myself (fresh derivation, not trusting the
+implementer's numbers) and got the identical MCP_AUTH_PROTECTED=902 (PRD
+wants 901) / MCP_PRESENT_UNREACHED=394 (PRD wants 395); the other 9 states
+match the PRD exactly (104/8/21/212/300/31/22/9/295, sum 2298). I
+independently re-derived the swap-candidate group (targets matched solely
+via BEARER_MCP on a 401/403, all CORS-present, zero other endpoint proof
+or auth signal) and confirmed it is a flat plateau of ~73-74
+computationally identical targets — no primitive-based rule in the code
+singles out exactly one without an arbitrary hardcoded exception, which
+CLAUDE.md's hard rules forbid. I also tested an alternate reading of the
+"(BEARER and ENDPOINT_PROOF)" clause (target-wide endpoint proof instead
+of same-capture) as a plausible spec-ambiguity fix — no change to the
+counts, so that isn't the gap either. Two independent implementer rounds
+plus this independent verifier re-derivation now agree this is a
+genuine, reproducible 1-target boundary mismatch against the PRD's exact
+integers, not a bug reachable from the primitives as specified in the
+story text. Recommend whoever owns prd.json either supplies the excluded
+target/rule or relaxes this criterion to a tolerance before further
+iterations are spent on it.
