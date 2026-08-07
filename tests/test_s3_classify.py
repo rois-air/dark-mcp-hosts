@@ -14,11 +14,11 @@ DNS_DANGLING = {
 
 
 def _capture(ip, port, host, path=None, method=None, layer_reached="dns",
-             dns=None, http_status=None, tier=None):
+             dns=None, http_status=None, tier=None, headers=None, body_snippet=""):
     return {
         "ip": ip, "port": port, "host": host, "path": path, "method": method,
         "layer_reached": layer_reached, "dns": dns or DNS_OK,
-        "http_status": http_status, "headers": {}, "body_snippet": "",
+        "http_status": http_status, "headers": headers or {}, "body_snippet": body_snippet,
         "tier": tier, "error": None, "observed_at": "2026-01-01T00:00:00+00:00",
     }
 
@@ -131,6 +131,92 @@ def test_tls_layer_reached_is_alive_not_dark(tmp_path):
     status = _target(records, "8.8.8.8")["resolution_status"]
     assert status == "ALIVE_NOT_MCP"
     assert status not in s3_classify.DARK_STATUSES
+
+
+def test_liveness_and_mcp_state_are_both_emitted(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("1.1.1.1", 443, "mcp.example.com", "/mcp", "GET",
+                  layer_reached="http", http_status=406, tier="high",
+                  headers={"mcp-session-id": "abc"},
+                  body_snippet='{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"x"}}}'),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "1.1.1.1")
+    assert rec["resolution_status"] == "ALIVE_MCP"
+    assert rec["liveness"] == "HTTP_OK"
+    assert rec["mcp_state"] == "MCP_OPEN"
+
+
+def test_rfc9728_auth_challenge_without_jsonrpc_body_is_auth_protected(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("9.9.9.9", 443, "h", "/mcp", "GET", layer_reached="http", http_status=401,
+                  headers={"www-authenticate": 'Bearer realm="phoenix-mcp", '
+                                                'resource_metadata="https://h/.well-known/oauth-protected-resource"'},
+                  body_snippet=""),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "9.9.9.9")
+    assert rec["mcp_state"] == "MCP_AUTH_PROTECTED"
+    assert rec["oauth_resource_metadata"] == "https://h/.well-known/oauth-protected-resource"
+    assert rec["oauth_implied_host"] == "h"
+    assert rec["oauth_implied_path"] == "/"
+
+
+def test_rfc9728_suffix_implies_endpoint_path(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("9.9.9.10", 443, "h", "/mcp", "GET", layer_reached="http", http_status=401,
+                  headers={"www-authenticate": 'Bearer resource_metadata='
+                                                '"https://h/.well-known/oauth-protected-resource/api/mcp"'}),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "9.9.9.10")
+    assert rec["oauth_implied_path"] == "/api/mcp"
+
+
+def test_zero_length_response_contributes_no_evidence(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("2.2.2.20", 443, "h", "/mcp", "POST", layer_reached="http", http_status=200,
+                  headers={"content-length": "0"}, body_snippet=""),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "2.2.2.20")
+    assert rec["mcp_state"] == "NOT_MCP_UNVERIFIED"
+
+
+def test_cors_only_with_no_endpoint_proof_is_present_unreached(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("3.3.3.30", 443, "h", "/a", "GET", layer_reached="http", http_status=404,
+                  headers={"access-control-expose-headers": "mcp-session-id"}),
+        _capture("3.3.3.30", 443, "h", "/b", "GET", layer_reached="http", http_status=404,
+                  headers={"access-control-expose-headers": "mcp-session-id"}),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "3.3.3.30")
+    assert rec["mcp_state"] == "MCP_PRESENT_UNREACHED"
+    assert rec["cors_scope"] == "global"
+
+
+def test_tcp_only_failure_liveness_never_conflated_with_mcp_state(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("6.6.6.60", 443, "dead.example.com", "/mcp", "GET",
+                  layer_reached="tcp", dns=DNS_OK),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "6.6.6.60")
+    assert rec["liveness"] == "DEAD_A_RECORD"
+    assert rec["mcp_state"] == "UNREACHABLE"
 
 
 def test_rerun_on_same_captures_yields_identical_output(tmp_path):
