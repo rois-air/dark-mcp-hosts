@@ -1,9 +1,9 @@
 {
   "project": "dark-mcp-hosts",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "format": "ralph-prd",
   "completion_promise": "COMPLETE",
-  "max_iterations": 40,
+  "max_iterations": 70,
   "context": {
     "purpose": "Detection-only reconnaissance pipeline for responsible disclosure. Seeds from a Shodan `shodan download` export of hosts whose TLS banner leaked `mcp-session-id` (query: port:443 \"mcp-session-id\" -http.html:\"mcp-session-id\"), actively probes each host with MCP fingerprint logic, decides which have gone DARK (once served MCP, now absent), and for the dark subset assesses domain acquirability / subdomain-takeover. An LLM stage adds a judgment layer over the deterministic facts.",
     "language": "python3",
@@ -59,7 +59,12 @@
       "path": "string",
       "method": "string",
       "layer_reached": "enum: dns | tcp | tls | http",
-      "dns": { "status": "enum: OK | NXDOMAIN | NO_RECORDS | SERVFAIL | TIMEOUT", "a": "array", "aaaa": "array", "cname_chain": "array" },
+      "dns": {
+        "status": "enum: OK | NXDOMAIN | NO_RECORDS | SERVFAIL | TIMEOUT",
+        "a": "array",
+        "aaaa": "array",
+        "cname_chain": "array"
+      },
       "http_status": "integer or null",
       "headers": "object - all response headers (fingerprint source)",
       "body_snippet": "string - capped at 2048 bytes",
@@ -68,8 +73,18 @@
       "observed_at": "ISO-8601 UTC"
     },
     "resolution_status": "enum: ALIVE_MCP | ALIVE_NOT_MCP | NO_DNS | DANGLING_CNAME | DEAD_A_RECORD | INCONCLUSIVE",
-    "verdict": { "takeoverable": "boolean", "method": "enum: RDAP_UNREGISTERED | PROVIDER_FINGERPRINT | NONE", "platform": "string or null", "confidence": "enum: high | medium | low" },
-    "llm": { "is_plausibly_mcp": "boolean", "relevance_reason": "string", "priority": "enum: high | medium | low", "one_line_verdict": "string" }
+    "verdict": {
+      "takeoverable": "boolean",
+      "method": "enum: RDAP_UNREGISTERED | PROVIDER_FINGERPRINT | NONE",
+      "platform": "string or null",
+      "confidence": "enum: high | medium | low"
+    },
+    "llm": {
+      "is_plausibly_mcp": "boolean",
+      "relevance_reason": "string",
+      "priority": "enum: high | medium | low",
+      "one_line_verdict": "string"
+    }
   },
   "loop_instructions": {
     "per_iteration": [
@@ -116,7 +131,9 @@
       "id": "T02",
       "title": "Stage 1 - seed from the shodan-download export",
       "priority": 2,
-      "depends_on": ["T01"],
+      "depends_on": [
+        "T01"
+      ],
       "status": "pending",
       "description": "Read the gzipped-NDJSON shodan-download export into normalized seed records.",
       "requirements": [
@@ -137,7 +154,10 @@
       "id": "T03",
       "title": "Stage 2 - MCP probe with full raw capture (the MCP-Scanner seam)",
       "priority": 3,
-      "depends_on": ["T01", "T02"],
+      "depends_on": [
+        "T01",
+        "T02"
+      ],
       "status": "pending",
       "description": "Import MCP-Scanner's pure graders; own the DNS+HTTP walk; persist every probe including misses as immutable raw captures.",
       "requirements": [
@@ -162,7 +182,9 @@
       "id": "T04",
       "title": "Stage 3 - classify live vs dark (pure)",
       "priority": 4,
-      "depends_on": ["T03"],
+      "depends_on": [
+        "T03"
+      ],
       "status": "pending",
       "description": "Pure function over captures.jsonl assigning one resolution_status per target.",
       "requirements": [
@@ -185,7 +207,9 @@
       "id": "T05",
       "title": "Provider fingerprint database + matcher",
       "priority": 5,
-      "depends_on": ["T01"],
+      "depends_on": [
+        "T01"
+      ],
       "status": "pending",
       "description": "Vendored takeover-fingerprint DB and CNAME/body matchers, seeded from mcprecon and enriched from mcp-graveyard's platform coverage.",
       "requirements": [
@@ -205,7 +229,9 @@
       "id": "T06",
       "title": "RDAP registration lookup",
       "priority": 5,
-      "depends_on": ["T01"],
+      "depends_on": [
+        "T01"
+      ],
       "status": "pending",
       "description": "RDAP query returning registered / unregistered / inconclusive, with an injected transport.",
       "requirements": [
@@ -225,7 +251,11 @@
       "id": "T07",
       "title": "Stage 4 - takeover verdict (dark subset only)",
       "priority": 6,
-      "depends_on": ["T04", "T05", "T06"],
+      "depends_on": [
+        "T04",
+        "T05",
+        "T06"
+      ],
       "status": "pending",
       "description": "For dark candidates only, combine RDAP and provider-fingerprint evidence into one verdict per target.",
       "requirements": [
@@ -248,7 +278,10 @@
       "id": "T08",
       "title": "Stage 5 - LLM judgment layer (Claude CLI, injected)",
       "priority": 7,
-      "depends_on": ["T04", "T07"],
+      "depends_on": [
+        "T04",
+        "T07"
+      ],
       "status": "pending",
       "description": "Add an LLM verdict over the deterministic facts for the dark and live-MCP subsets, via an injected verdict function; cached.",
       "requirements": [
@@ -270,7 +303,10 @@
       "id": "T09",
       "title": "Stage 6 - final output (JSON + CSV)",
       "priority": 8,
-      "depends_on": ["T07", "T08"],
+      "depends_on": [
+        "T07",
+        "T08"
+      ],
       "status": "pending",
       "description": "Merge all stages into one record per target plus a run header; emit JSON and CSV.",
       "requirements": [
@@ -291,7 +327,9 @@
       "id": "T10",
       "title": "CLI orchestrator with resume + dry-run",
       "priority": 9,
-      "depends_on": ["T09"],
+      "depends_on": [
+        "T09"
+      ],
       "status": "pending",
       "description": "Wire the stages into a resumable CLI.",
       "requirements": [
@@ -312,7 +350,9 @@
       "id": "T11",
       "title": "Detection-only guard, README, and disclosure notes",
       "priority": 10,
-      "depends_on": ["T10"],
+      "depends_on": [
+        "T10"
+      ],
       "status": "pending",
       "description": "Lock the ethical boundary with a source-level test and document the tool.",
       "requirements": [
@@ -328,6 +368,283 @@
         "requirements.txt is present and installable"
       ],
       "passes": true
+    },
+    {
+      "id": "T12",
+      "title": "Stage 3 rewrite - two-axis MCP state taxonomy (replaces the ALIVE_MCP / ALIVE_NOT_MCP binary)",
+      "priority": 1,
+      "depends_on": [
+        "T04"
+      ],
+      "status": "pending",
+      "description": "The binary classifier is wrong in both directions, measured over the 58,448 captures on disk: 478 spec-correct OAuth-protected MCP servers are filed ALIVE_NOT_MCP (false negative), while 423 of the 712 ALIVE_MCP graded 'high' off a 401/403 refusal rather than a handshake (false positive - only 104 targets ever completed an initialize). Split resolution_status into two orthogonal fields and decide state from per-capture evidence primitives. Pure re-interpretation: no new network requests, runs off 02_captures.jsonl.",
+      "requirements": [
+        "Emit two fields per target instead of resolution_status: liveness in {HTTP_OK, TLS_ONLY, DEAD_A_RECORD, DANGLING_CNAME, NO_DNS, DNS_INCONCLUSIVE} and mcp_state in the 11 states below",
+        "Compute per-capture evidence primitives over the existing capture fields: SESSION_HDR (mcp-session-id response header), PROTO_HDR (mcp-protocol-version), JSONRPC (any recoverable body doc with jsonrpc=='2.0'), HANDSHAKE (a JSONRPC result dict carrying serverInfo or protocolVersion), JSONRPC_AUTH (a JSONRPC error whose message/data names an auth failure), BEARER (WWW-Authenticate starts 'bearer'), RFC9728 (BEARER and value contains resource_metadata=), BEARER_MCP (BEARER and value matches /\\bmcp\\b/i), DISABLED (body says the MCP/AI server is not enabled), MCPTEXT (body carries an MCP-specific hint: session-id required, server not initialized, stateless mode, streamable http, ...), CORS (access-control-expose-headers or -allow-headers VALUE names mcp-session-id or mcp-protocol-version), REDIR (3xx), WAF (429, or 403/503 with a cloudflare/akamai/incapsula/imperva/sucuri/mod_security body)",
+        "Define ENDPOINT_PROOF := HANDSHAKE or SESSION_HDR or PROTO_HDR or JSONRPC or MCPTEXT or DISABLED. ENDPOINT_PROOF means 'this exact URL is an MCP endpoint'; CORS alone means only 'this deployment speaks MCP somewhere' and must never be treated as endpoint evidence",
+        "Decide mcp_state per target in strict first-match order: MCP_OPEN (any HANDSHAKE, or any 2xx JSON-RPC result to a well-formed MCP request); MCP_OPEN_UNCONFIRMED (SESSION_HDR on a 2xx, no parseable result); MCP_PRESENT_DISABLED (DISABLED); MCP_AUTH_PROTECTED (401/403 with RFC9728 or BEARER_MCP or JSONRPC_AUTH or (BEARER and ENDPOINT_PROOF), or RFC9728 anywhere); MCP_ENDPOINT_PROBE_FAILED (ENDPOINT_PROOF, no auth challenge); MCP_PRESENT_UNREACHED (CORS, no ENDPOINT_PROOF anywhere); NOT_MCP_UNVERIFIED (>=1 HTTP capture, no MCP evidence, not all-redirect, no WAF); INDETERMINATE_REDIRECT (all HTTP captures are REDIR); INDETERMINATE_WAF (any WAF); INDETERMINATE_TLS (no HTTP, reached tls); UNREACHABLE (no HTTP, no TLS)",
+        "Add the negative rule: a 200 with Content-Length: 0 and no Content-Type is NOT_AN_ENDPOINT and must never count as evidence of anything (1,550 captures / 232 targets, 220 of them Metabase's Ring stack answering an unmatched POST)",
+        "Name the negative state NOT_MCP_UNVERIFIED, not NOT_MCP: all such targets carry seed baseline_evidence 'medium: banner session-id leak' and none has had its bare IP probed, so a negative is not yet safe",
+        "Parse WWW-Authenticate into oauth_resource_metadata plus the RFC 9728-implied (host, path): stripping the /.well-known/oauth-protected-resource segment inverts RFC 9728's insertion losslessly and yields the MCP endpoint path with zero requests",
+        "Emit framework per target from header signatures: Metabase (X-Metabase-Version + its four-token expose list), Express/TS-SDK (X-Powered-By: Express + 'Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS' + expose Mcp-Session-Id), phoenix-mcp (WWW-Authenticate realm=\"phoenix-mcp\"), FastMCP/uvicorn (Server: uvicorn), Autodesk mcp-proxy (body 'Session header required'), Kestrel",
+        "Emit cors_scope in {global, path_scoped} as an attribute rather than a state: 383 of 395 CORS-only targets emit the token on >=6 distinct paths and 354 emit it on a 404, so the banner is a global emitter in essentially every case",
+        "Keep the old resolution_status field alongside the new ones for one release so out/candidates.* consumers do not break"
+      ],
+      "acceptance_criteria": [
+        "WHEN stage 3 re-runs over the existing 02_captures.jsonl with no network access, THEN it completes and assigns exactly one (liveness, mcp_state) pair to each of the 2,298 targets",
+        "WHEN the new classifier runs on the current captures, THEN MCP_OPEN == 104, MCP_OPEN_UNCONFIRMED == 8, MCP_PRESENT_DISABLED == 21, MCP_AUTH_PROTECTED == 901, MCP_ENDPOINT_PROBE_FAILED == 212, MCP_PRESENT_UNREACHED == 395, NOT_MCP_UNVERIFIED == 300, INDETERMINATE_REDIRECT == 31, INDETERMINATE_WAF == 22, INDETERMINATE_TLS == 9, UNREACHABLE == 295, and the states sum to 2,298",
+        "WHEN a fixture capture carries a spec-correct 401 with WWW-Authenticate: Bearer realm=\"phoenix-mcp\", resource_metadata=\"https://h/.well-known/oauth-protected-resource\" and no JSON-RPC body, THEN mcp_state is MCP_AUTH_PROTECTED (not NOT_MCP_UNVERIFIED) and oauth_resource_metadata plus the implied endpoint path '/' are emitted",
+        "WHEN a fixture capture is a 200 with Content-Length: 0 and no Content-Type, THEN it contributes no evidence and cannot by itself produce any MCP_* state",
+        "WHEN a target has only CORS evidence and no ENDPOINT_PROOF on any capture, THEN mcp_state is MCP_PRESENT_UNREACHED and cors_scope is emitted",
+        "WHEN a target's captures all reached only tcp with an error, THEN liveness is DEAD_A_RECORD or NO_DNS per DNS evidence and mcp_state is UNREACHABLE - liveness and mcp_state are never conflated"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T13",
+      "title": "Stage 1 - stop discarding the Shodan fields, add the darkness clock",
+      "priority": 1,
+      "depends_on": [
+        "T02"
+      ],
+      "status": "pending",
+      "description": "s1_seed keeps only ip/port/hostnames/ssl/baseline_evidence and throws away timestamp, org, isp, asn, cloud, tags, domains, product and http.* - all already present on every raw line. That makes days-since-last-seen impossible to compute, forces hosting composition to be re-derived from names, and hides the 43 honeypot-tagged records already in the census. ~10 lines, zero network, no new dependency.",
+      "requirements": [
+        "Copy timestamp, org, isp, asn, cloud, tags, domains, product, http.server, http.headers_hash, http.title and _shodan.ptr from each raw record into a meta dict on the seed record",
+        "Record the Shodan observation time as sources[].observed_at (see T16 for the record shape); until T16 lands, a flat observed_at field is acceptable",
+        "Compute days_since_last_seen = now - max(observed_at) per target and carry it through to stage 6 output",
+        "Document in the output and in FINDINGS.md that the observable darkness window is capped by Shodan's refresh cycle - this seed spans 2026-07-03 to 2026-08-02 only, so 'went dark' can never mean longer ago than that",
+        "Filter tags containing 'honeypot' offline behind a --drop-honeypots flag (default on): the paid tag: search filter is not needed because tags are already in the download",
+        "Surface eol-product (189 records) as a maintenance-neglect attribute so it can be tested as a go-dark predictor"
+      ],
+      "acceptance_criteria": [
+        "WHEN stage 1 re-runs over mcp-hits-tls.json.gz, THEN every seed record carries meta.cloud, meta.tags, meta.org and meta.asn, and 2,073 records have meta.cloud.provider set",
+        "WHEN --drop-honeypots is passed, THEN the 43 honeypot-tagged records are excluded from the seed and the count of dropped records is reported",
+        "WHEN stage 6 writes output, THEN each record carries days_since_last_seen computed from the Shodan observation timestamp, and no record claims a darkness age older than the seed's observation window",
+        "WHEN stage 1 runs, THEN no network call is made (it remains an offline stage and LIVE_STAGES_NEEDING_CONTACT stays {2, 4})"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T14",
+      "title": "Stage 2 - POST-first probe ladder, no early exit, streaming SSE read",
+      "priority": 1,
+      "depends_on": [
+        "T03"
+      ],
+      "status": "pending",
+      "description": "The probe breaks out of the path loop the moment a GET grades 'high' (s2_probe.py:402-404), so 496 targets were never POSTed at the very URL that proved they speak MCP and 244 got no POST anywhere. This - not the Accept header, which is already spec-correct - is why only 104 of 712 ALIVE_MCP have a real handshake. The MCP spec's own backwards-compatibility section prescribes POST-first with a GET fallback only on {400,404,405}, the exact inverse of the current order.",
+      "requirements": [
+        "Delete the GET-high early exit: record the GET result and continue to the POST at the same URL",
+        "Reorder to POST initialize first, GET only on 400/404/405, per the spec's transport-detection ladder",
+        "Read the reply with client.stream() + aiter_lines(), stopping at the first data: line that parses as JSON with a matching id, then close - replace 'await resp.content' capped at 2048 B. Enforce a 5 s read deadline and a 64 KiB byte budget, and skip the SSE primer event (empty data field)",
+        "Parse BOTH reply content types: the spec requires a server to answer a JSON-RPC request with either application/json or text/event-stream, and a scanner that handles one is broken by design",
+        "Send Origin: https://<host-header> and MCP-Protocol-Version: 2025-03-26 on every request",
+        "Do NOT raise the offered protocol version to 2025-11-25: an unsupported MCP-Protocol-Version MUST get a 400, and all 104 existing handshakes already succeed on 2025-03-26 (servers downgrade rather than error - 22 answered 2024-11-05, 5 answered 2025-11-25)",
+        "Keep the existing MCP_ACCEPT ('application/json, text/event-stream') unchanged - it is already exactly what the spec mandates and only 8 targets ever returned 406, none of them for that reason"
+      ],
+      "acceptance_criteria": [
+        "WHEN a fixture GET grades high at /mcp, THEN a POST initialize is still issued at that same URL and both captures are persisted",
+        "WHEN a fixture server replies to POST initialize with text/event-stream containing a primer event then a JSON-RPC result, THEN the result is parsed, the primer is skipped, and the connection is closed without waiting for stream termination",
+        "WHEN a fixture server holds an SSE stream open past the deadline, THEN the probe returns whatever frames it read within 5 s instead of raising ReadTimeout with zero evidence",
+        "WHEN a fixture server returns 405 to POST, THEN a GET is attempted at the same URL; WHEN it returns 200 to POST, THEN no GET fallback is issued",
+        "WHEN any request is built, THEN it carries Origin and MCP-Protocol-Version: 2025-03-26 headers",
+        "WHEN the probe re-runs against the recorded fixtures, THEN targets with a completed initialize handshake increase and no previously-proved target loses its proof"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T15",
+      "title": "Stage 2 - path list trimmed to measured hit rate, follow redirects, probe the bare IP",
+      "priority": 1,
+      "depends_on": [
+        "T03"
+      ],
+      "status": "pending",
+      "description": "Three of the nine probe paths located nothing across the whole census while consuming a third of it, redirects are silently dropped because httpx defaults follow_redirects=False, and the bare IP - the exact request that produced Shodan's banner - was never replayed for 2,259 of 2,298 targets, including all 695 that remain unlocated.",
+      "requirements": [
+        "Trim MCP_PATHS to the measured-yield list, in order: /mcp (+482 targets), /api/mcp (+205), / (+20), /mcp/ (+4), /messages (+2), /mcp/sse (+1). /mcp and /api/mcp alone locate 687 of the 714 locatable targets",
+        "Drop /sse, /mcp/stream and /v1/mcp from the blind walk: zero endpoint proofs across 1,539 / 1,839 / 1,357 targets tried, at a cost of 18,973 of 58,448 captures (32% of the census). Keep /sse and /messages in the legacy-transport branch only, gated on a target already showing an MCP signal",
+        "Re-add any path harvested from an RFC 9728 resource_metadata suffix on a per-target basis (observed: /api/mcp on 210 targets, /mcp on 136, /v1/mcp on 11, /api/mcp/prompt-management-mcp-server/mcp on 7, /mcp/ on 6, /sse on 4, /mcp/sse on 3, /mcp/stream on 3, /messages on 2, /google-workspace/mcp on 1)",
+        "Set follow_redirects=True with max_redirects=3 on both httpx clients: 85 (target, host) pairs answer only redirects and 70 of them point at a hostname never probed (40 distinct new names)",
+        "Append the bare IP as the LAST candidate host instead of using it only as a fallback when no name exists. The stated reason for excluding it - bare-IP requests draw -32000 Invalid Host - is now useful attribution evidence under T12 (it proves an MCP server exists on that IP and is Host-strict), and it appears on only 16 targets",
+        "Record a note in the code that no MCP revision specifies ANY path name, so this list is an empirical SDK-behaviour fingerprint and will drift"
+      ],
+      "acceptance_criteria": [
+        "WHEN the trimmed path list is applied to the recorded captures, THEN 687 of the 714 locatable targets are still located and no target loses its only proof",
+        "WHEN a fixture host answers a 301 to a different hostname, THEN the probe follows it up to 3 hops and records a capture for the final URL",
+        "WHEN a target has a usable cert/PTR name, THEN the bare IP is still probed as the last candidate host",
+        "WHEN a target's harvested resource_metadata implies a path outside the trimmed list, THEN that path is probed for that target only",
+        "WHEN the full walk re-runs, THEN total request volume falls by at least 30% relative to the 58,448-capture baseline"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T16",
+      "title": "Multi-source seed - re-key targets on (authority, port), add registry and crt.sh adapters",
+      "priority": 2,
+      "depends_on": [
+        "T13"
+      ],
+      "status": "pending",
+      "description": "(ip, port) is the wrong identity in both directions: one name appears on up to 15 IPs (mcp.gr-staging.com), 76 IPs carry more than 3 names, and 1,299 real names are spread over 2,725 (name, IP) pairs - so keying on the name cuts stage-2 volume ~52% and fixes double-counting in the census numerator. The same change is what lets a name-only source (a registry, or the crt.sh sibling) enter the pipeline at all, which is the only way to reach the PaaS tier: measured across hostnames, domains, cert subject and org, ZERO of the 2,298 records are *.vercel.app, *.herokuapp.com, *.fly.dev, *.railway.app, *.onrender.com, *.workers.dev or *.netlify.app.",
+      "requirements": [
+        "One common target record produced by every adapter: target_id (the string f'{authority}:{port}'), authority (a name, or an IP literal), port, kind in {name, ip}, connect_ips (IPs a source saw it on; [] for name-only), paths, aliases, sources (append-only provenance list of {source, observed_at, evidence, query}), meta, ssl",
+        "Three plain adapter functions in one module dispatched from a dict literal: shodan_export(path), crtsh_domains(path), mcp_registry(path). No plugin registry, no ABC, no entry_points, no pydantic",
+        "s1 fans out then merges: a Shodan record with N usable names becomes N name-targets each carrying that IP in connect_ips; a record with no usable name becomes 1 ip-target; _merge unions sources/connect_ips/aliases, keeps the first non-empty ssl, and shallow-updates meta without overwriting non-null values",
+        "s2: connect = connect_ips[0] if connect_ips else authority, and build the URL from connect. Host header and SNI are already set to the name, so a name-only target needs nothing further - httpx resolves it. Treat connect_ips as a fallback list: probe [0] and advance only on a hard TCP failure, never all of them",
+        "Re-key the capture record on (target_id, connect, path, method) but KEEP the existing ip and host fields so the 66 MB of existing captures stay readable; when a capture lacks target_id, synthesize f'{c[\"host\"] or c[\"ip\"]}:{c[\"port\"]}' in the reader. Never rewrite the capture file - it is append-only and sacred",
+        "Key dns_cache on host alone (the answer is a function of the name), freeing ~1,400 duplicate resolutions on the current seed",
+        "Re-key the (ip, port) groupings in s3, s4, s5 and s6 to target_id; keep an ip column in the CSV populated from connect_ips[0] or ''",
+        "crt.sh adapter reads the sibling dark-mcp-domains project's cached data/02_domains.json as a FILE PATH via --seed-crtsh. Never call crt.sh from this project - one owner per source. Overlap is partial in both directions: only 393 of the 1,299 current names contain 'mcp', so %mcp% is not a superset",
+        "Official MCP registry adapter: GET https://registry.modelcontextprotocol.io/v0/servers?version=latest, follow metadata.nextCursor, read servers[].server.remotes[].url (type in {streamable-http, sse}). Discard servers[].packages[] - that is the stdio/local tier. Dedupe by URL, not by entry count: the first page alone carried one service at three versions. metadata.count is a PAGE count, not a corpus total",
+        "Keep stage 1 offline: every source is 'fetch it yourself, hand s1 the file', which preserves LIVE_STAGES_NEEDING_CONTACT = {2, 4} and the no-network-at-import test. If the registry is later fetched in-process, cache the raw response to data/01_registry_raw.json, add 1 to LIVE_STAGES_NEEDING_CONTACT, and require --contact",
+        "Report per-source coverage in the s6 run header as a groupby over sources: targets per source, targets unique to each source, the overlap matrix, and the MCP-positive rate per source",
+        "Do NOT pre-resolve CT names to reverse-map them onto seed IPs: for PaaS the IP is shared and carries no information, s2 already probes by Host+SNI, and cross-source dedup can be done offline after capture using the DNS answer every capture already records"
+      ],
+      "acceptance_criteria": [
+        "WHEN the Shodan adapter runs on the current export, THEN 2,725 (name, IP) probe units collapse to 1,299 name-targets plus the ip-only remainder, and mcp.gr-staging.com appears exactly once with 15 entries in connect_ips",
+        "WHEN a name is produced by both the Shodan and crt.sh adapters, THEN exactly one target exists for it and its sources list contains both entries",
+        "WHEN a name-only target with empty connect_ips is probed, THEN httpx resolves the name, the Host header and SNI are set to it, and the DNS answer is recorded in the capture",
+        "WHEN stage 3 reads a capture written before this change (no target_id), THEN the reader synthesizes the key and classification produces the same result as before",
+        "WHEN stage 6 writes the run header, THEN it reports targets per source, targets unique per source, and the MCP-positive rate per source",
+        "WHEN the registry adapter parses a fixture page containing one service at three versions, THEN one target is emitted"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T17",
+      "title": "Stage 2b - targeted attribution pass over the unlocated and OAuth queues",
+      "priority": 2,
+      "depends_on": [
+        "T12",
+        "T15"
+      ],
+      "status": "pending",
+      "description": "The seed signal is a globally-emitted CORS banner - 383 of 395 unlocated targets emit it on 6+ paths and 354 emit it on a 404 - so it says 'this deployment speaks MCP somewhere', never 'this URL is the endpoint'. Two zero-request harvests already sit in the captures, and one cheap request can make a server name its own endpoint. Runs only over specific queues, not the whole census.",
+      "requirements": [
+        "Zero requests: harvest resource_metadata from the WWW-Authenticate headers already on disk - 736 targets leak at least one, 484 distinct URLs, 439 distinct hostnames, 266 in RFC 9728 path-suffixed form which names the endpoint path outright",
+        "Zero requests: treat the 401 path as the endpoint where the challenge is path-specific - 509 of 862 targets with a WWW-Authenticate emit it on exactly one path; only 199 emit it on every path (global auth middleware, the Metabase/phoenix-mcp pattern) where the resource_metadata suffix must be used instead",
+        "POST initialize at each RFC 9728-implied (host, path): 196 targets name a pair we never proved, 143 name a hostname never tried at all, 82 name a (host, path) never tried",
+        "GET /.well-known/oauth-protected-resource/mcp then /.well-known/oauth-protected-resource on the top candidate host for unlocated targets. Pilot on the 69 highest-prior targets first: an Access-Control-Expose-Headers naming BOTH mcp-session-id AND www-authenticate occurs on 286 targets and not one of them is NOT_MCP - it is only emitted by an MCP server wired for OAuth",
+        "Note that /.well-known/oauth-authorization-server names an IdP, not the MCP endpoint - it is corroboration, not attribution, and ranks below the two above",
+        "Treat 401s with NO WWW-Authenticate as unresolved rather than negative: 2025-11-25 relaxed the header from MUST to one-of, so a bare 401 is now fully compliant provided the server serves the well-known document. This is 303 targets and only the well-known fetch resolves them",
+        "Raise MAX_HOSTS_PER_IP from 3 to 5 ONLY for targets in MCP_PRESENT_UNREACHED or NOT_MCP_UNVERIFIED (65 targets, ~110 requests), never globally: 660 targets have an unprobed name but 595 of them are already located, so a global raise costs 881 requests to rescue at most 65 targets",
+        "Do NOT implement an OPTIONS preflight sweep: tested offline and rejected - the (Allow-Methods, Expose-Headers, Allow-Headers) triple is identical on proof and non-proof paths for 802 of 1,005 measurable targets and differs on only 39, so CORS metadata carries no per-path information",
+        "Do NOT implement body-path-hint discovery (366 targets 'hint' a path but the top hints are servers echoing our own probe path back in a 404; genuine hints total ~5 targets) or robots.txt/sitemap fetches (no mechanism)"
+      ],
+      "acceptance_criteria": [
+        "WHEN the header harvest runs over the existing captures with no network access, THEN 736 targets gain an oauth_resource_metadata value and 266 gain an exact endpoint path",
+        "WHEN the RFC 9728 suffix is stripped from a fixture URL https://h/.well-known/oauth-protected-resource/api/mcp, THEN the implied endpoint is (h, /api/mcp)",
+        "WHEN the well-known pilot runs, THEN it issues at most 2 requests per target and covers the 69-target high-prior queue before any of the remaining 695",
+        "WHEN a target returns 401 with no WWW-Authenticate, THEN it is NOT classified as a negative and is queued for the well-known fetch",
+        "WHEN the host cap is raised, THEN only targets in MCP_PRESENT_UNREACHED or NOT_MCP_UNVERIFIED are affected and total extra requests stay under 150",
+        "WHEN the whole stage completes, THEN no OPTIONS, robots.txt or sitemap request was issued"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T18",
+      "title": "Era-aware probe ladder for the 2026-07-28 protocol revision",
+      "priority": 3,
+      "depends_on": [
+        "T14"
+      ],
+      "status": "pending",
+      "description": "The current revision is 2026-07-28, not 2025-11-25, and it REMOVED the initialize handshake, protocol-level sessions and the GET/SSE stream. All three of the classifier's high-tier signals are therefore absent by design on a modern-era server: it has no initialize method, mints no Mcp-Session-Id, and answers a GET with 405. The census contains 0 such servers today - all 104 handshakes are legacy-era, newest advertised version 2025-11-25 on 5 targets - so this changes nothing yet, but the probe is structurally blind to them and this population will not stay legacy.",
+      "requirements": [
+        "Add a modern-era detection probe: POST with MCP-Protocol-Version and Mcp-Method headers plus a matching params._meta['io.modelcontextprotocol/protocolVersion'], using a deliberately impossible version so a compliant server MUST reject with 400 + UnsupportedProtocolVersionError (-32022) BEFORE executing the method - a pure existence probe that lists nothing and returns the server's own supported-version list",
+        "Recognise the modern-era mandated failure modes as positive MCP evidence: -32020 HeaderMismatch on a header/body mismatch, -32022 UnsupportedProtocolVersionError, -32601 on a 404 for an unimplemented method (the spec states explicitly that this JSON-RPC body distinguishes it from a legacy HTTP+SSE 404), and 405 on GET or DELETE",
+        "Order the ladder: modern probe -> on 400 inspect the body -> if it is not a recognised modern JSON-RPC error, fall back to legacy initialize -> on {400,404,405} with a non-modern body, fall back to the legacy SSE GET",
+        "LAB-TEST the modern probe against a 2026-07-28 reference SDK before it is ever sent to a real host: it was derived from spec text and never validated against a live server",
+        "Implement the legacy HTTP+SSE branch last and expect ~0 yield in this population: there are 0 captures containing 'event: endpoint', 0 text/event-stream responses on /sse, and all 22 targets advertising 2024-11-05 answered as Streamable HTTP POST /mcp (old revision, new transport). Only 4 targets even mention the /sse + /messages?sessionId= pair, and they do so in a 404/400 hint body",
+        "Label every rule that rests on SDK rather than spec behaviour as such: 406 and 415 appear in no MCP revision (they are reference-SDK behaviour), no revision specifies the POST success status, the request Content-Type, the legacy endpoint event payload format, or any path name"
+      ],
+      "acceptance_criteria": [
+        "WHEN the modern probe is sent to a fixture server that returns 400 + UnsupportedProtocolVersionError, THEN the target is classified MCP-positive and the server's supported-version list is recorded",
+        "WHEN a fixture returns 404 with a JSON-RPC -32601 body, THEN it is graded as a modern-era MCP server and not as a path miss",
+        "WHEN a fixture returns a plain 404 with no JSON-RPC body, THEN the ladder falls through to the legacy initialize attempt",
+        "WHEN the modern probe runs, THEN no tools/call, resources/read or prompts/get is ever issued and no tool is listed",
+        "WHEN the lab test has not been recorded as passing, THEN the modern probe is disabled by default"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T19",
+      "title": "Second-vantage re-probe - separate 'blocks our ASN' from 'actually down'",
+      "priority": 3,
+      "depends_on": [
+        "T12"
+      ],
+      "status": "pending",
+      "description": "227 DEAD_A_RECORD targets hold a live A record and failed at the TCP layer: 9,148 ConnectTimeout (silent drop - packet filter, geo-block) and 9,087 ConnectError (RST/refused). A WAF block does NOT look like this - it answers with a fingerprintable 403/429 (578 Cloudflare with cf-ray, 432 'Just a moment...' challenge, 881 awselb/2.0, 802 CloudFront, 18 Vercel 429). So changing the User-Agent would not move the dark set; only a second vantage point distinguishes 'blocks our ASN' from 'down'. The dark set is also very fresh - 21 of them were seen alive by Shodan on 2026-08-01 and 12 on 08-02, one to two days before the probe - and an earlier re-probe already converted ~345 previously-dark hosts to alive, so most of DEAD_A_RECORD is instrument error rather than abandonment.",
+      "requirements": [
+        "Re-probe a random sample of at least 100 UNREACHABLE targets from a second ASN / network vantage at a different time of day",
+        "Report the recovery delta as the instrument's error bar, not as a finding, and carry it into FINDINGS.md next to any dark count",
+        "Keep the identifying contact User-Agent unchanged in every vantage - do not spoof a browser UA to defeat WAFs; the honest measurement is the second vantage",
+        "Classify HTTP-layer blocks separately from network-layer failures using the measured signatures above, so a 403 from a CDN edge is never reported as a dead host",
+        "Report CDN/ALB routing 403s (right IP, wrong Host or path - 881 awselb + 802 CloudFront captures) as an attribution problem feeding T17, not as a liveness result"
+      ],
+      "acceptance_criteria": [
+        "WHEN the second-vantage sample completes, THEN the recovery rate is reported as a percentage with its sample size and appears in FINDINGS.md alongside every dark count",
+        "WHEN a target answers 403 with a Cloudflare cf-ray header or a 'Just a moment...' body, THEN it is INDETERMINATE_WAF and never DEAD_A_RECORD or UNREACHABLE",
+        "WHEN a target fails with ConnectTimeout or ConnectError at the tcp layer, THEN it is reported as network-layer unreachable with the specific error preserved, and not attributed to a WAF",
+        "WHEN any re-probe runs, THEN the contact User-Agent is unchanged and the throttle is not weakened"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T20",
+      "title": "Shodan query hardening and pre-purchase sizing",
+      "priority": 3,
+      "depends_on": [
+        "T13"
+      ],
+      "status": "pending",
+      "description": "The current query is already correct for a non-obvious reason and should be kept: Shodan exposes no header-scoped filter at all (http.header and http.response_headers do not exist), so negating the body is the only mechanism available for 'in the headers, not the body'. It is also a no-op on this export - 0 of 2,298 records carry the string in http.html. The real noise is honeypots: the non-TLS sibling export mcp-hits.json.gz is 987 of 1,000 records tagged honeypot, one deception fleet emitting X-Jenkins, Composed-By: SPIP, X-Clacks-Overhead and X-Shopify-Stage in a single response - so any query that drops port:443 imports that fleet wholesale.",
+      "requirements": [
+        "Keep -http.html:\"mcp-session-id\" and document WHY (no header filter exists; it is cheap insurance, not the source of the seed's cleanliness)",
+        "Always run shodan count (or /shodan/host/count) and check the total before shodan download, and pass --limit: download costs ceil(results/100) query credits, so the 2,298-record seed cost ~23 of a Membership's 100 monthly credits while an 80,000-result pull would cost ~800",
+        "Never drop port:443 without honeypot filtering, given the 987/1000 measurement on the non-TLS export",
+        "Do not buy a plan just to get the tag: filter - tags are already in the download, so filter honeypots offline for free (T13)",
+        "Do not build queries on product:, http.server: or http.headers_hash: - they are null for 100%, 68% and 41% of the seed respectively, so each silently drops most of the population",
+        "Do not chase jsonrpc-based queries: only 152 of 2,298 seed records mention jsonrpc, so it is not even a superset of the CORS signal, and it admits every JSON-RPC service on the internet",
+        "Record in the PRD context that the population is 'hosts whose CORS policy names mcp-session-id' (1,972 access-control-expose-headers + 935 access-control-allow-headers) and not 'hosts that issued an MCP session' - only 67 records carry a literal Mcp-Session-Id response header"
+      ],
+      "acceptance_criteria": [
+        "WHEN a new Shodan query is proposed, THEN its result count is obtained with a count call and recorded before any download is run",
+        "WHEN a seed export is ingested, THEN honeypot-tagged records are counted and excluded, and the count appears in the run header",
+        "WHEN FINDINGS.md describes the population, THEN it says the signal is a CORS-header leak and gives the 67-record figure for actual session-header leaks"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T21",
+      "title": "Rewrite FINDINGS.md against the current data and the new taxonomy",
+      "priority": 2,
+      "depends_on": [
+        "T12",
+        "T13"
+      ],
+      "status": "pending",
+      "description": "FINDINGS.md was written 2026-08-03 23:18; a re-probe rewrote the data files on 2026-08-04 19:32 and captures grew from 38,717 to 58,448. Its entire funnel is stale (it reports 582/1,076/572/68 where the data says 712/1,291/227/68) and its headline was the wrong headline even when it was accurate: '0 takeoverable' is true but the story is the exposure census.",
+      "requirements": [
+        "Re-derive every funnel number from the current data files and state the derivation date and the capture count they were computed from",
+        "Lead with the exposure finding, not the takeover finding: 104 targets completed an unauthenticated MCP handshake and 901 are auth-protected MCP servers, out of 2,298 seeds",
+        "Keep the 0-takeoverable result but state the mechanism, not just the count: the takeover lane needs a registrable name, names come from TLS cert SANs (1,265 real domains, 705 ec2-*/ip-* PTR only, 221 cloud-generated, 107 nameless), and every dark domain with RDAP came back registered",
+        "State the PaaS blind spot as measured: 0 of 2,298 records are *.vercel.app / *.herokuapp.com / *.fly.dev / *.railway.app / *.onrender.com / *.workers.dev / *.netlify.app across hostnames, domains, cert subject and org",
+        "Correct the record on Shodan's capability: 430 of 2,298 records were crawled with an explicit hostname option (including a Cloudflare anycast IP, an AWS App Runner host and an Azure Container Apps host), so Shodan does run a vhost-aware crawler - the gap is its name feed, not its architecture",
+        "Bound the darkness claim: all seeds were observed 2026-07-03 to 2026-08-02, Shodan retains only the newest banner per ip:port, and 21 dark targets were seen alive one day before the probe - so this dataset cannot support a claim that anything went dark longer ago than ~30 days",
+        "Report the instrument's own error bar as a first-class number: MCP_ENDPOINT_PROBE_FAILED (212), INDETERMINATE_* (62), and the second-vantage recovery rate from T19",
+        "Note Censys's independently published MCP census (12,520 services / 8,758 IPs at 2026-04-28, later reported 21,000+) as external context for what a 2,298-host seed does and does not cover - and mark it as secondhand until the source page has been read directly, since it 403s automated fetches"
+      ],
+      "acceptance_criteria": [
+        "WHEN FINDINGS.md is regenerated, THEN every funnel number matches a re-derivation from the current data files and the doc states which capture count it was computed from",
+        "WHEN a reader reaches the headline, THEN the exposure result appears before the takeover result",
+        "WHEN the doc makes any claim about how long a host has been dark, THEN it states the Shodan observation window that bounds it",
+        "WHEN the doc cites the Censys figures, THEN they are marked as secondhand pending a direct read of the source"
+      ],
+      "passes": false
     }
   ]
 }
