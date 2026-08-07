@@ -149,6 +149,59 @@ def test_alive_and_inconclusive_targets_are_excluded_and_no_extra_gets(tmp_path)
     assert len(client.calls) == 1
 
 
+def test_provider_generic_host_does_not_mask_dead_customer_domain(tmp_path):
+    # A dead target carrying an EC2 reverse-DNS name that still resolves (OK)
+    # alongside the deployer's own NXDOMAIN hostname. Stage 4 must RDAP the
+    # customer domain (unregistered -> takeoverable), not amazonaws.com.
+    state = [_state("18.218.114.162", 443, "DEAD_A_RECORD",
+                    ["ec2-18-218-114-162.us-east-2.compute.amazonaws.com"])]
+    captures = [
+        _capture("18.218.114.162", 443, "dev.ghost.com",
+                 {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []}),
+        _capture("18.218.114.162", 443,
+                 "ec2-18-218-114-162.us-east-2.compute.amazonaws.com",
+                 {"status": "OK", "a": ["18.218.114.162"], "aaaa": [], "cname_chain": []}),
+    ]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/ghost.com": FakeResponse(404),
+    })
+    verdicts = _run(tmp_path, state_path, captures_path, client)
+
+    v = next(r for r in verdicts if r["ip"] == "18.218.114.162")["verdict"]
+    assert v == {"takeoverable": True, "method": "RDAP_UNREGISTERED",
+                 "platform": None, "confidence": "high", "review": False}
+    # RDAP was asked about the customer domain, never amazonaws.com
+    assert client.calls == ["https://rdap.example-registry.com/domain/ghost.com"]
+
+
+def test_dark_host_on_live_ip_is_still_takeoverable(tmp_path):
+    # The masking case that matters most: the target IP is ALIVE (a live sibling
+    # vhost answered), so stage 3 labels it ALIVE_NOT_MCP — but a customer name
+    # on the same IP has gone NXDOMAIN. Stage 4 judges the dark NAME on its own
+    # DNS, decoupled from the target status, so the takeover still surfaces.
+    state = [_state("18.218.114.162", 443, "ALIVE_NOT_MCP", ["api.live.com"])]
+    captures = [
+        _capture("18.218.114.162", 443, "dev.ghost.com",
+                 {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []}),
+        _capture("18.218.114.162", 443, "api.live.com",
+                 {"status": "OK", "a": ["18.218.114.162"], "aaaa": [], "cname_chain": []}),
+    ]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/ghost.com": FakeResponse(404),
+    })
+    verdicts = _run(tmp_path, state_path, captures_path, client)
+
+    dark = next(r for r in verdicts if r["judged_host"] == "dev.ghost.com")
+    assert dark["verdict"]["takeoverable"] is True
+    assert dark["verdict"]["method"] == "RDAP_UNREGISTERED"
+    # the live sibling api.live.com is not dark, so it is never RDAP'd
+    assert client.calls == ["https://rdap.example-registry.com/domain/ghost.com"]
+
+
 def test_missing_contact_raises_before_any_request(tmp_path):
     state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
     state_path, captures_path = _setup(tmp_path, state, [])

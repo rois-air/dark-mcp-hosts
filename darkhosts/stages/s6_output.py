@@ -18,7 +18,7 @@ from ..util_io import read_jsonl, read_stage, write_stage
 TOOL_VERSION = "1.0.0"
 
 CSV_FIELDS = [
-    "target", "ip", "port", "hosts", "resolution_status",
+    "target", "ip", "port", "hosts", "resolution_status", "judged_host",
     "verdict_takeoverable", "verdict_method", "verdict_platform", "verdict_confidence",
     "llm_is_plausibly_mcp", "llm_priority", "llm_one_line_verdict",
     "observed_at",
@@ -39,16 +39,33 @@ def _latest_observed_at(captures_path):
     return latest
 
 
-def _build_candidate(record, verdict_rec, llm_rec, observed_at):
+def _pick_representative(verdict_recs):
+    """A target may carry several per-host verdicts now (one per dark name). The
+    representative is the first takeoverable one, else the first — so a live IP
+    that harbours a takeoverable dark vhost still reads as takeoverable."""
+    if not verdict_recs:
+        return None
+    takeover = [vr for vr in verdict_recs if vr["verdict"]["takeoverable"]]
+    return (takeover or verdict_recs)[0]
+
+
+def _build_candidate(record, verdict_recs, llm_rec, observed_at):
     ip, port = record["ip"], record["port"]
+    rep = _pick_representative(verdict_recs)
     return {
         "target": f"{ip}:{port}",
         "ip": ip,
         "port": port,
         "hosts": record.get("evidence", {}).get("hosts") or [],
+        "dark_hosts": record.get("dark_hosts") or [],
         "resolution_status": record["resolution_status"],
         "evidence": record.get("evidence"),
-        "verdict": verdict_rec["verdict"] if verdict_rec else None,
+        "verdict": rep["verdict"] if rep else None,
+        "judged_host": rep.get("judged_host") if rep else None,
+        "takeover_verdicts": [
+            {"host": vr.get("judged_host"), "verdict": vr["verdict"]}
+            for vr in verdict_recs if vr["verdict"]["takeoverable"]
+        ],
         "llm": llm_rec["llm"] if llm_rec else None,
         "observed_at": observed_at,
     }
@@ -69,6 +86,7 @@ def _csv_row(candidate):
         "port": candidate["port"],
         "hosts": ";".join(candidate["hosts"]),
         "resolution_status": candidate["resolution_status"],
+        "judged_host": candidate.get("judged_host") or "",
         "verdict_takeoverable": verdict.get("takeoverable", ""),
         "verdict_method": verdict.get("method", ""),
         "verdict_platform": verdict.get("platform", ""),
@@ -96,14 +114,16 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
     verdicts = _read_stage_or_empty(verdicts_path)
     llm_records = _read_stage_or_empty(llm_path)
 
-    verdict_by_target = {(r["ip"], r["port"]): r for r in verdicts}
+    verdicts_by_target = {}
+    for r in verdicts:
+        verdicts_by_target.setdefault((r["ip"], r["port"]), []).append(r)
     llm_by_target = {(r["ip"], r["port"]): r for r in llm_records}
     observed_at_by_target = _latest_observed_at(captures_path)
 
     candidates = [
         _build_candidate(
             record,
-            verdict_by_target.get((record["ip"], record["port"])),
+            verdicts_by_target.get((record["ip"], record["port"]), []),
             llm_by_target.get((record["ip"], record["port"])),
             observed_at_by_target.get((record["ip"], record["port"])),
         )

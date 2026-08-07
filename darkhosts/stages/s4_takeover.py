@@ -25,13 +25,53 @@ from .. import config, rdap
 from ..platforms import match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import TokenBucket
-from .s3_classify import DARK_STATUSES
+from .s3_classify import host_dark_reason
 
 # Not a full public-suffix-list lookup (that needs tldextract, which this
 # project deliberately doesn't depend on - see rdap.py). Good enough for the
 # common ccTLD second-level shapes (co.uk, com.au, ...); anything more exotic
 # falls back to the last two labels.
 _MULTI_LABEL_SLDS = {"co", "com", "org", "net", "gov", "edu", "ac", "mil"}
+
+# Provider reverse-DNS / wildcard hostnames: they belong to the hosting platform,
+# embed the server IP, and are never a registrable-domain takeover. A dark target
+# often carries one of these (an EC2 PTR that still resolves) alongside the
+# deployer's own hostname that has gone NXDOMAIN — so the generic name must not
+# out-vote the deployer's when picking which domain to RDAP, or stage 4 checks
+# amazonaws.com (registered) and misses an abandoned customer domain.
+_PROVIDER_GENERIC_SUFFIXES = (
+    ".compute.amazonaws.com",
+    ".compute-1.amazonaws.com",
+    ".compute.amazonaws.com.cn",
+    ".elb.amazonaws.com",
+    ".awsglobalaccelerator.com",
+    ".googleusercontent.com",
+    ".linodeusercontent.com",
+    ".vultrusercontent.com",
+    ".your-server.de",
+    ".compute.hwclouds-dns.com",
+    ".nip.io",
+    ".sslip.io",
+)
+
+
+def _is_provider_generic(host):
+    return any(host.endswith(suffix) for suffix in _PROVIDER_GENERIC_SUFFIXES)
+
+
+def _dark_hosts(host_dns):
+    """Every candidate name on a target that is DNS-dark (buyable/claimable),
+    provider-generic names excluded (their registrable domain — amazonaws.com,
+    etc. — is registered and never a takeover). Returns [(host, dns, reason)]
+    sorted, so each dark name is judged on its own instead of one being picked
+    to represent — and mask — the rest.
+    """
+    dark = []
+    for host, dns in host_dns.items():
+        reason = host_dark_reason(dns)
+        if reason and not _is_provider_generic(host):
+            dark.append((host, dns, reason))
+    return sorted(dark)
 
 
 def _registrable_domain(host):
@@ -70,18 +110,17 @@ async def _confirm_body(client, host, contact, bucket):
     return body.decode("utf-8", errors="ignore")
 
 
-async def _build_verdict(record, host_dns, client, contact, bucket, rdap_bootstrap):
-    hosts = record.get("evidence", {}).get("hosts") or sorted(host_dns)
-    primary_host = hosts[0] if hosts else None
-    dns_result = host_dns.get(primary_host, {}) if primary_host else {}
+async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
+                                  bucket, rdap_bootstrap):
+    """Takeover verdict for ONE dark name, judged on its own DNS evidence —
+    never on a sibling host or a target-level status.
+    """
     cname_chain = dns_result.get("cname_chain") or []
-    final_target = cname_chain[-1] if cname_chain else primary_host
+    final_target = cname_chain[-1] if cname_chain else host
 
-    rdap_status = rdap.INCONCLUSIVE
-    if primary_host:
-        domain = _registrable_domain(primary_host)
-        rdap_status = await rdap.lookup(
-            domain, client, contact, bootstrap=rdap_bootstrap, bucket=bucket)
+    domain = _registrable_domain(host)
+    rdap_status = await rdap.lookup(
+        domain, client, contact, bootstrap=rdap_bootstrap, bucket=bucket)
 
     cname_platform = match_cname(final_target) if final_target else None
 
@@ -104,7 +143,7 @@ async def _build_verdict(record, host_dns, client, contact, bucket, rdap_bootstr
         both_match = body_platform is not None and body_platform["platform"] == cname_platform["platform"]
         nxdomain_confirmed = (
             cname_platform["confirmation"] == "target_nxdomain"
-            and record["resolution_status"] == "DANGLING_CNAME"
+            and dark_reason == "DANGLING_CNAME"
         )
         if cname_platform["confirmation"] == "not_claimable":
             confidence = "low"
@@ -125,8 +164,14 @@ async def _build_verdict(record, host_dns, client, contact, bucket, rdap_bootstr
         "method": "NONE",
         "platform": None,
         "confidence": "low",
-        "review": record["resolution_status"] == "DEAD_A_RECORD",
+        "review": False,
     }, rdap_status
+
+
+_REVIEW_VERDICT = {
+    "takeoverable": False, "method": "NONE", "platform": None,
+    "confidence": "low", "review": True,
+}
 
 
 def run(input_path=None, captures_path=None, output_path=None, contact=None,
@@ -141,6 +186,7 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     output_path = output_path or config.STAGE_FILES["04"]
 
     state = read_stage(input_path)
+    status_by_target = {(r["ip"], r["port"]): r["resolution_status"] for r in state}
     host_dns_by_target = _load_host_dns(captures_path)
 
     bucket = TokenBucket(config.HTTP_RATE_LIMIT)
@@ -156,13 +202,27 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
             # None); without this the RDAP_UNREGISTERED lane never resolves a registry.
             if rdap_bootstrap is None:
                 rdap_bootstrap = await rdap.fetch_bootstrap(client, contact, bucket)
-            for record in state:
-                if record["resolution_status"] not in DARK_STATUSES:
-                    continue
-                host_dns = host_dns_by_target.get((record["ip"], record["port"]), {})
-                verdict, rdap_status = await _build_verdict(
-                    record, host_dns, client, contact, bucket, rdap_bootstrap)
-                verdicts.append({**record, "rdap_status": rdap_status, "verdict": verdict})
+            # Judge every DARK NAME on its own, regardless of whether its IP is
+            # otherwise alive — the raw per-host DNS is the authority here, not the
+            # target-level status a live sibling vhost could have flipped to ALIVE.
+            for (ip, port), host_dns in sorted(host_dns_by_target.items()):
+                dark = _dark_hosts(host_dns)
+                for host, dns_result, reason in dark:
+                    verdict, rdap_status = await _build_verdict_for_host(
+                        host, dns_result, reason, client, contact, bucket, rdap_bootstrap)
+                    verdicts.append({
+                        "ip": ip, "port": port, "host": host,
+                        "resolution_status": reason, "rdap_status": rdap_status,
+                        "judged_host": host, "verdict": verdict})
+                # A target that resolves but refused every connection (DEAD_A_RECORD)
+                # carries no dark name to buy — keep flagging it for manual review
+                # rather than dropping it silently.
+                if not dark and status_by_target.get((ip, port)) == "DEAD_A_RECORD":
+                    verdicts.append({
+                        "ip": ip, "port": port, "host": None,
+                        "resolution_status": "DEAD_A_RECORD",
+                        "rdap_status": rdap.INCONCLUSIVE,
+                        "judged_host": None, "verdict": dict(_REVIEW_VERDICT)})
         finally:
             if owns_client:
                 await client.aclose()

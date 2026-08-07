@@ -106,6 +106,33 @@ def test_dead_a_record_when_dns_ok_but_every_connection_failed(tmp_path):
     assert status in s3_classify.DARK_STATUSES
 
 
+def test_bad_cert_http_is_alive_and_flagged(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    c = _capture("7.7.7.7", 443, "expired.example.com", "/mcp", "GET",
+                 layer_reached="http", http_status=200, tier=None)
+    c["cert_valid"] = False
+    _write_captures(in_path, [c])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "7.7.7.7")
+    assert rec["resolution_status"] == "ALIVE_NOT_MCP"
+    assert rec["resolution_status"] not in s3_classify.DARK_STATUSES
+    assert rec["evidence"]["cert_valid"] is False
+
+
+def test_tls_layer_reached_is_alive_not_dark(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    c = _capture("8.8.8.8", 443, "badtls.example.com", "/mcp", "GET",
+                 layer_reached="tls", dns=DNS_OK)
+    c["cert_valid"] = False
+    _write_captures(in_path, [c])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    status = _target(records, "8.8.8.8")["resolution_status"]
+    assert status == "ALIVE_NOT_MCP"
+    assert status not in s3_classify.DARK_STATUSES
+
+
 def test_rerun_on_same_captures_yields_identical_output(tmp_path):
     in_path = tmp_path / "02_captures.jsonl"
     _write_captures(in_path, [

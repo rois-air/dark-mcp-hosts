@@ -13,6 +13,7 @@ alive). A target that never lights up gets the full walk, because a
 confident dark verdict needs the misses on record.
 """
 import asyncio
+import ipaddress
 import json
 import logging
 import os
@@ -36,6 +37,30 @@ _RETRYABLE = (dns.exception.Timeout, dns.resolver.NoNameservers)
 _MAX_CNAME_HOPS = 10
 
 _mcp_scanner_module = None
+
+
+def _is_ip_literal(host):
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def _req_kwargs(headers, host_header, sni):
+    """Pin the request to the seed IP (already baked into the URL) while
+    presenting the recorded hostname: a Host header for HTTP vhost routing and a
+    TLS SNI (via httpx's sni_hostname extension, which also targets cert
+    verification at the name) so the server serves that vhost's cert. A bare-IP
+    candidate passes both as None and connects to the IP as-is.
+    """
+    h = dict(headers)
+    if host_header:
+        h["Host"] = host_header
+    kw = {"headers": h}
+    if sni:
+        kw["extensions"] = {"sni_hostname": sni}
+    return kw
 
 
 def _load_mcp_scanner():
@@ -147,15 +172,59 @@ async def resolve_host(host, resolver, sleep_fn):
 
 # ---- HTTP layer --------------------------------------------------------
 
+def _is_cert_error(exc):
+    """True if exc (or any cause/context in its chain) is a TLS certificate
+    verification failure. httpx wraps ssl.SSLCertVerificationError inside an
+    httpx.ConnectError, so the outer class name ('ConnectError') hides it —
+    walk the chain and sniff the message too. A cert failure means the host is
+    UP (it completed TCP and presented a cert), just untrusted.
+    """
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        name = type(cur).__name__.lower()
+        msg = str(cur).lower()
+        if "ssl" in name or "certificate" in name:
+            return True
+        if ("certificate verify failed" in msg or "certificate_verify_failed" in msg
+                or "self-signed certificate" in msg or "self signed certificate" in msg
+                or "certificate has expired" in msg or "hostname mismatch" in msg):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
 def _layer_for_exception(exc):
+    if _is_cert_error(exc):
+        return "tls"
     name = type(exc).__name__.lower()
     if "ssl" in name or "tls" in name or "cert" in name:
         return "tls"
     return "tcp"
 
 
+async def _send(client, insecure_client, send):
+    """Run `send(client)`; on a TLS-cert error, retry once with the non-verifying
+    client so a live host behind an expired/self-signed cert is graded instead
+    of being mistaken for a dead connection. Returns (resp, cert_valid, exc,
+    cert_seen): resp is None on failure; cert_valid is False whenever a cert
+    error was hit; cert_seen means the host reached TLS (so it is alive).
+    """
+    try:
+        return await send(client), True, None, False
+    except Exception as exc:
+        if insecure_client is not None and _is_cert_error(exc):
+            try:
+                return await send(insecure_client), False, None, True
+            except Exception as exc2:
+                return None, False, exc2, True
+        return None, True, exc, _is_cert_error(exc)
+
+
 def _capture_record(ip, port, host, path, method, layer_reached, dns_result,
-                     http_status, headers, body_snippet, tier, error):
+                     http_status, headers, body_snippet, tier, error,
+                     cert_valid=True):
     return {
         "ip": ip,
         "port": port,
@@ -169,11 +238,13 @@ def _capture_record(ip, port, host, path, method, layer_reached, dns_result,
         "body_snippet": body_snippet,
         "tier": tier,
         "error": error,
+        "cert_valid": cert_valid,
         "observed_at": datetime.now(timezone.utc).isoformat(),
     }
 
 
-async def _probe_get(client, url, user_agent, mcp_scanner):
+async def _probe_get(client, url, user_agent, mcp_scanner, host_header=None,
+                     sni=None, insecure_client=None):
     """Bare GET with the Streamable HTTP Accept header - the highest-yield
     single request there is (MCP-Scanner's check_mcp_get). Grades against
     the body already capped at 2048 bytes, matching MCP-Scanner's own read
@@ -184,13 +255,14 @@ async def _probe_get(client, url, user_agent, mcp_scanner):
         "Cache-Control": "no-cache",
         "User-Agent": user_agent,
     }
-    try:
-        resp = await client.get(url, headers=headers)
-    except Exception as exc:
+    kw = _req_kwargs(headers, host_header, sni)
+    resp, cert_valid, exc, cert_seen = await _send(
+        client, insecure_client, lambda c: c.get(url, **kw))
+    if resp is None:
         return {
-            "layer_reached": _layer_for_exception(exc), "http_status": None,
-            "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__,
+            "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
+            "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
+            "error": type(exc).__name__, "cert_valid": cert_valid,
         }
 
     headers_dict = dict(resp.headers)
@@ -214,10 +286,12 @@ async def _probe_get(client, url, user_agent, mcp_scanner):
         "layer_reached": "http", "http_status": resp.status_code,
         "headers": headers_dict, "body_snippet": text,
         "tier": mcp_scanner.best_tier(signals), "error": None,
+        "cert_valid": cert_valid,
     }
 
 
-async def _probe_post(client, url, user_agent, mcp_scanner):
+async def _probe_post(client, url, user_agent, mcp_scanner, host_header=None,
+                      sni=None, insecure_client=None):
     """POST initialize and read the (possibly SSE) reply."""
     init_request = {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -232,13 +306,15 @@ async def _probe_post(client, url, user_agent, mcp_scanner):
         "Accept": mcp_scanner.MCP_ACCEPT,
         "User-Agent": user_agent,
     }
-    try:
-        resp = await client.post(url, headers=headers, json=init_request)
-    except Exception as exc:
+    kw = _req_kwargs(headers, host_header, sni)
+    resp, cert_valid, exc, cert_seen = await _send(
+        client, insecure_client,
+        lambda c: c.post(url, json=init_request, **kw))
+    if resp is None:
         return {
-            "layer_reached": _layer_for_exception(exc), "http_status": None,
-            "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__,
+            "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
+            "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
+            "error": type(exc).__name__, "cert_valid": cert_valid,
         }
 
     headers_dict = dict(resp.headers)
@@ -260,6 +336,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner):
         "layer_reached": "http", "http_status": resp.status_code,
         "headers": headers_dict, "body_snippet": text,
         "tier": mcp_scanner.best_tier(signals), "error": None,
+        "cert_valid": cert_valid,
     }
 
 
@@ -271,32 +348,37 @@ def _capture_key(record):
 
 
 async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
-                         user_agent, sleep_fn, output_path, existing_by_key, dns_cache):
+                         user_agent, sleep_fn, output_path, existing_by_key, dns_cache,
+                         insecure_client=None):
     ip, port = seed["ip"], seed["port"]
     shodan_like = {**seed, "ip_str": ip}
     scheme = urlsplit(scanner.base_url(shodan_like)).scheme
     hosts = scanner.candidate_hosts(shodan_like)
 
     for host in hosts:
-        miss_key = (ip, port, host, None, None)
-        if miss_key in existing_by_key:
-            continue  # already known not to resolve; nothing more to learn
-
+        is_ip = _is_ip_literal(host)
+        # DNS is only the darkness test now — never the connect target. We always
+        # connect to the seed IP (where Shodan saw the service) and present the
+        # host via Host header + TLS SNI, so a reverse proxy that routes by
+        # requested host still answers for the recorded name even after its own
+        # DNS has gone NXDOMAIN or been repointed to a new owner. A bare-IP
+        # candidate is probed straight against the IP, with no name to resolve.
         dns_result = dns_cache.get((ip, port, host))
         if dns_result is None:
-            dns_result = await resolve_host(host, resolver, sleep_fn)
+            if is_ip:
+                dns_result = {"status": "LITERAL", "a": [host], "aaaa": [],
+                              "cname_chain": []}
+            else:
+                dns_result = await resolve_host(host, resolver, sleep_fn)
             dns_cache[(ip, port, host)] = dns_result
-            if dns_result["status"] != "OK":
-                record = _capture_record(ip, port, host, None, None, "dns",
-                                          dns_result, None, {}, "", None, None)
-                append_jsonl(output_path, record)
-                existing_by_key[miss_key] = record
-                continue
+
+        host_header = None if is_ip else host
+        sni = None if is_ip else host
 
         found_high = False
         made_request = False
         for path in mcp_scanner.MCP_PATHS:
-            url = f"{scheme}://{host}:{port}{path}"
+            url = f"{scheme}://{ip}:{port}{path}"  # pinned to the seed IP
 
             get_key = (ip, port, host, path, "GET")
             cached = existing_by_key.get(get_key)
@@ -304,13 +386,14 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
                 if made_request:
                     await sleep_fn(config.PER_HOST_DELAY)
                 async with bucket:
-                    get_result = await _probe_get(client, url, user_agent, mcp_scanner)
+                    get_result = await _probe_get(client, url, user_agent, mcp_scanner,
+                                                  host_header, sni, insecure_client)
                 made_request = True
                 record = _capture_record(ip, port, host, path, "GET",
                                           get_result["layer_reached"], dns_result,
                                           get_result["http_status"], get_result["headers"],
                                           get_result["body_snippet"], get_result["tier"],
-                                          get_result["error"])
+                                          get_result["error"], get_result["cert_valid"])
                 append_jsonl(output_path, record)
                 existing_by_key[get_key] = record
             else:
@@ -318,6 +401,14 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
 
             if get_result["tier"] == "high":
                 found_high = True
+                break
+
+            # A hard connection failure is path-independent: the seed IP:port is
+            # unreachable, so the remaining paths would fail identically. Stop the
+            # walk for this host instead of burning 8 more dead connects.
+            # ponytail: only tcp-level failures short-circuit; a tls/http miss
+            # still tries the next path (a vhost may serve /sse but not /mcp).
+            if get_result["layer_reached"] == "tcp" and get_result["error"]:
                 break
 
             # A connection that never reached HTTP won't behave differently
@@ -331,13 +422,14 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
                 if made_request:
                     await sleep_fn(config.PER_HOST_DELAY)
                 async with bucket:
-                    post_result = await _probe_post(client, url, user_agent, mcp_scanner)
+                    post_result = await _probe_post(client, url, user_agent, mcp_scanner,
+                                                    host_header, sni, insecure_client)
                 made_request = True
                 record = _capture_record(ip, port, host, path, "POST",
                                           post_result["layer_reached"], dns_result,
                                           post_result["http_status"], post_result["headers"],
                                           post_result["body_snippet"], post_result["tier"],
-                                          post_result["error"])
+                                          post_result["error"], post_result["cert_valid"])
                 append_jsonl(output_path, record)
                 existing_by_key[post_key] = record
             else:
@@ -352,7 +444,7 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
 
 
 def run(input_path=None, output_path=None, contact=None, resolver=None,
-        client=None, sleep_fn=None):
+        client=None, sleep_fn=None, insecure_client=None, reprobe_failures=False):
     if not contact:
         raise ValueError(
             "stage 2 probes hosts over the network and requires --contact; none was given"
@@ -368,10 +460,23 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
 
     seed_records = read_stage(input_path)
     existing_by_key = {_capture_key(r): r for r in read_jsonl(output_path)}
+    # Build the DNS cache from ALL prior captures BEFORE any re-probe filtering,
+    # so a re-probe reuses the recorded DNS and only re-issues the HTTP requests.
     dns_cache = {
         (r["ip"], r["port"], r["host"]): r["dns"]
         for r in existing_by_key.values() if r.get("path") is not None
     }
+
+    if reprobe_failures:
+        # Drop cached HTTP attempts that FAILED to connect (tcp/tls with an error)
+        # so they re-run through the now cert-aware probe path. DNS misses and
+        # successful http captures are kept — only dead-connection attempts re-fire.
+        existing_by_key = {
+            k: r for k, r in existing_by_key.items()
+            if not (r.get("path") is not None
+                    and r.get("layer_reached") in ("tcp", "tls")
+                    and r.get("error"))
+        }
 
     resolver = resolver or dns.asyncresolver.Resolver()
     bucket = TokenBucket(config.HTTP_RATE_LIMIT)
@@ -379,6 +484,11 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
     owns_client = client is None
     if owns_client:
         client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT)
+        # A second, non-verifying client used ONLY to grade a host that failed the
+        # verifying request with a cert error — so a live server behind an expired/
+        # self-signed cert is captured as alive-with-bad-cert, not a dead connection.
+        if insecure_client is None:
+            insecure_client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT, verify=False)
 
     # Probe distinct targets concurrently; the semaphore bounds fan-out. Appends
     # and the shared dedup dicts carry no `await`, so within one event loop they are
@@ -391,7 +501,7 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
             try:
                 await _probe_target(seed, scanner, mcp_scanner, resolver, client,
                                      bucket, user_agent, sleep_fn, output_path,
-                                     existing_by_key, dns_cache)
+                                     existing_by_key, dns_cache, insecure_client)
             except Exception:
                 logger.exception("probe failed for %s:%s",
                                  seed.get("ip"), seed.get("port"))
@@ -402,5 +512,7 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
         finally:
             if owns_client:
                 await client.aclose()
+                if insecure_client is not None:
+                    await insecure_client.aclose()
 
     asyncio.run(_main())

@@ -16,6 +16,7 @@ import tempfile
 import time
 
 import dns.resolver
+import httpx
 
 from . import config
 from .stages import s1_seed, s2_probe, s3_classify, s4_takeover, s5_llm, s6_output
@@ -129,19 +130,26 @@ class _DryRunResponse:
 
 
 class _DryRunProbeClient:
-    """Stage 2's GET/POST client. Unplanned calls 404 rather than raise, so
-    an extra candidate host the fixture didn't anticipate doesn't crash the
-    demo - it just reads as a miss, same as a real non-MCP host would.
+    """Stage 2's GET/POST client. Unplanned calls raise ConnectError - a dead
+    endpoint - so an unanticipated candidate reads as a real dark miss, not a
+    live HTTP 404. (Stage 2 now probes every candidate against the seed IP,
+    including dark names, so an unplanned 404 would wrongly mark them alive.)
     """
 
     def __init__(self, plan):
         self._plan = plan
 
-    async def get(self, url, headers=None):
-        return self._plan.get(("GET", url), _DryRunResponse(404))
+    def _resp(self, key):
+        try:
+            return self._plan[key]
+        except KeyError:
+            raise httpx.ConnectError("connection refused")
 
-    async def post(self, url, headers=None, json=None):
-        return self._plan.get(("POST", url), _DryRunResponse(404))
+    async def get(self, url, headers=None, extensions=None):
+        return self._resp(("GET", url))
+
+    async def post(self, url, headers=None, json=None, extensions=None):
+        return self._resp(("POST", url))
 
 
 class _DryRunTakeoverClient:
@@ -185,8 +193,10 @@ def _dry_run_seams(seed_path):
         (bucket_host, "CNAME"): dns.resolver.NoAnswer(),
     })
 
+    # Probes are pinned to the seed IP now (the name rides in Host + SNI), so
+    # the plan is keyed by the seed IP URL, not the hostname URL.
     probe_client = _DryRunProbeClient({
-        ("GET", f"https://{alive_host}:443/mcp"): _DryRunResponse(
+        ("GET", "https://203.0.113.10:443/mcp"): _DryRunResponse(
             406,
             {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2", "content-type": "application/json"},
             b'{"jsonrpc": "2.0"}',

@@ -22,8 +22,9 @@ def _capture(ip, port, host, observed_at):
 
 def _verdict(ip, port, status, hosts, takeoverable, method="NONE", platform=None, confidence="low"):
     return {
-        "ip": ip, "port": port, "resolution_status": status,
-        "evidence": {"reason": "test", "hosts": hosts},
+        "ip": ip, "port": port, "host": hosts[0] if hosts else None,
+        "resolution_status": status,
+        "judged_host": hosts[0] if hosts else None,
         "rdap_status": "INCONCLUSIVE",
         "verdict": {
             "takeoverable": takeoverable, "method": method,
