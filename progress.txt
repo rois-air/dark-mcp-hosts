@@ -1708,3 +1708,84 @@ client.stream(), bypassing the TokenBucket/PER_HOST_DELAY throttle for up to
 3 hops per probe, often to an unthrottled different host — violates the
 "throttle every outbound request" hard rule, though not one of the 5 listed
 acceptance criteria. Leaving prd.json T15 passes:false.
+
+VERIFIED_PASS: T15 — Note: commit f809033 (post-VERIFIED_FAIL fix) landed
+with no new READY_FOR_VERIFICATION/notes entry in progress.txt; verifying it
+anyway since it directly addresses the prior FAIL. Re-checked against actual
+code (darkhosts/stages/s2_probe.py, darkhosts/cli.py) and by running pytest
+myself, not implementer claims. All 5 acceptance criteria PASS:
+  1. Trimmed-path zero-loss: independently re-derived from the real, frozen
+     data/02_captures.jsonl (58,450 lines now, not 58,448 — see contamination
+     note below) grouped into 2,232 path-bearing targets: 713/713 targets
+     with a tier=="high" capture anywhere still have one confined to
+     PRIMARY_PATHS (['/mcp','/api/mcp','/','/mcp/','/messages','/mcp/sse']) —
+     zero lost, exact. 686 located via /mcp+/api/mcp alone (story's 687,
+     same off-by-one pattern as T12/T14 cycles).
+  2. Redirect-follow: test_probe_follows_a_redirect_and_records_the_final_response
+     (httpx.MockTransport, real redirect semantics) proves a 301 hop to a new
+     hostname is chased and the FINAL response (406/high-tier) is what's
+     captured, not the 301.
+  3. Bare IP last: _candidate_hosts appends the seed IP after every real name
+     (darkhosts/stages/s2_probe.py:510); test_bare_ip_is_probed_last_among_candidate_hosts
+     confirms call order over two real names + the IP.
+  4. RFC 9728 harvest, this target only: test_oauth_harvested_path_is_probed_for_this_target_only
+     proves a harvested path from one target's WWW-Authenticate is probed for
+     that target's remaining walk, and never leaks to an unrelated second seed.
+  5. >=30% volume reduction — THIS is what was fixed since the last FAIL. The
+     implementer replaced the naive "deprioritized-paths-as-cost" ratio (which
+     I'd correctly rejected: it ignored the any_signal gate re-firing) with
+     tests/fixtures/t15_reference/generate_volume_projection.py, an offline
+     replay of the ACTUAL walk decision (imports PRIMARY_PATHS/LEGACY_PATHS/
+     _HTTP_FALLBACK_STATUSES from the real module, POST-first/GET-fallback,
+     bare-IP-last, per-HOST (not per-target) any_signal gate matching the
+     code's current `if not found_high and not hard_tcp_fail and any_signal`)
+     over real per-(host,path) evidence in the frozen census. I re-ran
+     generate_volume_projection.py myself against the real data file and got
+     baseline_total_requests=57823, projected_total_requests=30820,
+     reduction=0.467 — byte-identical to the committed volume_projection.json,
+     and tests/test_s2_probe.py::test_trimmed_path_list_cuts_projected_request_volume_by_30_percent
+     asserts reduction>=0.30 against that same committed fixture. 46.7% clears
+     the 30% bar with a wide margin that easily absorbs the ~0.66%-of-volume
+     RFC9728-harvest requests the replay doesn't model (harvest is a rare,
+     small addition, confirmed by the story's own harvest counts).
+Previously-flagged secondary concern (redirect hops bypassing the throttle
+bucket) is now FIXED: _send_with_redirects (s2_probe.py:309) drives the
+redirect loop itself via client.send(..., follow_redirects=False) + hop
+count on resp.next_request, with `async with bucket:` wrapping EVERY hop, not
+just the first — confirmed by test_redirect_hops_are_bounded_and_each_one_throttled
+(CountingBucket asserts enters >= MAX_REDIRECTS+1).
+New findings for the next iteration (neither blocks T15 — both pre-exist this
+story's diff):
+  - Data contamination: data/02_captures.jsonl grew from the previously-
+    verified 58,448 lines to 58,450. The 2 new lines (observed_at
+    2026-08-08) are dry-run fixture records (ip 203.0.113.10/.20, hosts
+    mcp.dryrun-alive.example / old.dryrun-dark.example — RFC 5737 TEST-NET-3,
+    obviously synthetic) that leaked into the REAL capture cache. Root cause:
+    darkhosts/cli.py's `_run_stage` calls `s2_probe.run(contact=..., resolver=...,
+    client=..., sleep_fn=...)` for stage 2 without ever passing `output_path`,
+    even under `--dry-run`, so stage 2 always defaults to the live
+    `config.STAGE_FILES["02"]` — this bug predates T15 (present unchanged
+    since T10, commit 5bac33e) and is NOT something this story's diff
+    touched. Confirmed it doesn't grow further on repeat --dry-run runs
+    (dedup by (ip,port,host,path,method) key already covers the 2 keys), and
+    confirmed the resulting off-by-one drift is immaterial to every T15
+    number above (both re-derived directly from the current, live file).
+    Also explains why tests/test_s3_golden.py's two T12-golden tests now
+    SKIP (58450 != the 58448 the golden was pinned to) — expected/guarded
+    self-skip, not a new failure, but the underlying cache-corruption bug
+    should get its own story so `--dry-run` truly touches nothing under
+    `data/`.
+  - tests/test_detection_only.py's `_ALLOWED` primitive allowlist still keys
+    on `"client.stream("`, which s2_probe.py no longer calls (replaced by
+    `client.build_request(`/`client.send(` in `_send_with_redirects`) — the
+    guard is still vacuously green (no offending file uses the old string)
+    but no longer actually confines the new send-path primitives to
+    s2_probe.py. Not a live violation today (both calls only exist in
+    s2_probe.py), just a guard-coverage gap worth closing alongside whatever
+    story touches this test next.
+Suite: pytest -q -W error::RuntimeWarning -> 124 passed, 2 skipped (the two
+T12-golden self-skips above), offline, ~3s, no live network/claude-spawn/real
+sleep. `python -m darkhosts --contact you@example.org --dry-run` still
+completes cleanly. Detection-only footprint intact (test_detection_only.py:
+10/10 pass); no forbidden register/claim/purchase/provision verbs, no new
+port-scan/brute-force primitives. Set passes:true for T15 in prd.json.

@@ -479,7 +479,7 @@
         "WHEN a target's harvested resource_metadata implies a path outside the trimmed list, THEN that path is probed for that target only",
         "WHEN the full walk re-runs, THEN total request volume falls by at least 30% relative to the 58,448-capture baseline"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T16",
