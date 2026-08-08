@@ -1,16 +1,15 @@
 """Stage 2: MCP probe with full raw capture (the MCP-Scanner seam).
 
 Owns the DNS + HTTP walk; imports only MCP-Scanner's pure grading logic
-(fingerprint_headers/best_tier/parse_sse_json) and its candidate-host/URL
-construction, because MCP-Scanner's own HTTP layer strips raw headers/bodies
-and drops misses - this stage needs the full raw exchange, including every
-miss, so interpretation can re-run later with zero network.
+(fingerprint_headers/best_tier/parse_sse_json), because MCP-Scanner's own
+HTTP layer strips raw headers/bodies and drops misses - this stage needs the
+full raw exchange, including every miss, so interpretation can re-run later
+with zero network.
 
-Footprint shape: walk a target's candidate hosts/paths in ranked order and
-stop the whole target the moment a high-tier capture is found (mirrors
-MCP-Scanner's own early-exit - no point hammering a host once it's proven
-alive). A target that never lights up gets the full walk, because a
-confident dark verdict needs the misses on record.
+Footprint shape: walk one target's path ladder and stop the moment a
+high-tier capture is found (mirrors MCP-Scanner's own early-exit - no point
+hammering a host once it's proven alive). A target that never lights up gets
+the full walk, because a confident dark verdict needs the misses on record.
 
 Per-path ladder (T14): POST initialize first - the request that actually
 proves a handshake - falling back to a GET at the same URL only on
@@ -18,28 +17,32 @@ proves a handshake - falling back to a GET at the same URL only on
 high-tier GET no longer short-circuits the POST: the two are independent
 pieces of evidence and both get recorded.
 
-Path list + candidate hosts (T15): PRIMARY_PATHS is trimmed to the measured-
-yield order; LEGACY_PATHS only runs once THIS host already shows an MCP
-signal - the gate does not propagate to sibling hosts of the same target, so
-a silent host never inherits a signal seen only on a different name/IP for
-the same target. The bare IP is always probed last, even alongside real
-vhost names. Redirects are chased ourselves, hop by hop through the rate
-bucket (see _send_with_redirects) rather than via httpx's own
-follow_redirects, and a WWW-Authenticate RFC 9728 hint harvested mid-walk
-gets probed for that target only. A hard TCP-layer connection failure now
-stops the WHOLE target (every remaining host shares the same unreachable
-IP:port), not just the current host's path walk.
+Path list (T15): PRIMARY_PATHS is trimmed to the measured-yield order;
+LEGACY_PATHS only runs once a signal was already seen on this target's
+primary walk. A WWW-Authenticate RFC 9728 hint harvested mid-walk gets
+probed for that target only. Redirects are chased ourselves, hop by hop
+through the rate bucket (see _send_with_redirects) rather than via httpx's
+own follow_redirects.
+
+Target identity (T16): a "target" is one authority (a name, or a bare IP
+when no usable name exists) at one port - see darkhosts.adapters. Host
+header and TLS SNI are the authority; connect_ips is a FALLBACK list of
+addresses historically seen serving that name, tried in order and advanced
+past only on a hard TCP failure (a different real IP says nothing about the
+next one - unlike the old per-name candidate list, where every candidate
+shared one pinned IP and a hard failure there really did doom the rest). A
+name-only target (empty connect_ips, e.g. from crt.sh/the registry) has no
+recorded IP to pin to at all: the request URL uses the name directly and
+httpx resolves it like any normal client. DNS resolution is *always* run
+against the authority regardless of connect_ips - it is the darkness
+signal, never the connect target - except for an ip-kind target, which has
+no name to resolve.
 """
 import asyncio
-import ipaddress
 import json
 import logging
-import os
 import re
-import sys
-import tempfile
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
 
 import dns.asyncresolver
 import dns.exception
@@ -47,6 +50,7 @@ import dns.resolver
 import httpx
 
 from .. import config
+from ..mcp_scanner_bridge import load as _load_mcp_scanner
 from ..util_io import append_jsonl, read_jsonl, read_stage
 from ..util_net import TokenBucket
 from .s3_classify import parse_rfc9728
@@ -65,29 +69,23 @@ PRIMARY_PATHS = ['/mcp', '/api/mcp', '/', '/mcp/', '/messages', '/mcp/sse']
 # Deprioritized, NOT deleted: zero endpoint proofs across 1,539/1,839/1,357
 # targets tried, at a cost of 18,973/58,448 captures (32%) - but that zero-yield
 # was measured under the pre-T14 probe (GET-high early exit, no POST, no
-# redirect-follow). Only walked when this host already shows an MCP signal
+# redirect-follow). Only walked when this target already shows an MCP signal
 # (any non-null tier from the primary walk), so a real re-probe can re-measure
 # whether they yield anything now, without paying the cost on the silent
 # majority that shows nothing at all.
 LEGACY_PATHS = ['/sse', '/mcp/stream', '/v1/mcp']
 
-_mcp_scanner_module = None
 
-
-def _is_ip_literal(host):
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        return False
+def _scheme_for_port(port):
+    return "https" if port in (443, 8443, 8444, 9443) else "http"
 
 
 def _req_kwargs(headers, host_header, sni):
-    """Pin the request to the seed IP (already baked into the URL) while
-    presenting the recorded hostname: a Host header for HTTP vhost routing and a
-    TLS SNI (via httpx's sni_hostname extension, which also targets cert
-    verification at the name) so the server serves that vhost's cert. A bare-IP
-    candidate passes both as None and connects to the IP as-is.
+    """Pin the request to a chosen address while presenting the recorded
+    hostname: a Host header for HTTP vhost routing and a TLS SNI (via
+    httpx's sni_hostname extension, which also targets cert verification at
+    the name) so the server serves that vhost's cert. An ip-kind target (or
+    a name-only target with no recorded address) passes both as None.
     """
     h = dict(headers)
     if host_header:
@@ -96,50 +94,6 @@ def _req_kwargs(headers, host_header, sni):
     if sni:
         kw["extensions"] = {"sni_hostname": sni}
     return kw
-
-
-def _load_mcp_scanner():
-    """Import MCP-Scanner's grading module from MCP_SCANNER_PATH, guarding
-    the sys.path insertion so a wrong path fails with a clear error instead
-    of a bare ModuleNotFoundError deep in an import.
-    """
-    global _mcp_scanner_module
-    if _mcp_scanner_module is not None:
-        return _mcp_scanner_module
-
-    path = config.MCP_SCANNER_PATH
-    if not os.path.isdir(path):
-        raise RuntimeError(
-            f"MCP_SCANNER_PATH={path!r} is not a directory; set the MCP_SCANNER_PATH "
-            "env var to an MCP-Scanner checkout containing mcp_scanner.py"
-        )
-    if path not in sys.path:
-        sys.path.insert(0, path)
-    try:
-        import mcp_scanner
-    except ImportError as exc:
-        raise RuntimeError(
-            f"could not import mcp_scanner from MCP_SCANNER_PATH={path!r}: {exc}"
-        ) from exc
-
-    _mcp_scanner_module = mcp_scanner
-    return mcp_scanner
-
-
-def _new_scanner(mcp_scanner, user_agent):
-    """MCPServerScanner.__init__ creates an output directory as a side
-    effect (os.makedirs(f'mcp_scan_results_{timestamp}')) even though we
-    only want its pure candidate_hosts/construct_urls/base_url methods.
-    Build it inside a scratch cwd so that directory lands in a tempdir
-    instead of littering the repo, then restore cwd.
-    """
-    cwd = os.getcwd()
-    with tempfile.TemporaryDirectory() as tmp:
-        os.chdir(tmp)
-        try:
-            return mcp_scanner.MCPServerScanner("dummy", "dark-mcp-hosts", user_agent)
-        finally:
-            os.chdir(cwd)
 
 
 # ---- DNS layer -------------------------------------------------------
@@ -239,7 +193,7 @@ def _layer_for_exception(exc):
     return "tcp"
 
 
-def _origin_for(host_header, host):
+def _origin_for(host_header, authority):
     """The MCP spec (and browser CORS behavior it mirrors) wants an Origin
     naming the vhost being addressed - the Host header name when there is
     one, else the bare IP itself.
@@ -269,7 +223,7 @@ def _origin_for(host_header, host):
     /mcp leaves / outside the middleware entirely - part of why Shodan's
     root crawl (2,254/2,298 records at /, 986 of them 404) can't see it.
     """
-    return f"https://{host_header or host}"
+    return f"https://{host_header or authority}"
 
 
 async def _read_reply(resp, expect_id=None):
@@ -389,10 +343,11 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
         return None, True, exc, _is_cert_error(exc)
 
 
-def _capture_record(ip, port, host, path, method, layer_reached, dns_result,
+def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_result,
                      http_status, headers, body_snippet, tier, error,
                      cert_valid=True):
     return {
+        "target_id": target_id,
         "ip": ip,
         "port": port,
         "host": host,
@@ -410,7 +365,7 @@ def _capture_record(ip, port, host, path, method, layer_reached, dns_result,
     }
 
 
-async def _probe_get(client, url, user_agent, mcp_scanner, host, bucket, host_header=None,
+async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, host_header=None,
                      sni=None, insecure_client=None):
     """Bare GET with the Streamable HTTP Accept header. Under the T14 ladder
     this only runs as the fallback on a POST that answered {400,404,405} at
@@ -421,7 +376,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, host, bucket, host_he
         "Accept": mcp_scanner.MCP_ACCEPT,
         "Cache-Control": "no-cache",
         "User-Agent": user_agent,
-        "Origin": _origin_for(host_header, host),
+        "Origin": _origin_for(host_header, authority),
         "MCP-Protocol-Version": mcp_scanner.MCP_PROTOCOL_VERSION,
     }
     kw = _req_kwargs(headers, host_header, sni)
@@ -462,7 +417,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, host, bucket, host_he
     }
 
 
-async def _probe_post(client, url, user_agent, mcp_scanner, host, bucket, host_header=None,
+async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, host_header=None,
                       sni=None, insecure_client=None):
     """POST initialize first, per the spec's transport-detection ladder, and
     read the (possibly SSE) reply via a bounded stream read so a reply held
@@ -480,7 +435,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner, host, bucket, host_h
         "Content-Type": "application/json",
         "Accept": mcp_scanner.MCP_ACCEPT,
         "User-Agent": user_agent,
-        "Origin": _origin_for(host_header, host),
+        "Origin": _origin_for(host_header, authority),
         "MCP-Protocol-Version": mcp_scanner.MCP_PROTOCOL_VERSION,
     }
     kw = _req_kwargs(headers, host_header, sni)
@@ -522,6 +477,12 @@ async def _probe_post(client, url, user_agent, mcp_scanner, host, bucket, host_h
 # ---- orchestration -------------------------------------------------------
 
 def _capture_key(record):
+    """Old captures (pre-T16) have no target_id: synthesize one from host (or
+    ip, for the rare dns-only-miss shape) so a resume run dedupes against
+    them by the same identity the reader will later regroup them under -
+    never touch the file itself, it's append-only and sacred."""
+    if "target_id" in record:
+        return (record["target_id"], record.get("ip"), record.get("path"), record.get("method"))
     return (record["ip"], record["port"], record.get("host"),
             record.get("path"), record.get("method"))
 
@@ -533,23 +494,10 @@ def _capture_key(record):
 _HTTP_FALLBACK_STATUSES = (400, 404, 405)
 
 
-def _candidate_hosts(scanner, shodan_like):
-    """MCP-Scanner's own candidate_hosts() falls back to the bare IP ONLY when
-    no real vhost name exists. T15: probe the bare IP as the LAST candidate
-    always, even alongside real names - a Host-strict server's own behavior on
-    a bare-IP request (e.g. -32000 Invalid Host) is itself attribution
-    evidence once it's ranked behind every real name, not just a fallback."""
-    names = scanner.candidate_hosts(shodan_like)
-    ip = shodan_like["ip_str"]
-    if ip in names:
-        return names
-    return names + [ip]
-
-
-def _harvest_oauth_path(headers, host):
+def _harvest_oauth_path(headers, authority):
     """RFC 9728 resource_metadata on a WWW-Authenticate challenge, harvested
-    at zero extra requests: re-anchor THIS host on the implied endpoint path
-    for this target only (T15). Ignores a resource_metadata naming a
+    at zero extra requests: re-anchor this target on the implied endpoint
+    path, for this target only (T15). Ignores a resource_metadata naming a
     different host - that's a different target's attribution, not this one's."""
     if not headers:
         return None
@@ -561,23 +509,24 @@ def _harvest_oauth_path(headers, host):
     if not implied:
         return None
     implied_host, implied_path = implied
-    if implied_host and implied_host != host:
+    if implied_host and implied_host != authority:
         return None
     return implied_path
 
 
-async def _probe_path(ip, port, host, host_header, sni, path, scheme, dns_result,
-                       client, user_agent, mcp_scanner, bucket, sleep_fn, output_path,
-                       existing_by_key, made_request, insecure_client):
+async def _probe_path(target_id, connect, authority, port, host_header, sni, path, scheme,
+                       dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+                       output_path, existing_by_key, made_request, insecure_client):
     """POST-first, GET-fallback-on-{400,404,405} ladder for one path (T14).
     Returns (post_result, get_result_or_None, made_request)."""
-    url = f"{scheme}://{ip}:{port}{path}"  # pinned to the seed IP
+    address = connect if connect is not None else authority
+    url = f"{scheme}://{address}:{port}{path}"
 
-    # POST initialize first, per the spec's transport-detection ladder (the
-    # inverse of the old GET-first order) - it is the request that actually
-    # proves a handshake, so it must never be skipped just because an earlier
-    # run (or an earlier path) already saw a high-tier GET.
-    post_key = (ip, port, host, path, "POST")
+    # POST initialize first, per the spec's transport-detection ladder - it is
+    # the request that actually proves a handshake, so it must never be
+    # skipped just because an earlier run (or an earlier path) already saw a
+    # high-tier GET.
+    post_key = (target_id, connect, path, "POST")
     cached = existing_by_key.get(post_key)
     if cached is None:
         if made_request:
@@ -586,9 +535,9 @@ async def _probe_path(ip, port, host, host_header, sni, path, scheme, dns_result
         # _with_stream/_send_with_redirects), not wrapped here - a redirect
         # follow issues more than one hop for this single logical request.
         post_result = await _probe_post(client, url, user_agent, mcp_scanner,
-                                        host, bucket, host_header, sni, insecure_client)
+                                        authority, bucket, host_header, sni, insecure_client)
         made_request = True
-        record = _capture_record(ip, port, host, path, "POST",
+        record = _capture_record(target_id, connect, port, authority, path, "POST",
                                   post_result["layer_reached"], dns_result,
                                   post_result["http_status"], post_result["headers"],
                                   post_result["body_snippet"], post_result["tier"],
@@ -606,14 +555,14 @@ async def _probe_path(ip, port, host, host_header, sni, path, scheme, dns_result
     if (post_result["tier"] != "high" and not hard_tcp_fail
             and post_result["layer_reached"] == "http"
             and post_result["http_status"] in _HTTP_FALLBACK_STATUSES):
-        get_key = (ip, port, host, path, "GET")
+        get_key = (target_id, connect, path, "GET")
         cached = existing_by_key.get(get_key)
         if cached is None:
             await sleep_fn(config.PER_HOST_DELAY)
             get_result = await _probe_get(client, url, user_agent, mcp_scanner,
-                                          host, bucket, host_header, sni, insecure_client)
+                                          authority, bucket, host_header, sni, insecure_client)
             made_request = True
-            record = _capture_record(ip, port, host, path, "GET",
+            record = _capture_record(target_id, connect, port, authority, path, "GET",
                                       get_result["layer_reached"], dns_result,
                                       get_result["http_status"], get_result["headers"],
                                       get_result["body_snippet"], get_result["tier"],
@@ -626,100 +575,112 @@ async def _probe_path(ip, port, host, host_header, sni, path, scheme, dns_result
     return post_result, get_result, made_request
 
 
-async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
-                         user_agent, sleep_fn, output_path, existing_by_key, dns_cache,
-                         insecure_client=None):
-    ip, port = seed["ip"], seed["port"]
-    shodan_like = {**seed, "ip_str": ip}
-    scheme = urlsplit(scanner.base_url(shodan_like)).scheme
-    hosts = _candidate_hosts(scanner, shodan_like)
+async def _walk_paths(target_id, connect, authority, port, host_header, sni, scheme,
+                       dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+                       output_path, existing_by_key, insecure_client, extra_paths):
+    """One full path walk (primary, then legacy if warranted) against one
+    connect address. Returns (found_high, hard_tcp_fail)."""
+    found_high = False
+    hard_tcp_fail = False
+    any_signal = False
+    made_request = False
+    tried = set()
+    paths_to_try = extra_paths + [p for p in PRIMARY_PATHS if p not in extra_paths]
 
-    for host in hosts:
-        is_ip = _is_ip_literal(host)
-        # DNS is only the darkness test now — never the connect target. We always
-        # connect to the seed IP (where Shodan saw the service) and present the
-        # host via Host header + TLS SNI, so a reverse proxy that routes by
-        # requested host still answers for the recorded name even after its own
-        # DNS has gone NXDOMAIN or been repointed to a new owner. A bare-IP
-        # candidate is probed straight against the IP, with no name to resolve.
-        dns_result = dns_cache.get((ip, port, host))
-        if dns_result is None:
-            if is_ip:
-                dns_result = {"status": "LITERAL", "a": [host], "aaaa": [],
-                              "cname_chain": []}
-            else:
-                dns_result = await resolve_host(host, resolver, sleep_fn)
-            dns_cache[(ip, port, host)] = dns_result
+    while paths_to_try:
+        path = paths_to_try.pop(0)
+        if path in tried:
+            continue
+        tried.add(path)
 
-        host_header = None if is_ip else host
-        sni = None if is_ip else host
+        post_result, get_result, made_request = await _probe_path(
+            target_id, connect, authority, port, host_header, sni, path, scheme,
+            dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+            output_path, existing_by_key, made_request, insecure_client)
 
-        found_high = False
-        hard_tcp_fail = False
-        any_signal = False
-        made_request = False
-        tried = set()
-        paths_to_try = list(PRIMARY_PATHS)
+        if post_result["tier"] == "high" or (get_result and get_result["tier"] == "high"):
+            found_high = True
+            break
 
-        while paths_to_try:
-            path = paths_to_try.pop(0)
+        if post_result["tier"] is not None or (get_result and get_result["tier"] is not None):
+            any_signal = True
+
+        # A hard connection failure to THIS address is address-level, not
+        # path-dependent (it fails before any Host/SNI is even sent): the
+        # remaining paths against the same address would fail identically.
+        if post_result["layer_reached"] == "tcp" and post_result["error"]:
+            hard_tcp_fail = True
+            break
+
+        # RFC 9728 harvest (T15): zero extra requests - a WWW-Authenticate
+        # naming this same target's endpoint path gets probed too, even if it
+        # falls outside PRIMARY_PATHS/LEGACY_PATHS.
+        for result in (post_result, get_result):
+            if result is None:
+                continue
+            implied = _harvest_oauth_path(result.get("headers"), authority)
+            if implied and implied not in tried and implied not in paths_to_try:
+                paths_to_try.append(implied)
+
+    # Legacy-transport branch (T15): only when this walk already showed an
+    # MCP signal - never on the silent majority - so a post-T14 re-probe can
+    # re-measure whether these three still yield nothing, at a bounded cost.
+    if not found_high and not hard_tcp_fail and any_signal:
+        for path in LEGACY_PATHS:
             if path in tried:
                 continue
             tried.add(path)
 
             post_result, get_result, made_request = await _probe_path(
-                ip, port, host, host_header, sni, path, scheme, dns_result,
-                client, user_agent, mcp_scanner, bucket, sleep_fn, output_path,
-                existing_by_key, made_request, insecure_client)
+                target_id, connect, authority, port, host_header, sni, path, scheme,
+                dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+                output_path, existing_by_key, made_request, insecure_client)
 
             if post_result["tier"] == "high" or (get_result and get_result["tier"] == "high"):
                 found_high = True
                 break
 
-            if post_result["tier"] is not None or (get_result and get_result["tier"] is not None):
-                any_signal = True
+    return found_high, hard_tcp_fail
 
-            # A hard connection failure is IP:port-level, not host- or
-            # path-dependent (it fails before any Host/SNI is even sent): the
-            # remaining paths AND remaining candidate hosts would fail
-            # identically. Stop the whole target instead of burning more dead
-            # connects on names that share the same unreachable seed IP.
-            if post_result["layer_reached"] == "tcp" and post_result["error"]:
-                hard_tcp_fail = True
-                break
 
-            # RFC 9728 harvest (T15): zero extra requests - a WWW-Authenticate
-            # naming this same host's endpoint path gets probed for this
-            # target too, even if it falls outside PRIMARY_PATHS/LEGACY_PATHS.
-            for result in (post_result, get_result):
-                if result is None:
-                    continue
-                implied = _harvest_oauth_path(result.get("headers"), host)
-                if implied and implied not in tried and implied not in paths_to_try:
-                    paths_to_try.append(implied)
+async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agent,
+                         sleep_fn, output_path, existing_by_key, dns_cache,
+                         insecure_client=None):
+    target_id = target["target_id"]
+    authority = target["authority"]
+    port = target["port"]
+    is_ip = target.get("kind") == "ip"
+    scheme = _scheme_for_port(port)
 
-        # Legacy-transport branch (T15): only when THIS host already shows an
-        # MCP signal on its own primary walk - never on the silent majority,
-        # and never inherited from a sibling host of the same target - so a
-        # post-T14 re-probe can re-measure whether these three still yield
-        # nothing, at a bounded cost. A signal on one name doesn't predict
-        # anything about a different name/IP sharing the same target.
-        if not found_high and not hard_tcp_fail and any_signal:
-            for path in LEGACY_PATHS:
-                if path in tried:
-                    continue
-                tried.add(path)
+    # DNS is only the darkness test now - never the connect target (T15): we
+    # always resolve the NAME regardless of which connect_ips address we dial,
+    # so a name that has gone NXDOMAIN reads as dark even while a stale
+    # connect_ips entry still answers. Keyed on the authority alone (T16): the
+    # answer is a function of the name, not of which target/port recorded it.
+    dns_result = dns_cache.get(authority)
+    if dns_result is None:
+        if is_ip:
+            dns_result = {"status": "LITERAL", "a": [authority], "aaaa": [], "cname_chain": []}
+        else:
+            dns_result = await resolve_host(authority, resolver, sleep_fn)
+        dns_cache[authority] = dns_result
 
-                post_result, get_result, made_request = await _probe_path(
-                    ip, port, host, host_header, sni, path, scheme, dns_result,
-                    client, user_agent, mcp_scanner, bucket, sleep_fn, output_path,
-                    existing_by_key, made_request, insecure_client)
+    host_header = None if is_ip else authority
+    sni = None if is_ip else authority
+    extra_paths = [p for p in (target.get("paths") or []) if p]
 
-                if post_result["tier"] == "high" or (get_result and get_result["tier"] == "high"):
-                    found_high = True
-                    break
-
-        if found_high or hard_tcp_fail:
+    # connect_ips is a fallback list of REAL, distinct addresses (not just
+    # Host-header variations of one pinned IP, as the old per-name candidate
+    # list was) - advance past one only on a hard TCP failure; anything else
+    # (found_high, a plain miss, a non-connection error) is this target's
+    # answer. A name-only target (empty connect_ips) has no recorded address
+    # at all: dial the authority directly and let httpx resolve it.
+    for connect in (target.get("connect_ips") or [None]):
+        found_high, hard_tcp_fail = await _walk_paths(
+            target_id, connect, authority, port, host_header, sni, scheme,
+            dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+            output_path, existing_by_key, insecure_client, list(extra_paths))
+        if not hard_tcp_fail:
             break
 
 
@@ -736,15 +697,15 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
 
     mcp_scanner = _load_mcp_scanner()
     user_agent = config.user_agent_for(contact)
-    scanner = _new_scanner(mcp_scanner, user_agent)
 
-    seed_records = read_stage(input_path)
+    targets = read_stage(input_path)
     existing_by_key = {_capture_key(r): r for r in read_jsonl(output_path)}
-    # Build the DNS cache from ALL prior captures BEFORE any re-probe filtering,
-    # so a re-probe reuses the recorded DNS and only re-issues the HTTP requests.
+    # dns_cache keyed on host alone (T16): a name is resolved once regardless
+    # of which target/port recorded it, whether the capture predates T16 (no
+    # target_id) or not - "host" means the same thing in both shapes.
     dns_cache = {
-        (r["ip"], r["port"], r["host"]): r["dns"]
-        for r in existing_by_key.values() if r.get("path") is not None
+        r["host"]: r["dns"] for r in existing_by_key.values()
+        if r.get("host") and r.get("dns")
     }
 
     if reprobe_failures:
@@ -781,19 +742,18 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
     # abort a census of thousands.
     sem = asyncio.Semaphore(config.PROBE_CONCURRENCY)
 
-    async def _one(seed):
+    async def _one(target):
         async with sem:
             try:
-                await _probe_target(seed, scanner, mcp_scanner, resolver, client,
+                await _probe_target(target, mcp_scanner, resolver, client,
                                      bucket, user_agent, sleep_fn, output_path,
                                      existing_by_key, dns_cache, insecure_client)
             except Exception:
-                logger.exception("probe failed for %s:%s",
-                                 seed.get("ip"), seed.get("port"))
+                logger.exception("probe failed for %s", target.get("target_id"))
 
     async def _main():
         try:
-            await asyncio.gather(*(_one(s) for s in seed_records))
+            await asyncio.gather(*(_one(t) for t in targets))
         finally:
             if owns_client:
                 await client.aclose()

@@ -40,30 +40,37 @@ def _write_gz(path, lines):
             f.write(line + "\n")
 
 
-def test_dedupes_by_ip_port_and_writes_seed(tmp_path):
+def _target(records, target_id):
+    return next(r for r in records if r["target_id"] == target_id)
+
+
+def test_dedupes_by_ip_port_before_fan_out_and_writes_seed(tmp_path):
     seed_path = tmp_path / "export.json.gz"
     out_path = tmp_path / "01_seed.json"
     _write_gz(seed_path, LINES)
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
+    # 1 name-target (a.example.com, fanned out once despite 2 raw lines) + 1
+    # ip-target (5.6.7.8, no usable hostname).
     assert len(records) == 2
     written = read_stage(str(out_path))
     assert written == records
 
-    targets = {(r["ip"], r["port"]) for r in records}
-    assert targets == {("1.2.3.4", 443), ("5.6.7.8", 8443)}
+    target_ids = {r["target_id"] for r in records}
+    assert target_ids == {"a.example.com:443", "5.6.7.8:8443"}
 
 
-def test_first_occurrence_wins_on_duplicate(tmp_path):
+def test_first_occurrence_wins_on_duplicate_raw_line(tmp_path):
     seed_path = tmp_path / "export.json.gz"
     out_path = tmp_path / "01_seed.json"
     _write_gz(seed_path, LINES)
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
-    first = next(r for r in records if r["ip"] == "1.2.3.4")
-    assert first["hostnames"] == ["a.example.com"]
+    # The duplicate line's extra hostname (b.example.com) never fans out into
+    # its own target - the first occurrence's hostnames list wins.
+    assert {r["target_id"] for r in records} == {"a.example.com:443", "5.6.7.8:8443"}
 
 
 def test_malformed_line_is_skipped_not_fatal(tmp_path):
@@ -77,26 +84,42 @@ def test_malformed_line_is_skipped_not_fatal(tmp_path):
     assert len(records) == 2
 
 
-def test_hostnames_and_ssl_cert_survive_unchanged(tmp_path):
+def test_connect_ips_and_ssl_survive_unchanged(tmp_path):
     seed_path = tmp_path / "export.json.gz"
     out_path = tmp_path / "01_seed.json"
     _write_gz(seed_path, LINES)
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
-    rec = next(r for r in records if r["ip"] == "1.2.3.4")
-    assert rec["hostnames"] == ["a.example.com"]
+    rec = _target(records, "a.example.com:443")
+    assert rec["connect_ips"] == ["1.2.3.4"]
+    assert rec["kind"] == "name"
     assert rec["ssl"] == {"cert": {"subject": {"CN": "a.example.com"}}}
 
 
-def test_every_record_carries_baseline_evidence(tmp_path):
+def test_ip_only_target_when_no_usable_hostname(tmp_path):
     seed_path = tmp_path / "export.json.gz"
     out_path = tmp_path / "01_seed.json"
     _write_gz(seed_path, LINES)
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
-    assert all(r["baseline_evidence"] == "medium: banner session-id leak" for r in records)
+    rec = _target(records, "5.6.7.8:8443")
+    assert rec["kind"] == "ip"
+    assert rec["authority"] == "5.6.7.8"
+    assert rec["connect_ips"] == []
+
+
+def test_every_target_carries_baseline_evidence_source_entry(tmp_path):
+    seed_path = tmp_path / "export.json.gz"
+    out_path = tmp_path / "01_seed.json"
+    _write_gz(seed_path, LINES)
+
+    records = s1_seed.run(str(seed_path), output_path=str(out_path))
+
+    for r in records:
+        assert r["sources"][0]["source"] == "shodan"
+        assert r["sources"][0]["evidence"] == "medium: banner session-id leak"
 
 
 def test_plain_json_ndjson_also_works(tmp_path):
@@ -116,7 +139,7 @@ def test_meta_fields_survive_from_the_raw_record(tmp_path):
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
-    rec = next(r for r in records if r["ip"] == "1.2.3.4")
+    rec = _target(records, "a.example.com:443")
     assert rec["meta"]["org"] == "Example Org"
     assert rec["meta"]["isp"] == "Example ISP"
     assert rec["meta"]["asn"] == "AS1234"
@@ -151,9 +174,9 @@ def test_observed_at_tracks_the_latest_timestamp_seen_for_a_target(tmp_path):
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
-    rec = next(r for r in records if r["ip"] == "1.2.3.4")
+    rec = _target(records, "a.example.com:443")
     # first line: 2026-07-10, duplicate line: 2026-07-15 - the later one wins
-    assert rec["observed_at"] == "2026-07-15T00:00:00.000000"
+    assert rec["sources"][0]["observed_at"] == "2026-07-15T00:00:00.000000"
 
 
 def test_drop_honeypots_excludes_honeypot_tagged_records_by_default(tmp_path):
@@ -166,9 +189,7 @@ def test_drop_honeypots_excludes_honeypot_tagged_records_by_default(tmp_path):
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
-    assert {(r["ip"], r["port"]) for r in records} == {
-        ("1.2.3.4", 443), ("5.6.7.8", 8443),
-    }
+    assert {r["target_id"] for r in records} == {"a.example.com:443", "5.6.7.8:8443"}
 
 
 def test_drop_honeypots_false_keeps_them(tmp_path):
@@ -181,4 +202,141 @@ def test_drop_honeypots_false_keeps_them(tmp_path):
 
     records = s1_seed.run(str(seed_path), output_path=str(out_path), drop_honeypots=False)
 
-    assert ("10.10.10.10", 443) in {(r["ip"], r["port"]) for r in records}
+    assert "10.10.10.10:443" in {r["target_id"] for r in records}
+
+
+# ---- T16: multi-source merge -------------------------------------------
+
+def test_crtsh_only_name_is_name_only_no_connect_ips(tmp_path):
+    crtsh_path = tmp_path / "02_domains.json"
+    crtsh_path.write_text(json.dumps({
+        "pre_dedupe_count": 1, "post_dedupe_count": 1,
+        "domains": ["mcp.example.net"],
+    }))
+    out_path = tmp_path / "01_seed.json"
+
+    records = s1_seed.run(output_path=str(out_path), crtsh_path=str(crtsh_path))
+
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["target_id"] == "mcp.example.net:443"
+    assert rec["connect_ips"] == []
+    assert rec["sources"][0]["source"] == "crtsh"
+
+
+def test_name_seen_by_shodan_and_crtsh_merges_into_one_target_both_sources(tmp_path):
+    seed_path = tmp_path / "export.json.gz"
+    crtsh_path = tmp_path / "02_domains.json"
+    out_path = tmp_path / "01_seed.json"
+    _write_gz(seed_path, [json.dumps({
+        "ip_str": "1.2.3.4", "port": 443,
+        "hostnames": ["shared.example.com"], "ssl": {},
+        "timestamp": "2026-07-10T00:00:00.000000",
+    })])
+    crtsh_path.write_text(json.dumps({"domains": ["shared.example.com"]}))
+
+    records = s1_seed.run(
+        str(seed_path), output_path=str(out_path), crtsh_path=str(crtsh_path))
+
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["target_id"] == "shared.example.com:443"
+    assert rec["connect_ips"] == ["1.2.3.4"]
+    sources = {s["source"] for s in rec["sources"]}
+    assert sources == {"shodan", "crtsh"}
+
+
+def test_registry_service_at_three_versions_collapses_to_one_target(tmp_path):
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps({
+        "servers": [
+            {"server": {"name": "svc", "version": "1.0.0",
+                        "remotes": [{"type": "streamable-http", "url": "https://gateway.pipeworx.io/mcp"}]}},
+            {"server": {"name": "svc", "version": "1.1.0",
+                        "remotes": [{"type": "streamable-http", "url": "https://gateway.pipeworx.io/mcp"}]}},
+            {"server": {"name": "svc", "version": "2.0.0",
+                        "remotes": [{"type": "streamable-http", "url": "https://gateway.pipeworx.io/mcp"}]}},
+        ],
+        "metadata": {"count": 3},
+    }))
+    out_path = tmp_path / "01_seed.json"
+
+    records = s1_seed.run(output_path=str(out_path), registry_path=str(registry_path))
+
+    assert len(records) == 1
+    assert records[0]["target_id"] == "gateway.pipeworx.io:443"
+
+
+def test_registry_dedupes_host_across_many_different_url_paths(tmp_path):
+    # A gateway publishing many services at different paths must still
+    # collapse to exactly one host - the merge is by target_id, not URL.
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps({
+        "servers": [
+            {"server": {"remotes": [{"type": "streamable-http",
+                                      "url": f"https://gateway.pipeworx.io/svc{i}/mcp"}]}}
+            for i in range(20)
+        ],
+    }))
+    out_path = tmp_path / "01_seed.json"
+
+    records = s1_seed.run(output_path=str(out_path), registry_path=str(registry_path))
+
+    assert len(records) == 1
+    assert records[0]["target_id"] == "gateway.pipeworx.io:443"
+    assert len(records[0]["paths"]) == 20
+
+
+def test_registry_filters_template_placeholder_hostnames(tmp_path):
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps({
+        "servers": [
+            {"server": {"remotes": [{"type": "streamable-http",
+                                      "url": "https://esrp-mcp-server-{env}.azurewebsites.net/mcp"}]}},
+            {"server": {"remotes": [{"type": "streamable-http",
+                                      "url": "https://real.azurewebsites.net/mcp"}]}},
+        ],
+    }))
+    out_path = tmp_path / "01_seed.json"
+
+    records = s1_seed.run(output_path=str(out_path), registry_path=str(registry_path))
+
+    assert all("{" not in r["target_id"] for r in records)
+    assert {r["target_id"] for r in records} == {"real.azurewebsites.net:443"}
+
+
+def test_registry_classifies_paas_suffix_and_discards_packages(tmp_path):
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps({
+        "servers": [
+            {"server": {
+                "remotes": [{"type": "streamable-http", "url": "https://tenant.up.railway.app/mcp"}],
+                "packages": [{"registry_name": "npm", "name": "some-stdio-only-server"}],
+            }},
+            {"server": {"remotes": [{"type": "sse", "url": "https://custom.example.org/sse"}]}},
+        ],
+    }))
+    out_path = tmp_path / "01_seed.json"
+
+    records = s1_seed.run(output_path=str(out_path), registry_path=str(registry_path))
+
+    by_id = {r["target_id"]: r for r in records}
+    assert by_id["tenant.up.railway.app:443"]["meta"]["paas_suffix"] == "up.railway.app"
+    assert by_id["custom.example.org:443"]["meta"]["paas_suffix"] is None
+    # packages[] (stdio/local tier) never produces a target of its own
+    assert "some-stdio-only-server:443" not in by_id
+
+
+def test_registry_flags_ephemeral_tunnel_hostnames(tmp_path):
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(json.dumps({
+        "servers": [
+            {"server": {"remotes": [{"type": "streamable-http",
+                                      "url": "https://abcd1234.trycloudflare.com/mcp"}]}},
+        ],
+    }))
+    out_path = tmp_path / "01_seed.json"
+
+    records = s1_seed.run(output_path=str(out_path), registry_path=str(registry_path))
+
+    assert records[0]["meta"]["ephemeral_tunnel"] is True

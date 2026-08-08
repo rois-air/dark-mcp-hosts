@@ -1,120 +1,55 @@
-"""Stage 1: normalize a shodan-download NDJSON export into seed records.
+"""Stage 1: normalize one or more seed sources into target records, re-keyed
+on (authority, port) instead of (ip, port) - see darkhosts.adapters for why.
 
-Reads gzipped or plain NDJSON (one Shodan banner dict per line), streaming
-line by line, and dedupes by (ip, port). Keeps what stage 2 needs (hostnames,
-the ssl/cert subtree) plus a `meta` dict of context fields (org/isp/asn/cloud/
-tags/product/...) that are already present on every raw line for free - used
-downstream for hosting-composition and maintenance-neglect analysis, never
-for a new network call. `observed_at` is Shodan's own observation timestamp
-(the "darkness clock" input), not the time this stage happens to run.
+Every source is offline: "fetch it yourself, hand s1 the file" (a Shodan
+download export, dark-mcp-domains' cached crt.sh output, a saved registry
+page). Fans out then merges: each adapter emits one raw target per usable
+name (or one ip-target when a record has none), and merging by target_id
+here is what collapses a name seen by two sources - or fanned out from
+several raw Shodan lines - into one record with a unioned sources list.
 """
-import gzip
-import json
 import logging
 
-from .. import config
+from .. import adapters, config
 from ..util_io import write_stage
 
 logger = logging.getLogger(__name__)
 
-HONEYPOT_TAG = "honeypot"
-EOL_TAG = "eol-product"
 
-
-def _open_lines(path):
-    if path.endswith(".gz"):
-        return gzip.open(path, "rt")
-    return open(path)
-
-
-def _meta(rec):
-    http = rec.get("http") or {}
-    tags = rec.get("tags") or []
-    return {
-        "timestamp": rec.get("timestamp"),
-        "org": rec.get("org"),
-        "isp": rec.get("isp"),
-        "asn": rec.get("asn"),
-        "cloud": rec.get("cloud"),
-        "tags": tags,
-        "domains": rec.get("domains") or [],
-        "product": rec.get("product"),
-        "http_server": http.get("server"),
-        "http_headers_hash": http.get("headers_hash"),
-        "http_title": http.get("title"),
-        "shodan_ptr": (rec.get("_shodan") or {}).get("ptr"),
-        "eol_product": EOL_TAG in tags,
-    }
-
-
-def _is_honeypot(rec):
-    return any(HONEYPOT_TAG in t for t in (rec.get("tags") or []))
-
-
-def run(input_path, output_path=None, drop_honeypots=True):
+def run(input_path=None, output_path=None, drop_honeypots=True,
+        crtsh_path=None, registry_path=None):
     output_path = output_path or config.STAGE_FILES["01"]
 
-    seen = {}
-    dropped_keys = set()
-    lines_read = 0
-    malformed = 0
-    dropped_honeypots = 0
+    merged = {}
 
-    with _open_lines(input_path) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            lines_read += 1
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                malformed += 1
-                continue
+    def _add_all(raw_targets):
+        for target in raw_targets:
+            key = target["target_id"]
+            merged[key] = (
+                adapters.merge_targets(merged[key], target) if key in merged else target
+            )
 
-            ip = rec.get("ip_str") or rec.get("ip")
-            port = rec.get("port")
-            if ip is None or port is None:
-                malformed += 1
-                continue
+    sources_run = []
+    if input_path:
+        _add_all(adapters.shodan_export(input_path, drop_honeypots=drop_honeypots))
+        sources_run.append("shodan")
+    if crtsh_path:
+        _add_all(adapters.crtsh_domains(crtsh_path))
+        sources_run.append("crtsh")
+    if registry_path:
+        _add_all(adapters.mcp_registry(registry_path))
+        sources_run.append("registry")
 
-            key = (str(ip), port)
-            if key in dropped_keys:
-                continue
-
-            timestamp = rec.get("timestamp")
-            if key in seen:
-                existing = seen[key]
-                if timestamp and (not existing["observed_at"] or timestamp > existing["observed_at"]):
-                    existing["observed_at"] = timestamp
-                continue
-
-            if drop_honeypots and _is_honeypot(rec):
-                dropped_keys.add(key)
-                dropped_honeypots += 1
-                continue
-
-            seen[key] = {
-                "ip": str(ip),
-                "port": port,
-                "hostnames": rec.get("hostnames") or [],
-                "ssl": rec.get("ssl") or {},
-                "baseline_evidence": "medium: banner session-id leak",
-                "observed_at": timestamp,
-                "meta": _meta(rec),
-            }
-
-    records = list(seen.values())
+    records = sorted(merged.values(), key=lambda t: t["target_id"])
     logger.info(
-        "stage 1 seed: %d lines read -> %d unique targets (%d malformed skipped, "
-        "%d honeypot-tagged dropped)",
-        lines_read, len(records), malformed, dropped_honeypots,
+        "stage 1 seed: %d unique targets from source(s) %s",
+        len(records), sources_run or "(none)",
     )
-    if lines_read and not records:
+    if sources_run and not records:
         logger.warning(
-            "stage 1 seed: 0 unique targets from %d lines read - "
-            "check the export isn't empty or entirely malformed",
-            lines_read,
+            "stage 1 seed: 0 unique targets from source(s) %s - "
+            "check the export(s) aren't empty or entirely malformed",
+            sources_run,
         )
 
     write_stage(output_path, records)

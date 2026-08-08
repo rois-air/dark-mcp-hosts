@@ -400,31 +400,54 @@ def _iter_jsonl(path):
                 yield json.loads(line)
 
 
+def target_id_for_capture(capture):
+    """T16: captures are re-keyed on target_id going forward, but the capture
+    file is append-only and sacred - a pre-T16 capture never gets rewritten
+    to add one. Synthesize the same identity from the fields every capture
+    (old or new) already carries: `host` is the vhost a capture was made
+    against in both shapes, so this groups a legacy multi-name (ip,port)
+    target back down to one target per name - the T16 fix for the
+    one-live-host-wins collapse - instead of preserving the old collapsed
+    grouping."""
+    return capture.get("target_id") or f"{capture.get('host') or capture.get('ip')}:{capture['port']}"
+
+
+# The complement of "not MCP, or too indeterminate to say": every state that
+# means the census reached the target and found some positive MCP evidence,
+# used for T16's per-source coverage report in stage 6.
+MCP_POSITIVE_STATES = {
+    "MCP_OPEN", "MCP_OPEN_UNCONFIRMED", "MCP_PRESENT_DISABLED",
+    "MCP_AUTH_PROTECTED", "MCP_ENDPOINT_PROBE_FAILED", "MCP_PRESENT_UNREACHED",
+}
+
+
 def run(input_path=None, output_path=None):
     input_path = input_path or config.STAGE_FILES["02"]
     output_path = output_path or config.STAGE_FILES["03"]
 
     grouped = {}
     for capture in _iter_jsonl(input_path):
-        key = (capture["ip"], capture["port"])
+        key = target_id_for_capture(capture)
         grouped.setdefault(key, []).append(capture)
 
     records = []
-    for ip, port in sorted(grouped):
-        captures = grouped[(ip, port)]
+    for target_id in sorted(grouped):
+        captures = grouped[target_id]
         status, evidence = classify_target(captures)
+        host_dns = _host_dns(captures)
         # Per-host darkness, tracked independently of the target-level status so
         # a dark name on an otherwise-live IP stays visible (and reaches stage 4)
         # instead of being swallowed by a live sibling vhost.
         dark_hosts = [
             {"host": h, "reason": reason}
-            for h, d in _host_dns(captures)
+            for h, d in host_dns
             if not is_ip_literal(h) and (reason := host_dark_reason(d))
         ]
         oauth_resource_metadata, oauth_implied_host, oauth_implied_path = extract_oauth_info(captures)
         records.append({
-            "ip": ip,
-            "port": port,
+            "target_id": target_id,
+            "host": host_dns[0][0] if host_dns else None,
+            "port": captures[0]["port"],
             "resolution_status": status,
             "evidence": evidence,
             "dark_hosts": dark_hosts,

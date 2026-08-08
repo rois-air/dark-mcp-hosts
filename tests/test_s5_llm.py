@@ -18,15 +18,16 @@ def _stub_verdict_fn(calls, reply=None):
     return fn
 
 
-def _state(ip, port, status, hosts):
+def _state(host, port, status):
     return {
-        "ip": ip, "port": port, "resolution_status": status,
-        "evidence": {"reason": "test", "hosts": hosts},
+        "target_id": f"{host}:{port}", "host": host, "port": port,
+        "resolution_status": status, "evidence": {"reason": "test"},
     }
 
 
 def _capture(ip, port, host, tier=None, body=""):
     return {
+        "target_id": f"{host}:{port}",
         "ip": ip, "port": port, "host": host, "path": "/mcp", "method": "GET",
         "layer_reached": "http", "dns": {"status": "OK", "a": ["1.2.3.4"], "aaaa": [], "cname_chain": []},
         "http_status": 200, "headers": {}, "body_snippet": body, "tier": tier,
@@ -54,7 +55,7 @@ def _run(tmp_path, state_path, captures_path, verdicts_path, verdict_fn, force=F
 
 
 def test_stub_verdict_fn_no_subprocess(tmp_path):
-    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
     state_path, captures_path, verdicts_path = _setup(tmp_path, state)
 
     calls = []
@@ -62,15 +63,15 @@ def test_stub_verdict_fn_no_subprocess(tmp_path):
                                   _stub_verdict_fn(calls))
 
     assert len(calls) == 1
-    r = next(r for r in results if r["ip"] == "10.0.0.1")
+    r = next(r for r in results if r["target_id"] == "ghost.example.com:443")
     assert r["llm"] == STUB_LLM
 
 
 def test_alive_not_mcp_and_inconclusive_excluded(tmp_path):
     state = [
-        _state("10.0.0.1", 443, "ALIVE_NOT_MCP", ["web.example.com"]),
-        _state("10.0.0.2", 443, "INCONCLUSIVE", ["flaky.example.com"]),
-        _state("10.0.0.3", 443, "ALIVE_MCP", ["up.example.com"]),
+        _state("web.example.com", 443, "ALIVE_NOT_MCP"),
+        _state("flaky.example.com", 443, "INCONCLUSIVE"),
+        _state("up.example.com", 443, "ALIVE_MCP"),
     ]
     state_path, captures_path, verdicts_path = _setup(tmp_path, state)
 
@@ -78,13 +79,13 @@ def test_alive_not_mcp_and_inconclusive_excluded(tmp_path):
     _output_path, results = _run(tmp_path, state_path, captures_path, verdicts_path,
                                   _stub_verdict_fn(calls))
 
-    ips = {r["ip"] for r in results}
-    assert ips == {"10.0.0.3"}
+    target_ids = {r["target_id"] for r in results}
+    assert target_ids == {"up.example.com:443"}
     assert len(calls) == 1
 
 
 def test_rerun_with_existing_hash_skips_verdict_fn(tmp_path):
-    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
     state_path, captures_path, verdicts_path = _setup(tmp_path, state)
 
     calls = []
@@ -115,7 +116,7 @@ def test_live_verdict_fn_argv_includes_claude_flags():
         captured["argv"] = argv
         return FakeCompleted()
 
-    result = s5_llm.live_verdict_fn({"ip": "10.0.0.1"}, run_fn=fake_run)
+    result = s5_llm.live_verdict_fn({"target_id": "h:443"}, run_fn=fake_run)
 
     argv = captured["argv"]
     assert "claude" in argv
@@ -126,14 +127,14 @@ def test_live_verdict_fn_argv_includes_claude_flags():
 
 
 def test_llm_fields_never_replace_deterministic_fields(tmp_path):
-    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
     state_path, captures_path, verdicts_path = _setup(tmp_path, state)
 
-    sneaky_reply = dict(STUB_LLM, resolution_status="ALIVE_MCP", ip="9.9.9.9")
+    sneaky_reply = dict(STUB_LLM, resolution_status="ALIVE_MCP", target_id="evil:443")
     calls = []
     _output_path, results = _run(tmp_path, state_path, captures_path, verdicts_path,
                                   _stub_verdict_fn(calls, reply=sneaky_reply))
 
-    r = next(r for r in results if r["ip"] == "10.0.0.1")
-    assert r["ip"] == "10.0.0.1"
+    r = next(r for r in results if r["target_id"] == "ghost.example.com:443")
+    assert r["target_id"] == "ghost.example.com:443"
     assert set(r["llm"].keys()) == {"is_plausibly_mcp", "relevance_reason", "priority", "one_line_verdict"}

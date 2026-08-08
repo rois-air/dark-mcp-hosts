@@ -23,10 +23,11 @@ import dns.asyncresolver
 import httpx
 
 from .. import config, rdap
+from ..adapters import is_ephemeral_tunnel
 from ..platforms import match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import TokenBucket
-from .s3_classify import host_dark_reason, is_ip_literal
+from .s3_classify import host_dark_reason, is_ip_literal, target_id_for_capture
 
 # Not a full public-suffix-list lookup (that needs tldextract, which this
 # project deliberately doesn't depend on - see rdap.py). Good enough for the
@@ -71,6 +72,8 @@ def _dark_hosts(host_dns):
     for host, dns in host_dns.items():
         if is_ip_literal(host):
             continue  # a bare IP is not a buyable/claimable name
+        if is_ephemeral_tunnel(host):
+            continue  # a rotating tunnel lease, not a domain anyone lets lapse
         reason = host_dark_reason(dns)
         if reason and not _is_provider_generic(host):
             dark.append((host, dns, reason))
@@ -87,13 +90,13 @@ def _registrable_domain(host):
 
 
 def _load_host_dns(captures_path):
-    """(ip, port) -> {host: dns_result}, first capture seen per host."""
+    """target_id -> {host: dns_result}, first capture seen per host."""
     by_target = {}
     for capture in read_jsonl(captures_path):
         host = capture.get("host")
         if host is None:
             continue
-        hosts = by_target.setdefault((capture["ip"], capture["port"]), {})
+        hosts = by_target.setdefault(target_id_for_capture(capture), {})
         hosts.setdefault(host, capture["dns"])
     return by_target
 
@@ -190,7 +193,7 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     output_path = output_path or config.STAGE_FILES["04"]
 
     state = read_stage(input_path)
-    status_by_target = {(r["ip"], r["port"]): r["resolution_status"] for r in state}
+    status_by_target = {r["target_id"]: r["resolution_status"] for r in state}
     host_dns_by_target = _load_host_dns(captures_path)
 
     bucket = TokenBucket(config.HTTP_RATE_LIMIT)
@@ -213,22 +216,22 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
             # Judge every DARK NAME on its own, regardless of whether its IP is
             # otherwise alive — the raw per-host DNS is the authority here, not the
             # target-level status a live sibling vhost could have flipped to ALIVE.
-            for (ip, port), host_dns in sorted(host_dns_by_target.items()):
+            for target_id, host_dns in sorted(host_dns_by_target.items()):
                 dark = _dark_hosts(host_dns)
                 for host, dns_result, reason in dark:
                     verdict, rdap_status = await _build_verdict_for_host(
                         host, dns_result, reason, client, contact, bucket,
                         rdap_bootstrap, resolver)
                     verdicts.append({
-                        "ip": ip, "port": port, "host": host,
+                        "target_id": target_id, "host": host,
                         "resolution_status": reason, "rdap_status": rdap_status,
                         "judged_host": host, "verdict": verdict})
                 # A target that resolves but refused every connection (DEAD_A_RECORD)
                 # carries no dark name to buy — keep flagging it for manual review
                 # rather than dropping it silently.
-                if not dark and status_by_target.get((ip, port)) == "DEAD_A_RECORD":
+                if not dark and status_by_target.get(target_id) == "DEAD_A_RECORD":
                     verdicts.append({
-                        "ip": ip, "port": port, "host": None,
+                        "target_id": target_id, "host": None,
                         "resolution_status": "DEAD_A_RECORD",
                         "rdap_status": rdap.INCONCLUSIVE,
                         "judged_host": None, "verdict": dict(_REVIEW_VERDICT)})

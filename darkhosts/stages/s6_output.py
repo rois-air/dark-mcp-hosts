@@ -10,18 +10,25 @@ Live targets (ALIVE_MCP, ALIVE_NOT_MCP) are carried through untouched
 whether a live target has since gone dark.
 
 days_since_last_seen is a separate clock from observed_at: it measures how
-long ago *Shodan* last saw the host (seed's meta.timestamp / observed_at),
-not how long ago this pipeline last probed it. That Shodan window is itself
+long ago *Shodan* last saw the host (the seed's sources[].observed_at), not
+how long ago this pipeline last probed it. That Shodan window is itself
 bounded by the export's own refresh cycle - see seed_observation_window in
 the run header - so a target can never be truthfully reported as darker than
 the seed itself is old.
+
+T16: joins are keyed on target_id (authority:port), not (ip, port) - see
+darkhosts.adapters. The CSV/candidate `ip` column is best-effort, informational
+only (the seed's first recorded connect_ips entry, or blank for a name-only
+target with none on record) - target_id is the real identity from here on.
 """
 import csv
 import os
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from .. import config
 from ..util_io import read_jsonl, read_stage, write_stage
+from .s3_classify import MCP_POSITIVE_STATES
 
 TOOL_VERSION = "1.0.0"
 
@@ -47,12 +54,19 @@ def _parse_ts(ts):
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
+def _sources_observed_at(seed_record):
+    """Latest observed_at across a target's sources list - only Shodan
+    currently stamps one, but this stays correct if a future source does too."""
+    timestamps = sorted(filter(None, (s.get("observed_at") for s in seed_record.get("sources", []))))
+    return timestamps[-1] if timestamps else None
+
+
 def _seed_observed_at_by_target(seed):
-    return {(r["ip"], r["port"]): r.get("observed_at") for r in seed}
+    return {r["target_id"]: _sources_observed_at(r) for r in seed}
 
 
 def _seed_observation_window(seed):
-    timestamps = sorted(filter(None, (r.get("observed_at") for r in seed)))
+    timestamps = sorted(filter(None, (_sources_observed_at(r) for r in seed)))
     if not timestamps:
         return {"min_observed_at": None, "max_observed_at": None}
     return {"min_observed_at": timestamps[0], "max_observed_at": timestamps[-1]}
@@ -63,10 +77,11 @@ def _read_stage_or_empty(path):
 
 
 def _latest_observed_at(captures_path):
-    """(ip, port) -> latest capture's observed_at - the evidence time."""
+    """target_id -> latest capture's observed_at - the evidence time."""
+    from .s3_classify import target_id_for_capture
     latest = {}
     for c in read_jsonl(captures_path):
-        key = (c["ip"], c["port"])
+        key = target_id_for_capture(c)
         if key not in latest or c["observed_at"] > latest[key]:
             latest[key] = c["observed_at"]
     return latest
@@ -89,17 +104,28 @@ def _days_since_last_seen(seed_observed_at, now):
     return (now - dt).days
 
 
-def _build_candidate(record, verdict_recs, llm_rec, observed_at, seed_observed_at, now):
-    ip, port = record["ip"], record["port"]
+def _candidate_ip(seed_record):
+    connect_ips = (seed_record or {}).get("connect_ips") or []
+    return connect_ips[0] if connect_ips else ""
+
+
+def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, now):
+    target_id = record["target_id"]
     rep = _pick_representative(verdict_recs)
+    seed_observed_at = _sources_observed_at(seed_record) if seed_record else None
+    hosts = record.get("evidence", {}).get("hosts") or (
+        [record["host"]] if record.get("host") else [])
     return {
-        "target": f"{ip}:{port}",
-        "ip": ip,
-        "port": port,
-        "hosts": record.get("evidence", {}).get("hosts") or [],
+        "target": target_id,
+        "ip": _candidate_ip(seed_record),
+        "port": record.get("port"),
+        "hosts": hosts,
         "dark_hosts": record.get("dark_hosts") or [],
         "resolution_status": record["resolution_status"],
+        "liveness": record.get("liveness"),
+        "mcp_state": record.get("mcp_state"),
         "evidence": record.get("evidence"),
+        "sources": (seed_record or {}).get("sources", []),
         "verdict": rep["verdict"] if rep else None,
         "judged_host": rep.get("judged_host") if rep else None,
         "takeover_verdicts": [
@@ -141,6 +167,33 @@ def _csv_row(candidate):
     }
 
 
+def _source_coverage(candidates):
+    """T16: per-source groupby for the run header - how many targets each
+    source contributed, how many it's the ONLY source for, and what fraction
+    of its targets show positive MCP evidence. Sourced from each candidate's
+    seed sources list, not re-derived from raw source files."""
+    per_source = defaultdict(lambda: {"targets": 0, "unique": 0, "mcp_positive": 0})
+    for c in candidates:
+        names = sorted({s.get("source") for s in (c.get("sources") or []) if s.get("source")})
+        if not names:
+            continue
+        positive = c.get("mcp_state") in MCP_POSITIVE_STATES
+        for name in names:
+            per_source[name]["targets"] += 1
+            if positive:
+                per_source[name]["mcp_positive"] += 1
+        if len(names) == 1:
+            per_source[names[0]]["unique"] += 1
+    return {
+        name: {
+            "targets": v["targets"],
+            "unique": v["unique"],
+            "mcp_positive_rate": round(v["mcp_positive"] / v["targets"], 4) if v["targets"] else 0.0,
+        }
+        for name, v in sorted(per_source.items())
+    }
+
+
 def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
         captures_path=None, output_path=None, csv_path=None, contact=None,
         stage_timings=None, now_fn=None):
@@ -157,21 +210,21 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
     verdicts = _read_stage_or_empty(verdicts_path)
     llm_records = _read_stage_or_empty(llm_path)
 
-    verdicts_by_target = {}
+    verdicts_by_target = defaultdict(list)
     for r in verdicts:
-        verdicts_by_target.setdefault((r["ip"], r["port"]), []).append(r)
-    llm_by_target = {(r["ip"], r["port"]): r for r in llm_records}
+        verdicts_by_target[r["target_id"]].append(r)
+    llm_by_target = {r["target_id"]: r for r in llm_records}
+    seed_by_target = {r["target_id"]: r for r in seed}
     observed_at_by_target = _latest_observed_at(captures_path)
-    seed_observed_at_by_target = _seed_observed_at_by_target(seed)
     now = (now_fn or _default_now)()
 
     candidates = [
         _build_candidate(
             record,
-            verdicts_by_target.get((record["ip"], record["port"]), []),
-            llm_by_target.get((record["ip"], record["port"])),
-            observed_at_by_target.get((record["ip"], record["port"])),
-            seed_observed_at_by_target.get((record["ip"], record["port"])),
+            verdicts_by_target.get(record["target_id"], []),
+            llm_by_target.get(record["target_id"]),
+            seed_by_target.get(record["target_id"]),
+            observed_at_by_target.get(record["target_id"]),
             now,
         )
         for record in state
@@ -189,6 +242,7 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
         # claim: a target can never be truthfully reported as dark for longer
         # than this window is wide (T13).
         "seed_observation_window": _seed_observation_window(seed),
+        "source_coverage": _source_coverage(candidates),
         "funnel": {
             "seed_targets": len(seed),
             "captures": len(read_jsonl(captures_path)),

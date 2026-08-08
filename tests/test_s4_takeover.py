@@ -26,6 +26,7 @@ class FakeClient:
 
 def _capture(ip, port, host, dns):
     return {
+        "target_id": f"{host}:{port}",
         "ip": ip, "port": port, "host": host, "path": None, "method": None,
         "layer_reached": "dns", "dns": dns, "http_status": None, "headers": {},
         "body_snippet": "", "tier": None, "error": None,
@@ -33,10 +34,10 @@ def _capture(ip, port, host, dns):
     }
 
 
-def _state(ip, port, status, hosts):
+def _state(host, port, status):
     return {
-        "ip": ip, "port": port, "resolution_status": status,
-        "evidence": {"reason": "test", "hosts": hosts},
+        "target_id": f"{host}:{port}", "host": host, "port": port,
+        "resolution_status": status, "evidence": {"reason": "test"},
     }
 
 
@@ -58,7 +59,7 @@ def _run(tmp_path, state_path, captures_path, client):
 
 
 def test_rdap_unregistered_takes_priority(tmp_path):
-    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
     captures = [_capture("10.0.0.1", 443, "ghost.example.com",
                           {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []})]
     state_path, captures_path = _setup(tmp_path, state, captures)
@@ -68,13 +69,13 @@ def test_rdap_unregistered_takes_priority(tmp_path):
     })
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    v = next(r for r in verdicts if r["ip"] == "10.0.0.1")["verdict"]
+    v = next(r for r in verdicts if r["target_id"] == "ghost.example.com:443")["verdict"]
     assert v == {"takeoverable": True, "method": "RDAP_UNREGISTERED",
                  "platform": None, "confidence": "high", "review": False}
 
 
 def test_dangling_cname_confirmed_by_body(tmp_path):
-    state = [_state("10.0.0.2", 443, "DANGLING_CNAME", ["old.example2.com"])]
+    state = [_state("old.example2.com", 443, "DANGLING_CNAME")]
     captures = [_capture("10.0.0.2", 443, "old.example2.com", {
         "status": "NXDOMAIN", "a": [], "aaaa": [],
         "cname_chain": ["ghostbucket.s3.amazonaws.com"],
@@ -88,7 +89,7 @@ def test_dangling_cname_confirmed_by_body(tmp_path):
     })
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    v = next(r for r in verdicts if r["ip"] == "10.0.0.2")["verdict"]
+    v = next(r for r in verdicts if r["target_id"] == "old.example2.com:443")["verdict"]
     assert v == {"takeoverable": True, "method": "PROVIDER_FINGERPRINT",
                  "platform": "Amazon S3", "confidence": "high", "review": False}
     body_calls = [c for c in client.calls if c == "https://ghostbucket.s3.amazonaws.com/"]
@@ -96,7 +97,7 @@ def test_dangling_cname_confirmed_by_body(tmp_path):
 
 
 def test_not_claimable_cname_match_is_never_takeoverable(tmp_path):
-    state = [_state("10.0.0.3", 443, "DANGLING_CNAME", ["old.example3.zzz"])]
+    state = [_state("old.example3.zzz", 443, "DANGLING_CNAME")]
     captures = [_capture("10.0.0.3", 443, "old.example3.zzz", {
         "status": "NXDOMAIN", "a": [], "aaaa": [],
         "cname_chain": ["cdn.fastly.net"],
@@ -106,14 +107,14 @@ def test_not_claimable_cname_match_is_never_takeoverable(tmp_path):
     client = FakeClient({})  # .zzz has no RDAP service; Fastly is not vulnerable -> no GET
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    v = next(r for r in verdicts if r["ip"] == "10.0.0.3")["verdict"]
+    v = next(r for r in verdicts if r["target_id"] == "old.example3.zzz:443")["verdict"]
     assert v["takeoverable"] is False
     assert v["platform"] == "Fastly"
     assert client.calls == []
 
 
 def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
-    state = [_state("10.0.0.4", 443, "DEAD_A_RECORD", ["dead.example4.zzz"])]
+    state = [_state("dead.example4.zzz", 443, "DEAD_A_RECORD")]
     captures = [_capture("10.0.0.4", 443, "dead.example4.zzz",
                           {"status": "OK", "a": ["5.6.7.8"], "aaaa": [], "cname_chain": []})]
     state_path, captures_path = _setup(tmp_path, state, captures)
@@ -121,17 +122,17 @@ def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
     client = FakeClient({})
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    v = next(r for r in verdicts if r["ip"] == "10.0.0.4")["verdict"]
+    v = next(r for r in verdicts if r["target_id"] == "dead.example4.zzz:443")["verdict"]
     assert v == {"takeoverable": False, "method": "NONE", "platform": None,
                  "confidence": "low", "review": True}
 
 
 def test_alive_and_inconclusive_targets_are_excluded_and_no_extra_gets(tmp_path):
     state = [
-        _state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"]),
-        _state("10.0.0.5", 443, "ALIVE_MCP", ["up.example.com"]),
-        _state("10.0.0.6", 443, "ALIVE_NOT_MCP", ["web.example.com"]),
-        _state("10.0.0.7", 443, "INCONCLUSIVE", ["flaky.example.com"]),
+        _state("ghost.example.com", 443, "NO_DNS"),
+        _state("up.example.com", 443, "ALIVE_MCP"),
+        _state("web.example.com", 443, "ALIVE_NOT_MCP"),
+        _state("flaky.example.com", 443, "INCONCLUSIVE"),
     ]
     captures = [
         _capture("10.0.0.1", 443, "ghost.example.com",
@@ -144,69 +145,46 @@ def test_alive_and_inconclusive_targets_are_excluded_and_no_extra_gets(tmp_path)
     })
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    ips = {v["ip"] for v in verdicts}
-    assert ips == {"10.0.0.1"}
+    target_ids = {v["target_id"] for v in verdicts}
+    assert target_ids == {"ghost.example.com:443"}
     assert len(client.calls) == 1
 
 
-def test_provider_generic_host_does_not_mask_dead_customer_domain(tmp_path):
-    # A dead target carrying an EC2 reverse-DNS name that still resolves (OK)
-    # alongside the deployer's own NXDOMAIN hostname. Stage 4 must RDAP the
-    # customer domain (unregistered -> takeoverable), not amazonaws.com.
-    state = [_state("18.218.114.162", 443, "DEAD_A_RECORD",
-                    ["ec2-18-218-114-162.us-east-2.compute.amazonaws.com"])]
-    captures = [
-        _capture("18.218.114.162", 443, "dev.ghost.com",
-                 {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []}),
-        _capture("18.218.114.162", 443,
-                 "ec2-18-218-114-162.us-east-2.compute.amazonaws.com",
-                 {"status": "OK", "a": ["18.218.114.162"], "aaaa": [], "cname_chain": []}),
-    ]
+def test_provider_generic_host_is_never_rdap_checked(tmp_path):
+    # An EC2 reverse-DNS name that has (hypothetically) gone dark must never be
+    # judged buyable - its registrable domain (amazonaws.com) is not the
+    # deployer's, it's the platform's, and is always registered anyway.
+    state = [_state("ec2-18-218-114-162.us-east-2.compute.amazonaws.com", 443, "NO_DNS")]
+    captures = [_capture("18.218.114.162", 443,
+                         "ec2-18-218-114-162.us-east-2.compute.amazonaws.com",
+                         {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []})]
     state_path, captures_path = _setup(tmp_path, state, captures)
 
-    client = FakeClient({
-        "https://rdap.example-registry.com/domain/ghost.com": FakeResponse(404),
-    })
+    client = FakeClient({})
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    v = next(r for r in verdicts if r["ip"] == "18.218.114.162")["verdict"]
-    assert v == {"takeoverable": True, "method": "RDAP_UNREGISTERED",
-                 "platform": None, "confidence": "high", "review": False}
-    # RDAP was asked about the customer domain, never amazonaws.com
-    assert client.calls == ["https://rdap.example-registry.com/domain/ghost.com"]
+    assert verdicts == []  # provider-generic name excluded from _dark_hosts entirely
+    assert client.calls == []
 
 
-def test_dark_host_on_live_ip_is_still_takeoverable(tmp_path):
-    # The masking case that matters most: the target IP is ALIVE (a live sibling
-    # vhost answered), so stage 3 labels it ALIVE_NOT_MCP — but a customer name
-    # on the same IP has gone NXDOMAIN. Stage 4 judges the dark NAME on its own
-    # DNS, decoupled from the target status, so the takeover still surfaces.
-    state = [_state("18.218.114.162", 443, "ALIVE_NOT_MCP", ["api.live.com"])]
-    captures = [
-        _capture("18.218.114.162", 443, "dev.ghost.com",
-                 {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []}),
-        _capture("18.218.114.162", 443, "api.live.com",
-                 {"status": "OK", "a": ["18.218.114.162"], "aaaa": [], "cname_chain": []}),
-    ]
+def test_ephemeral_tunnel_host_is_never_a_takeover_candidate(tmp_path):
+    state = [_state("abcd1234.trycloudflare.com", 443, "NO_DNS")]
+    captures = [_capture("10.0.0.9", 443, "abcd1234.trycloudflare.com",
+                         {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []})]
     state_path, captures_path = _setup(tmp_path, state, captures)
 
-    client = FakeClient({
-        "https://rdap.example-registry.com/domain/ghost.com": FakeResponse(404),
-    })
+    client = FakeClient({})
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    dark = next(r for r in verdicts if r["judged_host"] == "dev.ghost.com")
-    assert dark["verdict"]["takeoverable"] is True
-    assert dark["verdict"]["method"] == "RDAP_UNREGISTERED"
-    # the live sibling api.live.com is not dark, so it is never RDAP'd
-    assert client.calls == ["https://rdap.example-registry.com/domain/ghost.com"]
+    assert verdicts == []
+    assert client.calls == []
 
 
 def test_bare_ip_dark_host_is_never_a_takeover_candidate(tmp_path):
     # An IP literal that old captures forward-resolved as a name (NXDOMAIN) must
     # not be judged buyable — registrable "248.7" would NS-fallback to NXDOMAIN
     # and falsely report UNREGISTERED. The IP-literal guard drops it entirely.
-    state = [_state("101.132.248.7", 443, "NO_DNS", ["101.132.248.7"])]
+    state = [_state("101.132.248.7", 443, "NO_DNS")]
     captures = [_capture("101.132.248.7", 443, "101.132.248.7",
                          {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []})]
     state_path, captures_path = _setup(tmp_path, state, captures)
@@ -225,7 +203,7 @@ def test_bare_ip_dark_host_is_never_a_takeover_candidate(tmp_path):
 
 
 def test_missing_contact_raises_before_any_request(tmp_path):
-    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
     state_path, captures_path = _setup(tmp_path, state, [])
 
     class ExplodingClient:

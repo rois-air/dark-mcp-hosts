@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import config
 from ..util_io import read_jsonl, read_stage, write_stage
-from .s3_classify import DARK_STATUSES
+from .s3_classify import DARK_STATUSES, target_id_for_capture
 
 TARGET_STATUSES = DARK_STATUSES | {"ALIVE_MCP"}
 
@@ -53,19 +53,20 @@ def _server_info(captures):
 
 
 def _facts_for(record, captures, seed_by_target, verdict_by_target):
-    ip, port = record["ip"], record["port"]
+    target_id = record["target_id"]
     hosts = record.get("evidence", {}).get("hosts") or sorted(
-        {c["host"] for c in captures if c.get("host")})
+        {c["host"] for c in captures if c.get("host")}) or (
+        [record["host"]] if record.get("host") else [])
     facts = {
-        "ip": ip,
-        "port": port,
+        "target_id": target_id,
+        "port": record.get("port"),
         "hosts": hosts,
         "resolution_status": record["resolution_status"],
         "tier": _best_tier(captures),
         "server_info": _server_info(captures),
-        "cert": (seed_by_target.get((ip, port)) or {}).get("ssl") or None,
+        "cert": (seed_by_target.get(target_id) or {}).get("ssl") or None,
     }
-    verdict = verdict_by_target.get((ip, port))
+    verdict = verdict_by_target.get(target_id)
     if verdict is not None:
         facts["takeover_verdict"] = verdict["verdict"]
     return facts
@@ -132,10 +133,12 @@ def run(input_path=None, captures_path=None, verdicts_path=None, seed_path=None,
 
     captures_by_target = {}
     for c in read_jsonl(captures_path):
-        captures_by_target.setdefault((c["ip"], c["port"]), []).append(c)
+        captures_by_target.setdefault(target_id_for_capture(c), []).append(c)
 
-    seed_by_target = {(r["ip"], r["port"]): r for r in _read_stage_or_empty(seed_path)}
-    verdict_by_target = {(r["ip"], r["port"]): r for r in _read_stage_or_empty(verdicts_path)}
+    seed_by_target = {r["target_id"]: r for r in _read_stage_or_empty(seed_path)}
+    verdict_by_target = {}
+    for r in _read_stage_or_empty(verdicts_path):
+        verdict_by_target.setdefault(r["target_id"], r)
 
     existing_by_hash = {r["input_hash"]: r for r in _read_stage_or_empty(output_path)}
 
@@ -147,8 +150,8 @@ def run(input_path=None, captures_path=None, verdicts_path=None, seed_path=None,
         if record["resolution_status"] not in TARGET_STATUSES:
             continue
 
-        ip, port = record["ip"], record["port"]
-        captures = captures_by_target.get((ip, port), [])
+        target_id = record["target_id"]
+        captures = captures_by_target.get(target_id, [])
         facts = _facts_for(record, captures, seed_by_target, verdict_by_target)
         input_hash = _input_hash(facts)
 
@@ -158,10 +161,10 @@ def run(input_path=None, captures_path=None, verdicts_path=None, seed_path=None,
         if cached is not None and not force:
             slots[idx] = cached
         else:
-            todo.append((idx, ip, port, input_hash, facts))
+            todo.append((idx, target_id, input_hash, facts))
 
     def _compute(item):
-        idx, ip, port, input_hash, facts = item
+        idx, target_id, input_hash, facts = item
         try:
             llm = verdict_fn(facts)
             out = {
@@ -177,7 +180,7 @@ def run(input_path=None, captures_path=None, verdicts_path=None, seed_path=None,
                 "priority": "low",
                 "one_line_verdict": "LLM verdict unavailable",
             }
-        return idx, {"ip": ip, "port": port, "input_hash": input_hash, "llm": out}
+        return idx, {"target_id": target_id, "input_hash": input_hash, "llm": out}
 
     # verdict_fn calls are independent blocking subprocesses; run them in a small
     # thread pool. Cached-only runs skip the pool entirely.

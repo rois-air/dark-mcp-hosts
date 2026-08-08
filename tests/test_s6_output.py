@@ -5,15 +5,17 @@ from darkhosts.stages import s6_output
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
 
-def _state(ip, port, status, hosts):
+def _state(host, port, status, mcp_state=None):
     return {
-        "ip": ip, "port": port, "resolution_status": status,
-        "evidence": {"reason": "test", "hosts": hosts},
+        "target_id": f"{host}:{port}", "host": host, "port": port,
+        "resolution_status": status, "evidence": {"reason": "test"},
+        "mcp_state": mcp_state,
     }
 
 
 def _capture(ip, port, host, observed_at):
     return {
+        "target_id": f"{host}:{port}",
         "ip": ip, "port": port, "host": host, "path": "/mcp", "method": "GET",
         "layer_reached": "http", "dns": {"status": "OK", "a": ["1.2.3.4"], "aaaa": [], "cname_chain": []},
         "http_status": 200, "headers": {}, "body_snippet": "", "tier": None,
@@ -21,11 +23,11 @@ def _capture(ip, port, host, observed_at):
     }
 
 
-def _verdict(ip, port, status, hosts, takeoverable, method="NONE", platform=None, confidence="low"):
+def _verdict(host, port, status, takeoverable, method="NONE", platform=None, confidence="low"):
     return {
-        "ip": ip, "port": port, "host": hosts[0] if hosts else None,
+        "target_id": f"{host}:{port}", "host": host,
         "resolution_status": status,
-        "judged_host": hosts[0] if hosts else None,
+        "judged_host": host,
         "rdap_status": "INCONCLUSIVE",
         "verdict": {
             "takeoverable": takeoverable, "method": method,
@@ -34,9 +36,9 @@ def _verdict(ip, port, status, hosts, takeoverable, method="NONE", platform=None
     }
 
 
-def _llm(ip, port, is_plausibly_mcp=True, priority="high", one_line_verdict="worth a look"):
+def _llm(host, port, is_plausibly_mcp=True, priority="high", one_line_verdict="worth a look"):
     return {
-        "ip": ip, "port": port, "input_hash": "deadbeef",
+        "target_id": f"{host}:{port}", "input_hash": "deadbeef",
         "llm": {
             "is_plausibly_mcp": is_plausibly_mcp,
             "relevance_reason": "leaked mcp-session-id header",
@@ -46,10 +48,14 @@ def _llm(ip, port, is_plausibly_mcp=True, priority="high", one_line_verdict="wor
     }
 
 
-def _seed(ip, port, observed_at):
-    return {"ip": ip, "port": port, "hostnames": [], "ssl": {},
-            "baseline_evidence": "medium: banner session-id leak",
-            "observed_at": observed_at, "meta": {}}
+def _seed(host, port, observed_at, connect_ips=None, source="shodan"):
+    return {
+        "target_id": f"{host}:{port}", "authority": host, "port": port,
+        "kind": "name", "connect_ips": connect_ips or [], "paths": [], "aliases": [],
+        "sources": [{"source": source, "observed_at": observed_at,
+                     "evidence": "medium: banner session-id leak", "query": None}],
+        "meta": {}, "ssl": {},
+    }
 
 
 def _setup(tmp_path, state, captures=(), verdicts=(), llm_records=(), seed=()):
@@ -84,16 +90,16 @@ def _run(tmp_path, state_path, captures_path, verdicts_path, llm_path, seed_path
 
 def test_output_has_run_header_with_funnel_and_one_record_per_target(tmp_path):
     state = [
-        _state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"]),
-        _state("10.0.0.2", 443, "ALIVE_MCP", ["up.example.com"]),
+        _state("ghost.example.com", 443, "NO_DNS"),
+        _state("up.example.com", 443, "ALIVE_MCP"),
     ]
     captures = [
         _capture("10.0.0.1", 443, "ghost.example.com", "2026-01-01T00:00:00+00:00"),
         _capture("10.0.0.2", 443, "up.example.com", "2026-01-01T00:00:01+00:00"),
     ]
-    verdicts = [_verdict("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"], True,
+    verdicts = [_verdict("ghost.example.com", 443, "NO_DNS", True,
                          method="RDAP_UNREGISTERED", confidence="high")]
-    llm_records = [_llm("10.0.0.1", 443), _llm("10.0.0.2", 443)]
+    llm_records = [_llm("ghost.example.com", 443), _llm("up.example.com", 443)]
 
     paths = _setup(tmp_path, state, captures, verdicts, llm_records)
     output_path, _csv_path, result = _run(tmp_path, *paths)
@@ -108,7 +114,7 @@ def test_output_has_run_header_with_funnel_and_one_record_per_target(tmp_path):
 
 
 def test_alive_mcp_target_is_tracked_not_dropped(tmp_path):
-    state = [_state("10.0.0.2", 443, "ALIVE_MCP", ["up.example.com"])]
+    state = [_state("up.example.com", 443, "ALIVE_MCP")]
     paths = _setup(tmp_path, state)
     output_path, _csv_path, _result = _run(tmp_path, *paths)
 
@@ -121,14 +127,14 @@ def test_alive_mcp_target_is_tracked_not_dropped(tmp_path):
 
 def test_csv_has_no_duplicate_targets_and_every_row_has_resolution_status(tmp_path):
     state = [
-        _state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"]),
-        _state("10.0.0.2", 443, "ALIVE_MCP", ["up.example.com"]),
-        _state("10.0.0.3", 443, "DEAD_A_RECORD", ["dead.example.com"]),
+        _state("ghost.example.com", 443, "NO_DNS"),
+        _state("up.example.com", 443, "ALIVE_MCP"),
+        _state("dead.example.com", 443, "DEAD_A_RECORD"),
     ]
     verdicts = [
-        _verdict("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"], True,
+        _verdict("ghost.example.com", 443, "NO_DNS", True,
                   method="RDAP_UNREGISTERED", confidence="high"),
-        _verdict("10.0.0.3", 443, "DEAD_A_RECORD", ["dead.example.com"], False),
+        _verdict("dead.example.com", 443, "DEAD_A_RECORD", False),
     ]
     paths = _setup(tmp_path, state, verdicts=verdicts)
     _output_path, csv_path, _result = _run(tmp_path, *paths)
@@ -144,13 +150,13 @@ def test_csv_has_no_duplicate_targets_and_every_row_has_resolution_status(tmp_pa
 
 def test_dark_takeoverable_candidates_sort_first(tmp_path):
     state = [
-        _state("10.0.0.2", 443, "ALIVE_MCP", ["up.example.com"]),
-        _state("10.0.0.3", 443, "DEAD_A_RECORD", ["dead.example.com"]),
-        _state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"]),
+        _state("up.example.com", 443, "ALIVE_MCP"),
+        _state("dead.example.com", 443, "DEAD_A_RECORD"),
+        _state("ghost.example.com", 443, "NO_DNS"),
     ]
     verdicts = [
-        _verdict("10.0.0.3", 443, "DEAD_A_RECORD", ["dead.example.com"], False),
-        _verdict("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"], True,
+        _verdict("dead.example.com", 443, "DEAD_A_RECORD", False),
+        _verdict("ghost.example.com", 443, "NO_DNS", True,
                   method="RDAP_UNREGISTERED", confidence="high"),
     ]
     paths = _setup(tmp_path, state, verdicts=verdicts)
@@ -158,13 +164,38 @@ def test_dark_takeoverable_candidates_sort_first(tmp_path):
 
     on_disk = read_stage(str(output_path))
     first = on_disk["candidates"][0]
-    assert first["target"] == "10.0.0.1:443"
+    assert first["target"] == "ghost.example.com:443"
     assert first["verdict"]["takeoverable"] is True
 
 
+def test_ip_column_comes_from_seed_connect_ips(tmp_path):
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
+    seed = [_seed("ghost.example.com", 443, None, connect_ips=["10.0.0.1"])]
+    paths = _setup(tmp_path, state, seed=seed)
+
+    output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    on_disk = read_stage(str(output_path))
+    assert on_disk["candidates"][0]["ip"] == "10.0.0.1"
+    with open(csv_path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert rows[0]["ip"] == "10.0.0.1"
+
+
+def test_name_only_target_with_no_connect_ips_has_blank_ip(tmp_path):
+    state = [_state("crtsh-only.example.net", 443, "NO_DNS")]
+    seed = [_seed("crtsh-only.example.net", 443, None, connect_ips=[])]
+    paths = _setup(tmp_path, state, seed=seed)
+
+    output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    on_disk = read_stage(str(output_path))
+    assert on_disk["candidates"][0]["ip"] == ""
+
+
 def test_days_since_last_seen_uses_the_shodan_observation_timestamp(tmp_path):
-    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
-    seed = [_seed("10.0.0.1", 443, "2026-07-03T00:00:00+00:00")]
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
+    seed = [_seed("ghost.example.com", 443, "2026-07-03T00:00:00+00:00")]
     paths = _setup(tmp_path, state, seed=seed)
 
     fixed_now = lambda: datetime(2026, 8, 2, tzinfo=timezone.utc)
@@ -181,12 +212,12 @@ def test_days_since_last_seen_uses_the_shodan_observation_timestamp(tmp_path):
 
 def test_darkness_age_never_exceeds_the_seed_observation_window(tmp_path):
     state = [
-        _state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"]),
-        _state("10.0.0.2", 443, "DEAD_A_RECORD", ["dead.example.com"]),
+        _state("ghost.example.com", 443, "NO_DNS"),
+        _state("dead.example.com", 443, "DEAD_A_RECORD"),
     ]
     seed = [
-        _seed("10.0.0.1", 443, "2026-07-03T00:00:00+00:00"),
-        _seed("10.0.0.2", 443, "2026-08-02T00:00:00+00:00"),
+        _seed("ghost.example.com", 443, "2026-07-03T00:00:00+00:00"),
+        _seed("dead.example.com", 443, "2026-08-02T00:00:00+00:00"),
     ]
     paths = _setup(tmp_path, state, seed=seed)
 
@@ -207,7 +238,7 @@ def test_darkness_age_never_exceeds_the_seed_observation_window(tmp_path):
 
 
 def test_no_seed_record_means_no_darkness_age_fabricated(tmp_path):
-    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    state = [_state("ghost.example.com", 443, "NO_DNS")]
     paths = _setup(tmp_path, state)
 
     output_path, csv_path, _result = _run(tmp_path, *paths)
@@ -217,3 +248,31 @@ def test_no_seed_record_means_no_darkness_age_fabricated(tmp_path):
     with open(csv_path, newline="") as f:
         rows = list(csv.DictReader(f))
     assert rows[0]["days_since_last_seen"] == ""
+
+
+def test_source_coverage_reports_targets_unique_and_mcp_positive_rate(tmp_path):
+    state = [
+        _state("shodan-only.example.com", 443, "ALIVE_MCP", mcp_state="MCP_OPEN"),
+        _state("both.example.com", 443, "NO_DNS", mcp_state="UNREACHABLE"),
+        _state("crtsh-only.example.net", 443, "NO_DNS", mcp_state="UNREACHABLE"),
+    ]
+    seed = [
+        _seed("shodan-only.example.com", 443, None, source="shodan"),
+        {**_seed("both.example.com", 443, None, source="shodan"),
+         "sources": _seed("both.example.com", 443, None, source="shodan")["sources"]
+         + _seed("both.example.com", 443, None, source="crtsh")["sources"]},
+        _seed("crtsh-only.example.net", 443, None, source="crtsh"),
+    ]
+    paths = _setup(tmp_path, state, seed=seed)
+
+    output_path, _csv_path, _result = _run(tmp_path, *paths)
+
+    on_disk = read_stage(str(output_path))
+    coverage = on_disk["header"]["source_coverage"]
+    assert coverage["shodan"]["targets"] == 2
+    assert coverage["shodan"]["unique"] == 1
+    assert coverage["crtsh"]["targets"] == 2
+    assert coverage["crtsh"]["unique"] == 1
+    # 1 of shodan's 2 targets (shodan-only) is MCP-positive
+    assert coverage["shodan"]["mcp_positive_rate"] == 0.5
+    assert coverage["crtsh"]["mcp_positive_rate"] == 0.0
