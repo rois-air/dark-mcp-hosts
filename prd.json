@@ -554,7 +554,7 @@
         "WHEN the host cap is raised, THEN only targets in MCP_PRESENT_UNREACHED or NOT_MCP_UNVERIFIED are affected and total extra requests stay under 150",
         "WHEN the whole stage completes, THEN no OPTIONS, robots.txt or sitemap request was issued"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T18",
