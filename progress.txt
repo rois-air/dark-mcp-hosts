@@ -1676,3 +1676,35 @@ tests/test_s2_probe.py.
   and its fixture URLs are all `/mcp`, which stayed in `PRIMARY_PATHS`).
 
 READY_FOR_VERIFICATION: T15
+
+VERIFIED_FAIL: T15 — Criterion "total request volume falls by at least 30%
+relative to the 58,448-capture baseline" is unsubstantiated. Implementer's
+evidence (deprioritized paths = 18,973/58,448 = 32.46% of the OLD baseline)
+treats deprioritization as deletion, but the code correctly gates the legacy
+walk on `any_signal` (any non-null tier: low/medium/high, not just high),
+exactly as the story specifies. Independently re-derived from the real,
+frozen data/02_captures.jsonl (58,448 lines / 2,298 targets):
+  - 942/2,298 targets (41%) already carry a non-null-but-not-high tier on a
+    primary path — these still trigger the gated legacy walk under the new
+    code, same as before.
+  - Only 5,489 of the 18,973 legacy-path captures (29% of that subset, ~9.4%
+    of total baseline volume) sit on targets with ZERO primary-path signal
+    at all — the only captures actually saved by deprioritization.
+  - `target_signal_seen` propagates across every candidate host of a target,
+    so the legacy walk also fires for every later host once ANY host shows
+    signal — including the now-always-appended bare IP, which is pure added
+    volume on exactly the targets most likely to trip the legacy branch.
+  - T14's mandatory POST-per-path (was GET-only) and T15's own
+    redirect-chasing add further volume the 32.46% proxy never accounts for.
+Net: the real expected reduction on a full re-run is plausibly single-digit
+percent or offset entirely, not >=30%. All other 4 acceptance criteria PASS
+(independently re-verified: 712/712 targets keep their only proof under the
+trimmed primary set — zero loss, exact; redirect-follow via a genuine
+httpx.MockTransport test; bare-IP-last ordering; RFC 9728 per-target harvest).
+Suite is green (125 passed, offline, -W error::RuntimeWarning clean, ~31s),
+no detection-only violations. Secondary concern for next iteration:
+follow_redirects=True lets httpx re-issue redirect-hop requests INSIDE
+client.stream(), bypassing the TokenBucket/PER_HOST_DELAY throttle for up to
+3 hops per probe, often to an unthrottled different host — violates the
+"throttle every outbound request" hard rule, though not one of the 5 listed
+acceptance criteria. Leaving prd.json T15 passes:false.
