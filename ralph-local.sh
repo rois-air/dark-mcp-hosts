@@ -22,12 +22,15 @@ trap 'rm -f "$LOCK"' EXIT
 TOTAL=$(python3 -c "import json;print(len(json.load(open('prd.json'))['stories']))")
 allpass()  { python3 -c "import json;print('YES' if all(s['passes'] for s in json.load(open('prd.json'))['stories']) else 'NO')"; }
 passcount(){ python3 -c "import json;print(sum(1 for s in json.load(open('prd.json'))['stories'] if s['passes']))"; }
-# highest-priority story whose passes is false and whose depends_on all pass
-nextstory(){ python3 -c "
-import json
+# highest-priority story whose passes is false, whose depends_on all pass, and
+# which is NOT parked ($PARKED = space-separated ids exhausted after MAX_RETRIES).
+nextstory(){ PARKED="$1" python3 -c "
+import json, os
+parked=set(os.environ.get('PARKED','').split())
 d=json.load(open('prd.json'))['stories']
 done={s['id'] for s in d if s['passes']}
-c=[s for s in d if not s['passes'] and all(x in done for x in s.get('depends_on',[]))]
+c=[s for s in d if not s['passes'] and s['id'] not in parked
+   and all(x in done for x in s.get('depends_on',[]))]
 c.sort(key=lambda s:s.get('priority',999))
 print(c[0]['id'] if c else '')
 "; }
@@ -104,13 +107,18 @@ You are the VERIFIER. Be adversarial. You did NOT write the implementation.
 echo "Starting local Ralph (orchestrator-commit, depends_on-aware), max $MAX_ITERATIONS iterations"
 i=1
 retries=0
+PARKED=""          # ids that exhausted MAX_RETRIES; skipped so siblings can progress
+CUR=""
 while [ "$i" -le "$MAX_ITERATIONS" ]; do
   if [ "$(allpass)" = "YES" ]; then
     echo "ALL STORIES PASS ($(passcount)/$TOTAL). Done."; echo "<promise>COMPLETE</promise>"; break
   fi
 
-  SID=$(nextstory)
-  if [ -z "$SID" ]; then echo "No story has its depends_on satisfied — check prd.json."; break; fi
+  SID=$(nextstory "$PARKED")
+  if [ -z "$SID" ]; then
+    echo "No un-parked story has its depends_on satisfied.${PARKED:+ Parked (need intervention): $PARKED}"; break
+  fi
+  [ "$SID" != "$CUR" ] && { retries=0; CUR="$SID"; }   # reset retry counter on a new story
   before=$(passcount)
   echo ""; echo "======== Iter $i — story ${SID} (${before}/${TOTAL} done, retry ${retries}) ========"
 
@@ -132,7 +140,8 @@ while [ "$i" -le "$MAX_ITERATIONS" ]; do
     retries=$((retries+1))
     echo "  -> ${SID} still failing (attempt $retries/$MAX_RETRIES)"
     if [ "$retries" -ge "$MAX_RETRIES" ]; then
-      echo "STUCK on ${SID} after $MAX_RETRIES attempts — pausing loop for intervention."; break
+      PARKED="$PARKED $SID"
+      echo "  PARKED ${SID} after $MAX_RETRIES attempts — moving on to independent siblings."
     fi
   fi
 
@@ -140,3 +149,4 @@ while [ "$i" -le "$MAX_ITERATIONS" ]; do
 done
 
 echo ""; echo "Loop ended. Passing: $(passcount)/$TOTAL. HEAD=$(git rev-parse --short HEAD)"
+[ -n "$PARKED" ] && echo "Parked (need human intervention):$PARKED"
