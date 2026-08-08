@@ -1,4 +1,5 @@
 import csv
+from datetime import datetime, timezone
 
 from darkhosts.stages import s6_output
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
@@ -45,6 +46,12 @@ def _llm(ip, port, is_plausibly_mcp=True, priority="high", one_line_verdict="wor
     }
 
 
+def _seed(ip, port, observed_at):
+    return {"ip": ip, "port": port, "hostnames": [], "ssl": {},
+            "baseline_evidence": "medium: banner session-id leak",
+            "observed_at": observed_at, "meta": {}}
+
+
 def _setup(tmp_path, state, captures=(), verdicts=(), llm_records=(), seed=()):
     state_path = tmp_path / "03_state.json"
     captures_path = tmp_path / "02_captures.jsonl"
@@ -62,14 +69,15 @@ def _setup(tmp_path, state, captures=(), verdicts=(), llm_records=(), seed=()):
     return state_path, captures_path, verdicts_path, llm_path, seed_path
 
 
-def _run(tmp_path, state_path, captures_path, verdicts_path, llm_path, seed_path):
+def _run(tmp_path, state_path, captures_path, verdicts_path, llm_path, seed_path,
+          now_fn=None):
     output_path = tmp_path / "candidates.json"
     csv_path = tmp_path / "candidates.csv"
     result = s6_output.run(
         state_path=str(state_path), verdicts_path=str(verdicts_path),
         llm_path=str(llm_path), seed_path=str(seed_path),
         captures_path=str(captures_path), output_path=str(output_path),
-        csv_path=str(csv_path), contact="you@example.org",
+        csv_path=str(csv_path), contact="you@example.org", now_fn=now_fn,
     )
     return output_path, csv_path, result
 
@@ -152,3 +160,60 @@ def test_dark_takeoverable_candidates_sort_first(tmp_path):
     first = on_disk["candidates"][0]
     assert first["target"] == "10.0.0.1:443"
     assert first["verdict"]["takeoverable"] is True
+
+
+def test_days_since_last_seen_uses_the_shodan_observation_timestamp(tmp_path):
+    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    seed = [_seed("10.0.0.1", 443, "2026-07-03T00:00:00+00:00")]
+    paths = _setup(tmp_path, state, seed=seed)
+
+    fixed_now = lambda: datetime(2026, 8, 2, tzinfo=timezone.utc)
+    output_path, csv_path, _result = _run(tmp_path, *paths, now_fn=fixed_now)
+
+    on_disk = read_stage(str(output_path))
+    candidate = on_disk["candidates"][0]
+    assert candidate["days_since_last_seen"] == 30
+
+    with open(csv_path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert rows[0]["days_since_last_seen"] == "30"
+
+
+def test_darkness_age_never_exceeds_the_seed_observation_window(tmp_path):
+    state = [
+        _state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"]),
+        _state("10.0.0.2", 443, "DEAD_A_RECORD", ["dead.example.com"]),
+    ]
+    seed = [
+        _seed("10.0.0.1", 443, "2026-07-03T00:00:00+00:00"),
+        _seed("10.0.0.2", 443, "2026-08-02T00:00:00+00:00"),
+    ]
+    paths = _setup(tmp_path, state, seed=seed)
+
+    fixed_now = lambda: datetime(2026, 8, 2, tzinfo=timezone.utc)
+    output_path, _csv_path, _result = _run(tmp_path, *paths, now_fn=fixed_now)
+
+    on_disk = read_stage(str(output_path))
+    window = on_disk["header"]["seed_observation_window"]
+    assert window == {
+        "min_observed_at": "2026-07-03T00:00:00+00:00",
+        "max_observed_at": "2026-08-02T00:00:00+00:00",
+    }
+    ages = [c["days_since_last_seen"] for c in on_disk["candidates"]]
+    # no candidate's darkness age can exceed how wide the seed's own
+    # observation window is - the window bounds the honest claim.
+    window_days = 30
+    assert all(age <= window_days for age in ages)
+
+
+def test_no_seed_record_means_no_darkness_age_fabricated(tmp_path):
+    state = [_state("10.0.0.1", 443, "NO_DNS", ["ghost.example.com"])]
+    paths = _setup(tmp_path, state)
+
+    output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    on_disk = read_stage(str(output_path))
+    assert on_disk["candidates"][0]["days_since_last_seen"] is None
+    with open(csv_path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert rows[0]["days_since_last_seen"] == ""

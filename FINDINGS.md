@@ -90,6 +90,10 @@ wanted; otherwise the deterministic output stands on its own.
 - **DEAD_A_RECORD needs a second look** from a different network at a different time — one probe is one moment.
 - **RDAP `inconclusive` is not `available`** — 46 dark hosts are on TLDs without RDAP; check WHOIS by hand if any matter.
 - `observed_at` on each record is when evidence was **observed**, not when the file was written.
+- **The observable darkness window is capped by Shodan's own refresh cycle.** This seed spans
+  `2026-07-03` to `2026-08-02` only (see `seed_observation_window` in `out/candidates.json`'s run
+  header) — a target's `days_since_last_seen` can never truthfully claim a darkness age longer ago
+  than that window is wide, no matter how "dead" a host looks today.
 - The 582 live-MCP hosts are a **tracking** list, not a disclosure list — they are serving normally.
 
 ## Reproduce

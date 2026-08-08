@@ -1327,3 +1327,104 @@ on legitimate append-only growth, not hard-fail, or they get deleted.
 READY_FOR_VERIFICATION: T12
 
 VERIFIED_PASS: T12 — Adversarially re-verified against the actual code (darkhosts/stages/s3_classify.py), not implementer claims. Independently re-ran classify_mcp_state/classify_liveness over the real data/02_captures.jsonl (58,448 lines, matches recorded baseline so the golden test actually executed, not skipped) grouped into 2,298 targets: 0 mismatches against tests/fixtures/t12_reference/final_states.json by literal per-target equality (fresh derivation, not trusting the test file or implementer's numbers). Independently recomputed the 11-state histogram from the golden fixture and got an exact match to the PRD's integers (MCP_OPEN 104 / MCP_OPEN_UNCONFIRMED 8 / MCP_PRESENT_DISABLED 21 / MCP_AUTH_PROTECTED 901 / MCP_ENDPOINT_PROBE_FAILED 212 / MCP_PRESENT_UNREACHED 395 / NOT_MCP_UNVERIFIED 300 / INDETERMINATE_REDIRECT 31 / INDETERMINATE_WAF 22 / INDETERMINATE_TLS 9 / UNREACHABLE 295, sum 2298), NOT_MCP fully renamed. Confirmed capture_evidence/classify_mcp_state/classify_liveness are verbatim ports of tests/fixtures/t12_reference/final_counts.py (line-by-line diff of the two functions, including the AFTER-PROBE_FAILED second RFC9728-anywhere check and config.BODY_SNIPPET_MAX=2048 matching the reference's hardcoded 2048). Per-scenario unit tests cover criteria 4-7 exactly (phoenix-mcp RFC9728 401 -> MCP_AUTH_PROTECTED + oauth fields, CL:0/no-Content-Type contributes no evidence, CORS-only-no-ENDPOINT_PROOF -> MCP_PRESENT_UNREACHED + cors_scope, tcp-only -> liveness DEAD_A_RECORD / mcp_state UNREACHABLE never conflated) — all pass. Soft-edge diagnostics (53, 74) are only log.info'd in run(), never asserted against live behavior (test pins them as a regression signal on the frozen baseline only). Detection-only footprint intact: s3_classify.py imports no network primitive (ipaddress/json/logging/re/urllib.parse + internal config/util_io only); test_detection_only.py and test_no_network_at_import.py both green in <1s. Full suite: pytest -q -> 100 passed in ~31s, no hangs, no live network, no claude spawn, no real sleeps. Set passes:true for T12 in prd.json.
+
+---
+
+## T13 - Stage 1 - stop discarding the Shodan fields, add the darkness clock
+
+### Verification plan (one sentence per acceptance criterion)
+- meta.cloud/tags/org/asn present, 2,073 meta.cloud.provider set: run
+  `s1_seed.run` directly against the real `/data/dev/air/mcp-hits-tls.json.gz`
+  export (not committed, matches T12's precedent for real-data-only counts)
+  into a tempdir and count records with `meta["cloud"]["provider"]` set.
+- `--drop-honeypots` excludes the 43 honeypot-tagged records, count reported:
+  same real-file run with `drop_honeypots=True` vs `False`, assert the
+  43-record delta, and a fixture test asserting the toggle both ways plus the
+  logged funnel line naming the dropped count.
+- stage 6 carries `days_since_last_seen` from the Shodan observation
+  timestamp, bounded by the seed's own observation window: fixture tests in
+  `test_s6_output.py` inject a fixed `now_fn` and assert the exact day delta,
+  assert the `seed_observation_window` header field, and assert a target with
+  no seed record gets `None`/blank rather than a fabricated age.
+- stage 1 stays offline, `LIVE_STAGES_NEEDING_CONTACT` stays `{2, 4}`: no
+  network primitive was touched in `s1_seed.py` (still only `gzip`/`json`/
+  `logging`/`config`/`write_stage`); `cli.py`'s `LIVE_STAGES_NEEDING_CONTACT`
+  literal is unchanged; the global `test_no_network_at_import.py` /
+  `test_detection_only.py` guards stay green.
+
+### What was implemented
+- `darkhosts/stages/s1_seed.py` - each seed record now also carries:
+  - `observed_at` (top-level, per T13's "flat field is acceptable until T16")
+    - the raw record's `timestamp`, tracked as the *max* across duplicate
+      lines for the same `(ip, port)` even though every other field keeps the
+      existing "first occurrence wins" semantics (duplicate lines still don't
+      create/overwrite the record itself, they can only push the darkness
+      clock forward).
+  - `meta` - `timestamp`, `org`, `isp`, `asn`, `cloud`, `tags`, `domains`,
+    `product`, `http_server`/`http_headers_hash`/`http_title` (from the raw
+    `http` subtree), `shodan_ptr` (from `_shodan.ptr`), and a derived
+    `eol_product` boolean (`"eol-product" in tags`) - all copied straight off
+    fields already present on every raw line, zero new requests.
+  - `drop_honeypots=True` (default on) parameter: a record whose raw `tags`
+    contain `"honeypot"` is dropped entirely (and never resurrected by a later
+    duplicate line for the same key, via a `dropped_keys` set) rather than
+    filtered post-hoc, since the ethical/quality reason to drop it applies
+    to the whole target, not one line of it. The funnel log line now also
+    reports the honeypot-dropped count.
+- `darkhosts/stages/s6_output.py` - `run()` gained an injectable `now_fn`
+  (defaults to `datetime.now(timezone.utc)`, matching every other stage's
+  injected-clock convention) and:
+  - `days_since_last_seen` per candidate = `(now - seed record's
+    observed_at).days`, read from `01_seed.json` (the Shodan observation
+    time), never from `02_captures.jsonl`'s `observed_at` (that's this
+    pipeline's own probe time, a different clock entirely) - `None`/blank in
+    JSON/CSV when the target has no seed record (isolated tests, or a target
+    that only exists via a later multi-source adapter with no Shodan sighting
+    at all).
+  - `seed_observation_window` (`min_observed_at`/`max_observed_at` across the
+    whole seed) is now a top-level run-header field - the "document in the
+    output" half of the requirement; the "document in FINDINGS.md" half is a
+    new bullet under "Caveats before acting on anything here" (the file's own
+    full re-derivation is T21's job, not touched further here).
+- `darkhosts/cli.py` - `--drop-honeypots`/`--no-drop-honeypots`
+  (`argparse.BooleanOptionalAction`, default on) threaded through
+  `_stages_to_run`'s sibling `_run_stage`/`_execute` into `s1_seed.run`, both
+  for a live run and for `--dry-run` (whose own fixture seed carries no tags,
+  so the flag is a no-op there but stays wired for consistency).
+
+### Files changed
+- `darkhosts/stages/s1_seed.py`, `darkhosts/stages/s6_output.py`,
+  `darkhosts/cli.py` - modified.
+- `tests/test_s1_seed.py`, `tests/test_s6_output.py`, `tests/test_cli.py` -
+  extended.
+- `FINDINGS.md` - one new caveat bullet on the observation-window cap.
+
+### Learnings
+- The real raw export lives at `/data/dev/air/mcp-hits-tls.json.gz` (not
+  under this repo, not a committed fixture - too large and it's the actual
+  seed data CLAUDE.md says must never be committed). Verified the exact PRD
+  counts against it directly the same way T12 did: 2,073/2,298 records have
+  `meta.cloud.provider` set, exactly 43 are honeypot-tagged, and 189 carry
+  `eol-product` - all three match the PRD's stated numbers exactly, via a
+  throwaway script writing only into a `tempfile.TemporaryDirectory()` (never
+  touched `data/`/`out/`).
+  `_shodan.ptr` on this data is actually a boolean (`true`/absent), not a PTR
+  hostname string - the requirement says "copy `_shodan.ptr`" literally, so
+  it's copied as-is (whatever type it is) rather than reinterpreted; a real
+  PTR string lives under `_shodan.options.hostname` if a future story needs
+  it, but that's not what T13 asked for.
+- Ran the real CLI's `--dry-run` once by hand to sanity-check the new fields
+  end-to-end, then noticed `_stages_to_run`'s resume logic saw this machine's
+  pre-existing real `data/01_seed.json`..`05_llm.json` from earlier sessions
+  and only re-ran stage 6 - never touched `data/`, and `out/candidates.*` are
+  themselves a disposable, gitignored, always-regeneratable artifact, so this
+  was harmless, but it's *exactly* the "dry-run contamination" failure mode
+  FINDINGS.md's own postmortem already warns about. Did not delete the real
+  `data/` (it's this project's actual 58,448-capture measurement, load-bearing
+  for T12's golden fixture and every one of T14-T22's "re-derive from the real
+  file" stories) - relied on `test_dry_run_produces_output_offline`
+  (STAGE_FILES redirected into `tmp_path`) for the actual offline-dry-run
+  proof instead, which already passes.
+- `python -m pytest -q`: 109 passed (100 prior + 9 new), offline, ~55s.
+
+READY_FOR_VERIFICATION: T13

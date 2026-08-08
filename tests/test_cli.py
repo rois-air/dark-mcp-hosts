@@ -98,3 +98,18 @@ def test_only_stage_runs_exactly_that_stage(monkeypatch, tmp_path):
     cli.main(["--only-stage", "3", "--contact", CONTACT])
 
     assert calls == [3]
+
+
+def test_drop_honeypots_defaults_on_and_no_drop_honeypots_disables_it(monkeypatch, tmp_path):
+    _patch_stage_files(monkeypatch, tmp_path)
+    seen_kwargs = []
+    monkeypatch.setattr(
+        cli.s1_seed, "run",
+        lambda *a, **kw: seen_kwargs.append(kw.get("drop_honeypots")),
+    )
+    seed_path = str(tmp_path / "seed.json.gz")
+
+    cli.main(["--only-stage", "1", "--seed", seed_path])
+    cli.main(["--only-stage", "1", "--seed", seed_path, "--no-drop-honeypots"])
+
+    assert seen_kwargs == [True, False]

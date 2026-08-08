@@ -58,15 +58,18 @@ def build_parser():
                          help="ignore existing stage files / caches and redo the work")
     parser.add_argument("--dry-run", action="store_true",
                          help="run the whole pipeline offline against a fixture seed")
+    parser.add_argument("--drop-honeypots", action=argparse.BooleanOptionalAction,
+                         default=True,
+                         help="exclude honeypot-tagged seed records (default: on)")
     return parser
 
 
 def _run_stage(n, contact, seed, force, resolver=None, client=None,
                takeover_client=None, verdict_fn=None, sleep_fn=None,
-               rdap_bootstrap=None, timings=None):
+               rdap_bootstrap=None, timings=None, drop_honeypots=True):
     timings = timings if timings is not None else {}
     if n == 1:
-        s1_seed.run(input_path=seed)
+        s1_seed.run(input_path=seed, drop_honeypots=drop_honeypots)
     elif n == 2:
         s2_probe.run(contact=contact, resolver=resolver, client=client, sleep_fn=sleep_fn)
     elif n == 3:
@@ -221,7 +224,7 @@ def _dry_run_seams(seed_path):
     }
 
 
-def _execute(stages, contact, seed, force, seams):
+def _execute(stages, contact, seed, force, seams, drop_honeypots=True):
     timings = {}
     for n in stages:
         t0 = time.perf_counter()
@@ -230,7 +233,7 @@ def _execute(stages, contact, seed, force, seams):
             resolver=seams["resolver"], client=seams["client"],
             takeover_client=seams["takeover_client"], verdict_fn=seams["verdict_fn"],
             sleep_fn=seams["sleep_fn"], rdap_bootstrap=seams["rdap_bootstrap"],
-            timings=timings,
+            timings=timings, drop_honeypots=drop_honeypots,
         )
         timings[f"stage_{n:02d}"] = round(time.perf_counter() - t0, 3)
     logger.info("darkhosts: completed stage(s) %s", stages)
@@ -246,7 +249,8 @@ def main(argv=None):
             seed_path = os.path.join(tmpdir, "dry_run_seed.json.gz")
             _write_dry_run_seed(seed_path)
             seams = _dry_run_seams(seed_path)
-            _execute(stages, seams["contact"], seed_path, args.force, seams)
+            _execute(stages, seams["contact"], seed_path, args.force, seams,
+                     drop_honeypots=args.drop_honeypots)
         return
 
     contact, seed = args.contact, args.seed
@@ -262,7 +266,7 @@ def main(argv=None):
         sys.exit(2)
     seams = {"resolver": None, "client": None, "takeover_client": None,
              "verdict_fn": None, "sleep_fn": None, "rdap_bootstrap": None}
-    _execute(stages, contact, seed, args.force, seams)
+    _execute(stages, contact, seed, args.force, seams, drop_honeypots=args.drop_honeypots)
 
 
 if __name__ == "__main__":
