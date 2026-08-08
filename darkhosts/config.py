@@ -62,3 +62,11 @@ MCP_SCANNER_PATH = os.environ.get("MCP_SCANNER_PATH", "/data/dev/MCP-Scanner")
 # pointing at a hostname never probed - httpx defaults to NOT following, which
 # silently drops that evidence. Bounded low: a probe is not a browser.
 MAX_REDIRECTS = 3
+# T17: stage 2b's well-known-fetch pilot is capped to the highest-prior queue
+# (dual CORS-expose signal, then a bare 401 with no challenge header) rather
+# than the full unlocated backlog - a deliberate first slice, re-run for the
+# rest once the pilot's yield is reviewed.
+WELLKNOWN_PILOT_LIMIT = 69
+# At most the primer document + the bare well-known path per target - never a
+# full crawl of the discovery surface.
+MAX_WELLKNOWN_REQUESTS_PER_TARGET = 2

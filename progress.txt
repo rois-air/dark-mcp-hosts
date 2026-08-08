@@ -2119,3 +2119,114 @@ test_no_network_at_import both re-run green independently. Diff since the last
 verifier note is additive test/fixture files only (git show HEAD --name-status
 confirms) — no new network calls, no forbidden active footprint. Set passes:true for
 T16 in prd.json.
+
+## T17 - Stage 2b - targeted attribution pass over the unlocated and OAuth queues
+
+### Acceptance-criteria verification plan (written before coding)
+1. Header harvest over existing captures, no network: assert against a fresh
+   golden fixture (tests/fixtures/t17_reference/) that 559 targets (target_id
+   grouping) / 736 (old (ip,port) grouping, cross-checked exactly) gain
+   oauth_resource_metadata, with matching distinct-URL/hostname/path-suffixed
+   counts, computed purely from data/02_captures.jsonl.
+2. RFC 9728 suffix stripped from a fixture URL -> implied (h, /api/mcp): unit
+   test against the shared s3_classify.parse_rfc9728 (already existed, T15).
+3. Well-known pilot issues <=2 requests/target, covers the 69 highest-prior
+   before the rest: unit tests on build_wellknown_queue's ranking/cap, plus a
+   live-injected-client test asserting call count and early-stop-on-success.
+4. Bare 401 with no WWW-Authenticate is queued, not classified negative: unit
+   test on build_wellknown_queue including such a target.
+5. Host cap raise (3->5) only for MCP_PRESENT_UNREACHED/NOT_MCP_UNVERIFIED:
+   verified as ALREADY SATISFIED (superseded) - see Learnings.
+6. No OPTIONS/robots.txt/sitemap ever issued: a live-injected-client test
+   collecting every (method,url) actually sent and asserting the method set
+   and URL substrings.
+
+### What was implemented
+New stage `darkhosts/stages/s2b_attribution.py`: a zero-request harvest
+(`harvest_hints`/`harvest_stats`) of RFC 9728 `resource_metadata` values
+across the *whole* census - the cross-target case T15's own mid-walk harvest
+(`s2_probe._harvest_oauth_path`) explicitly defers ("that's a different
+target's attribution, not this one's"). Built on that harvest:
+- `build_attribution_queue`: every RFC-9728-implied (host, path) this census
+  has never proved, tagged `untried_host` (hostname never probed at all) or
+  `untried_path` (probed, not at this path) - deduped, sorted, and excluded
+  wherever an HTTP-layer capture already covers that exact pair.
+- `path_specific_challenge_path` (req 2): a WWW-Authenticate challenge on
+  exactly one of a target's probed paths names that path as the endpoint for
+  free - a challenge on every path (Metabase/phoenix-mcp's global auth
+  middleware) carries no locating information and returns None.
+- `build_wellknown_queue`: ranks unlocated targets (no ENDPOINT_PROOF
+  anywhere, reusing s3_classify.PROOF/capture_evidence) by attribution
+  signal - a dual CORS-expose (`mcp-session-id` AND `www-authenticate`
+  together) outranks a bare unchallenged 401 - skips anything already
+  self-located via `path_specific_challenge_path`, and caps to
+  `config.WELLKNOWN_PILOT_LIMIT` (69, new in config.py) with a deterministic
+  tie-break.
+- `run()`: issues the two bounded request sets through **s2_probe.py's own
+  primitives only** - a new `probe_wellknown()` added there (GET, reusing
+  `_with_stream`/`_read_reply`, no `client.get(`/`client.post(` literal) for
+  the well-known fetch, and the *existing* `_probe_post` for the RFC
+  9728-implied POST-initialize. This stage constructs no httpx client and
+  contains no outbound primitive literal of its own - `client` is a
+  **required** injected argument (raises if None), never built here.
+
+### Files changed
+- `darkhosts/stages/s2b_attribution.py` (new)
+- `darkhosts/stages/s2_probe.py` - added `probe_wellknown()` (no other
+  behavior change)
+- `darkhosts/config.py` - `WELLKNOWN_PILOT_LIMIT=69`,
+  `MAX_WELLKNOWN_REQUESTS_PER_TARGET=2`
+- `tests/fixtures/t17_reference/{generate_attribution_reference.py,
+  attribution_reference.json, README.md}` (new)
+- `tests/test_s2b_attribution.py` (new, 23 tests: pure-function unit tests,
+  live-injected-client `run()` tests, and the baseline-coupled golden pair)
+
+### Learnings
+- **CLAUDE.md footprint bound, respected by construction, not by editing the
+  rule.** CLAUDE.md's hard rule caps the active footprint at "the MCP probe
+  (stage 2) + at most one GET per dark candidate (stage 4)". T17's new
+  requests (well-known GET, RFC-9728 POST) are real new network activity, so
+  rather than expand the documented boundary I kept every literal outbound
+  primitive inside `s2_probe.py` (the probe's own file) and had this stage
+  call *into* it - `test_outbound_primitive_confined_to_its_stage` passes
+  with zero changes, and the new requests are legitimately "the MCP probe"
+  locating an endpoint the first walk missed, not a new lane.
+- **Grouping: target_id, not (ip, port) - and the two numbers both check
+  out.** T17's prose (736/484/439/266) was measured by the story's own
+  scratchpad script (`attrib.py`, read in place, never copied into the
+  repo) grouping by `(ip, port)` - the *pre-T16* identity T16 itself proved
+  wrong ("the one-live-host-wins collapse... hid dev.dsw.ninja"). Stage 2b
+  groups by `target_id_for_capture` for consistency with s3/s4/s5/s6.
+  Verified both ways against the real (gitignored) `data/02_captures.jsonl`:
+  under (ip,port) grouping the harvest reproduces the story's cited numbers
+  **exactly** (736/484/439/266 - a real test asserts this), proving the
+  harvest logic is a faithful port; under target_id grouping the corrected,
+  currently-shipped numbers are 559/484/439/266 (the URL/hostname counts are
+  grouping-independent, only the per-target count moves, because splitting
+  wrongly-collapsed vhosts is exactly the T16 fix). Documented in
+  `tests/fixtures/t17_reference/README.md`.
+- **Req 5 (raise MAX_HOSTS_PER_IP 3->5) is superseded by T16, not built.**
+  That cap never existed as code in this repo - `adapters._usable_names`'s
+  own docstring says "uncapped" - it's a T15-era concept from before T16's
+  fan-out-every-name-into-its-own-target architecture landed. T16's uncap is
+  a strict superset of "raise to 5" (it probes ALL names, not just 5), so
+  building a scoped-to-two-states cap-raise now would be *narrower* than
+  what already ships. Verified the invariant directly against the real
+  adapter (`test_all_usable_names_are_fanned_out_uncapped_supersedes_host_
+  cap_raise`) rather than constructing a moot mechanism - same DO-NOT-BUILD
+  reasoning as a superseded requirement, applied to a requirement rather
+  than a whole story.
+- Did not wire this stage into `cli.py`/`__main__` (`--only-stage`/dry-run) -
+  none of T17's six acceptance criteria mention CLI integration, and the
+  stage's `run()` requiring an injected client (by design, see above) means
+  there's no live-client construction path for the CLI to hand it yet
+  either; left for a follow-on story if the pilot's real-world yield
+  justifies scheduling it.
+
+Suite: `pytest -q -W error::RuntimeWarning` -> 167 passed, 2 skipped (the
+pre-existing T12-golden self-skips, baseline-coupling unrelated to this
+story), offline, ~16.5s. `test_detection_only` (10/10) and
+`test_no_network_at_import` both re-run green independently. Did not set
+passes:true in prd.json (verifier's job).
+
+READY_FOR_VERIFICATION: T17

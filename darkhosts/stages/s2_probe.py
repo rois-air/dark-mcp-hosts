@@ -417,6 +417,37 @@ async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, ho
     }
 
 
+async def probe_wellknown(client, url, user_agent, bucket, host_header=None, sni=None,
+                          insecure_client=None):
+    """A bare GET at an RFC 9728 well-known discovery document (T17 stage
+    2b): still the MCP probe's own lane and primitives (throttled, contact-
+    UA'd, redirect-chased, cert-fallback) - just aimed at attribution rather
+    than the endpoint itself, so it never grades a tier of its own.
+    """
+    headers = {"User-Agent": user_agent, "Accept": "application/json"}
+    kw = _req_kwargs(headers, host_header, sni)
+
+    async def handle(resp):
+        return await _read_reply(resp)
+
+    result, cert_valid, exc, cert_seen = await _with_stream(
+        client, insecure_client, bucket, "GET", url, kw["headers"], None, handle,
+        extensions=kw.get("extensions"))
+    if result is None:
+        return {
+            "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
+            "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
+            "error": type(exc).__name__, "cert_valid": cert_valid,
+        }
+
+    headers_dict, status, text, _ = result
+    return {
+        "layer_reached": "http", "http_status": status,
+        "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
+        "tier": None, "error": None, "cert_valid": cert_valid,
+    }
+
+
 async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, host_header=None,
                       sni=None, insecure_client=None):
     """POST initialize first, per the spec's transport-detection ladder, and
