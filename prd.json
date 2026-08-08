@@ -684,7 +684,7 @@
         "WHEN any uvicorn-fingerprinted target yields MCP evidence under the new probe that it did not yield before, THEN it is counted in the delta and its stack recorded",
         "WHEN the delta materially changes the population estimate, THEN FINDINGS.md flags every affected claim rather than quietly restating it"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T23",
