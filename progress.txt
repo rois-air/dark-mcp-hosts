@@ -1287,3 +1287,41 @@ integers, not a bug reachable from the primitives as specified in the
 story text. Recommend whoever owns prd.json either supplies the excluded
 target/rule or relaxes this criterion to a tolerance before further
 iterations are spent on it.
+
+
+## T12 - Stage 3 rewrite: two-axis MCP state taxonomy (reference port)
+
+### What was implemented
+The prior T12 implementation was derived from the story prose and diverged from
+the canonical reference on 24 targets in compensating pairs (the exact-count
+criterion caught only the net +1 on MCP_AUTH_PROTECTED; a per-target diff exposed
+all 24). Replaced it with a VERBATIM port of the reference state machine
+(tests/fixtures/t12_reference/final_counts.py): capture_evidence (set of tags),
+classify_mcp_state (first-match, second RFC9728-anywhere check AFTER
+PROBE_FAILED), classify_liveness. Kept resolution_status/dark_hosts/oauth/
+framework/cors_scope. Applied the reference author's three changes: shared
+config.BODY_SNIPPET_MAX, streamed capture read, and RETAINED the http-binding +
+dns->DNSONLY branch (verified live against the data, not dead).
+
+### Files changed
+- darkhosts/stages/s3_classify.py (verbatim port + streaming + diagnostics)
+- darkhosts/config.py (BODY_SNIPPET_MAX = 2048, single source of truth)
+- darkhosts/stages/s2_probe.py (two body caps now use config.BODY_SNIPPET_MAX)
+- tests/test_s3_golden.py (per-target equality vs golden; derived histogram; logged diagnostics)
+- tests/fixtures/t12_reference/ (vendored reference + 2,298-row golden, README)
+- prd.json (T12 criterion 2 rewritten: per-target golden = hard contract; histogram derived; soft edges diagnostic)
+
+### Verification (how each acceptance criterion is checked)
+- HARD per-target golden: classify over the frozen 58,448-line baseline == final_states.json on all 2,298 targets, LITERAL equality. Verified: 0 mismatches.
+- DERIVED histogram: computed from the fixture, MCP_OPEN 104 / AUTH_PROTECTED 901 / PRESENT_UNREACHED 395 / NOT_MCP_UNVERIFIED 300, sum 2,298; NOT_MCP fully renamed.
+- DIAGNOSTIC (logged, not asserted): MCPTEXT-only=53, BEARER_MCP-only=74 reproduce.
+- Criterion 3 (phoenix-mcp 401 -> AUTH_PROTECTED + oauth fields), 4 (CL:0 -> no evidence), 5 (CORS-only -> PRESENT_UNREACHED + cors_scope), 6 (tcp-only -> liveness/mcp_state not conflated): existing unit tests green.
+- Offline: no network / no claude-spawn / no real sleep. Full suite 100 passed.
+
+### Learnings
+An aggregate histogram is a weak contract - it matched to within 1 while 24
+targets were misclassified. The per-target golden file is the real check and
+hands you the exact diff for free. Baseline-coupled golden tests must SKIP loudly
+on legitimate append-only growth, not hard-fail, or they get deleted.
+
+READY_FOR_VERIFICATION: T12
