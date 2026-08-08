@@ -19,13 +19,16 @@ high-tier GET no longer short-circuits the POST: the two are independent
 pieces of evidence and both get recorded.
 
 Path list + candidate hosts (T15): PRIMARY_PATHS is trimmed to the measured-
-yield order; LEGACY_PATHS only runs once a target already shows an MCP
-signal. The bare IP is always probed last, even alongside real vhost names.
-Redirects are followed (bounded) instead of silently dropped, and a
-WWW-Authenticate RFC 9728 hint harvested mid-walk gets probed for that target
-only. A hard TCP-layer connection failure now stops the WHOLE target (every
-remaining host shares the same unreachable IP:port), not just the current
-host's path walk.
+yield order; LEGACY_PATHS only runs once THIS host already shows an MCP
+signal - the gate does not propagate to sibling hosts of the same target, so
+a silent host never inherits a signal seen only on a different name/IP for
+the same target. The bare IP is always probed last, even alongside real
+vhost names. Redirects are chased ourselves, hop by hop through the rate
+bucket (see _send_with_redirects) rather than via httpx's own
+follow_redirects, and a WWW-Authenticate RFC 9728 hint harvested mid-walk
+gets probed for that target only. A hard TCP-layer connection failure now
+stops the WHOLE target (every remaining host shares the same unreachable
+IP:port), not just the current host's path walk.
 """
 import asyncio
 import ipaddress
@@ -304,13 +307,37 @@ async def _read_reply(resp, expect_id=None):
     return headers_dict, resp.status_code, text[:config.SSE_BYTE_BUDGET], payload
 
 
-async def _with_stream(client, insecure_client, method, url, headers, json_body,
-                       handle, extensions=None):
-    """Open a streamed request and run `handle(resp)` inside the `async with`
-    block, retrying once with the non-verifying client on a TLS-cert error
-    (a cert failure means the host is up, just untrusted). Returns
-    (handle_result, cert_valid, exc, cert_seen); handle_result is None on a
-    hard failure.
+async def _send_with_redirects(client, bucket, method, url, **kw):
+    """Send one request, chasing up to config.MAX_REDIRECTS redirect hops
+    ourselves instead of via httpx's own follow_redirects=True.
+
+    httpx's built-in redirect-follow issues every extra hop from inside a
+    single client.stream()/send() call, with no hook to throttle them - the
+    global rate-limit bucket would only ever see the FIRST request of a
+    redirect chain. Driving the loop here means every hop, not just the
+    first, passes through `bucket`. Reuses httpx's own `next_request` (built
+    from its redirect rules - method downgrade on 303, cross-host header
+    stripping) instead of reimplementing redirect semantics by hand.
+    """
+    request = client.build_request(method, url, **kw)
+    hop = 0
+    while True:
+        async with bucket:
+            resp = await client.send(request, stream=True, follow_redirects=False)
+        if not resp.has_redirect_location or hop >= config.MAX_REDIRECTS:
+            return resp
+        await resp.aclose()
+        request = resp.next_request
+        hop += 1
+
+
+async def _with_stream(client, insecure_client, bucket, method, url, headers,
+                       json_body, handle, extensions=None):
+    """Open a streamed request (chasing redirects, see _send_with_redirects) and
+    run `handle(resp)`, retrying once with the non-verifying client on a
+    TLS-cert error (a cert failure means the host is up, just untrusted).
+    Returns (handle_result, cert_valid, exc, cert_seen); handle_result is None
+    on a hard failure.
     """
     kw = {"headers": headers}
     if json_body is not None:
@@ -318,13 +345,19 @@ async def _with_stream(client, insecure_client, method, url, headers, json_body,
     if extensions:
         kw["extensions"] = extensions
     try:
-        async with client.stream(method, url, **kw) as resp:
+        resp = await _send_with_redirects(client, bucket, method, url, **kw)
+        try:
             return await handle(resp), True, None, False
+        finally:
+            await resp.aclose()
     except Exception as exc:
         if insecure_client is not None and _is_cert_error(exc):
             try:
-                async with insecure_client.stream(method, url, **kw) as resp:
+                resp = await _send_with_redirects(insecure_client, bucket, method, url, **kw)
+                try:
                     return await handle(resp), False, None, True
+                finally:
+                    await resp.aclose()
             except Exception as exc2:
                 return None, False, exc2, True
         return None, True, exc, _is_cert_error(exc)
@@ -351,7 +384,7 @@ def _capture_record(ip, port, host, path, method, layer_reached, dns_result,
     }
 
 
-async def _probe_get(client, url, user_agent, mcp_scanner, host, host_header=None,
+async def _probe_get(client, url, user_agent, mcp_scanner, host, bucket, host_header=None,
                      sni=None, insecure_client=None):
     """Bare GET with the Streamable HTTP Accept header. Under the T14 ladder
     this only runs as the fallback on a POST that answered {400,404,405} at
@@ -371,7 +404,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, host, host_header=Non
         return await _read_reply(resp)
 
     result, cert_valid, exc, cert_seen = await _with_stream(
-        client, insecure_client, "GET", url, kw["headers"], None, handle,
+        client, insecure_client, bucket, "GET", url, kw["headers"], None, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
@@ -403,7 +436,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, host, host_header=Non
     }
 
 
-async def _probe_post(client, url, user_agent, mcp_scanner, host, host_header=None,
+async def _probe_post(client, url, user_agent, mcp_scanner, host, bucket, host_header=None,
                       sni=None, insecure_client=None):
     """POST initialize first, per the spec's transport-detection ladder, and
     read the (possibly SSE) reply via a bounded stream read so a reply held
@@ -430,7 +463,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner, host, host_header=No
         return await _read_reply(resp, expect_id=init_request["id"])
 
     result, cert_valid, exc, cert_seen = await _with_stream(
-        client, insecure_client, "POST", url, kw["headers"], init_request, handle,
+        client, insecure_client, bucket, "POST", url, kw["headers"], init_request, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
@@ -523,9 +556,11 @@ async def _probe_path(ip, port, host, host_header, sni, path, scheme, dns_result
     if cached is None:
         if made_request:
             await sleep_fn(config.PER_HOST_DELAY)
-        async with bucket:
-            post_result = await _probe_post(client, url, user_agent, mcp_scanner,
-                                            host, host_header, sni, insecure_client)
+        # bucket is applied per network hop inside _probe_post (via
+        # _with_stream/_send_with_redirects), not wrapped here - a redirect
+        # follow issues more than one hop for this single logical request.
+        post_result = await _probe_post(client, url, user_agent, mcp_scanner,
+                                        host, bucket, host_header, sni, insecure_client)
         made_request = True
         record = _capture_record(ip, port, host, path, "POST",
                                   post_result["layer_reached"], dns_result,
@@ -549,9 +584,8 @@ async def _probe_path(ip, port, host, host_header, sni, path, scheme, dns_result
         cached = existing_by_key.get(get_key)
         if cached is None:
             await sleep_fn(config.PER_HOST_DELAY)
-            async with bucket:
-                get_result = await _probe_get(client, url, user_agent, mcp_scanner,
-                                              host, host_header, sni, insecure_client)
+            get_result = await _probe_get(client, url, user_agent, mcp_scanner,
+                                          host, bucket, host_header, sni, insecure_client)
             made_request = True
             record = _capture_record(ip, port, host, path, "GET",
                                       get_result["layer_reached"], dns_result,
@@ -573,12 +607,6 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
     shodan_like = {**seed, "ip_str": ip}
     scheme = urlsplit(scanner.base_url(shodan_like)).scheme
     hosts = _candidate_hosts(scanner, shodan_like)
-
-    # T15: "a target already showing an MCP signal" tracks across every
-    # candidate host of this ONE target, not just the host currently being
-    # walked - once any host leaks a medium/low signal, the legacy-transport
-    # branch opens for every host tried afterward too.
-    target_signal_seen = False
 
     for host in hosts:
         is_ip = _is_ip_literal(host)
@@ -644,11 +672,13 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
                 if implied and implied not in tried and implied not in paths_to_try:
                     paths_to_try.append(implied)
 
-        # Legacy-transport branch (T15): only when this target already shows
-        # an MCP signal somewhere - never on the silent majority - so a
+        # Legacy-transport branch (T15): only when THIS host already shows an
+        # MCP signal on its own primary walk - never on the silent majority,
+        # and never inherited from a sibling host of the same target - so a
         # post-T14 re-probe can re-measure whether these three still yield
-        # nothing, at a bounded cost.
-        if not found_high and not hard_tcp_fail and (any_signal or target_signal_seen):
+        # nothing, at a bounded cost. A signal on one name doesn't predict
+        # anything about a different name/IP sharing the same target.
+        if not found_high and not hard_tcp_fail and any_signal:
             for path in LEGACY_PATHS:
                 if path in tried:
                     continue
@@ -662,8 +692,6 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
                 if post_result["tier"] == "high" or (get_result and get_result["tier"] == "high"):
                     found_high = True
                     break
-
-        target_signal_seen = target_signal_seen or any_signal
 
         if found_high or hard_tcp_fail:
             break
@@ -709,18 +737,17 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
 
     owns_client = client is None
     if owns_client:
-        # T15: follow redirects (bounded) - a bare "301 to a different vhost"
-        # is itself evidence, not noise, and httpx defaults to dropping it.
-        client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT,
-                                    follow_redirects=True,
-                                    max_redirects=config.MAX_REDIRECTS)
+        # T15: redirects are chased by _send_with_redirects, not httpx's own
+        # follow_redirects (which would issue extra hops from inside a single
+        # send() call, bypassing `bucket` for every hop past the first) - a
+        # bare "301 to a different vhost" is itself evidence, not noise, and
+        # httpx defaults to dropping it.
+        client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT)
         # A second, non-verifying client used ONLY to grade a host that failed the
         # verifying request with a cert error — so a live server behind an expired/
         # self-signed cert is captured as alive-with-bad-cert, not a dead connection.
         if insecure_client is None:
-            insecure_client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT, verify=False,
-                                                 follow_redirects=True,
-                                                 max_redirects=config.MAX_REDIRECTS)
+            insecure_client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT, verify=False)
 
     # Probe distinct targets concurrently; the semaphore bounds fan-out. Appends
     # and the shared dedup dicts carry no `await`, so within one event loop they are

@@ -130,6 +130,8 @@ class _DryRunResponse:
         self.status_code = status_code
         self.headers = headers or {}
         self.content = content
+        self.has_redirect_location = False  # the dry-run fixtures never redirect
+        self.next_request = None
 
     async def aiter_bytes(self):
         yield self.content
@@ -138,16 +140,17 @@ class _DryRunResponse:
         for line in self.content.decode("utf-8", errors="ignore").splitlines():
             yield line
 
+    async def aclose(self):
+        pass
 
-class _DryRunStreamCtx:
-    def __init__(self, resp):
-        self._resp = resp
 
-    async def __aenter__(self):
-        return self._resp
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
+class _DryRunRequest:
+    def __init__(self, method, url, headers=None, json=None, extensions=None):
+        self.method = method
+        self.url = url
+        self.headers = headers or {}
+        self.json = json
+        self.extensions = extensions or {}
 
 
 class _DryRunProbeClient:
@@ -155,17 +158,22 @@ class _DryRunProbeClient:
     a dead endpoint - so an unanticipated candidate reads as a real dark miss,
     not a live HTTP 404. (Stage 2 now probes every candidate against the seed
     IP, including dark names, so an unplanned 404 would wrongly mark them alive.)
+
+    Mirrors build_request/send (not .stream()) - stage 2 drives its own
+    redirect hops through those so every hop passes through the rate bucket.
     """
 
     def __init__(self, plan):
         self._plan = plan
 
-    def stream(self, method, url, headers=None, json=None, extensions=None):
+    def build_request(self, method, url, headers=None, json=None, extensions=None):
+        return _DryRunRequest(method, url, headers=headers, json=json, extensions=extensions)
+
+    async def send(self, request, stream=True, follow_redirects=False):
         try:
-            resp = self._plan[(method, url)]
+            return self._plan[(request.method, request.url)]
         except KeyError:
             raise httpx.ConnectError("connection refused")
-        return _DryRunStreamCtx(resp)
 
 
 class _DryRunTakeoverClient:

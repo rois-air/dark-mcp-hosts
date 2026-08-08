@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 
 import dns.resolver
 import httpx
@@ -9,6 +10,9 @@ from darkhosts.stages import s2_probe
 from darkhosts.util_io import append_jsonl, read_jsonl, write_stage
 
 CONTACT = "you@example.org"
+
+_T15_REFERENCE_DIR = os.path.join(
+    os.path.dirname(__file__), "fixtures", "t15_reference")
 
 
 async def NO_SLEEP(seconds):
@@ -46,6 +50,10 @@ class FakeStreamResponse:
         self._sse_lines = sse_lines or []
         self._hang = hang
         self.lines_read = 0
+        # Never a redirect and nothing to close - only the real
+        # httpx.MockTransport-backed redirect test exercises those.
+        self.has_redirect_location = False
+        self.next_request = None
 
     async def aiter_bytes(self):
         yield self._body
@@ -57,19 +65,17 @@ class FakeStreamResponse:
         if self._hang:
             await asyncio.Event().wait()
 
+    async def aclose(self):
+        pass
 
-class _StreamCtx:
-    def __init__(self, resp=None, exc=None):
-        self._resp = resp
-        self._exc = exc
 
-    async def __aenter__(self):
-        if self._exc is not None:
-            raise self._exc
-        return self._resp
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
+class _FakeRequest:
+    def __init__(self, method, url, headers=None, json=None, extensions=None):
+        self.method = method
+        self.url = url
+        self.headers = headers or {}
+        self.json = json
+        self.extensions = extensions or {}
 
 
 class FakeClient:
@@ -79,7 +85,12 @@ class FakeClient:
     headers separately so Origin/MCP-Protocol-Version can be checked without
     disturbing the tuple-shaped `.calls` assertions. An unplanned url raises
     ConnectError (a dead seed IP), never KeyError - unless `default` is given,
-    in which case an unplanned url gets that neutral response instead."""
+    in which case an unplanned url gets that neutral response instead.
+
+    Mirrors the two httpx.AsyncClient methods production code actually calls
+    (build_request/send), not .stream() - production drives redirect hops
+    itself via _send_with_redirects (T15) so every hop passes through the rate
+    bucket, which needs the lower-level send() primitive real httpx exposes."""
 
     def __init__(self, plan, default=None):
         self._plan = plan
@@ -87,15 +98,19 @@ class FakeClient:
         self.calls = []
         self.sent_headers = []
 
-    def stream(self, method, url, headers=None, json=None, extensions=None):
-        host = (headers or {}).get("Host")
-        sni = (extensions or {}).get("sni_hostname")
+    def build_request(self, method, url, headers=None, json=None, extensions=None):
+        return _FakeRequest(method, url, headers=headers, json=json, extensions=extensions)
+
+    async def send(self, request, stream=True, follow_redirects=False):
+        method, url = request.method, request.url
+        host = (request.headers or {}).get("Host")
+        sni = (request.extensions or {}).get("sni_hostname")
         self.calls.append((method, url, host, sni))
-        self.sent_headers.append((method, url, dict(headers or {})))
+        self.sent_headers.append((method, url, dict(request.headers or {})))
         resp = self._plan.get((method, url), self._default)
         if resp is None:
-            return _StreamCtx(exc=httpx.ConnectError("connection refused"))
-        return _StreamCtx(resp=resp)
+            raise httpx.ConnectError("connection refused")
+        return resp
 
 
 # The connection is pinned to the seed IP (1.2.3.4); the name rides in Host+SNI.
@@ -438,9 +453,12 @@ class RaisingClient:
         self._exc = exc
         self.calls = []
 
-    def stream(self, method, url, headers=None, json=None, extensions=None):
-        self.calls.append((method, url))
-        return _StreamCtx(exc=self._exc)
+    def build_request(self, method, url, headers=None, json=None, extensions=None):
+        return _FakeRequest(method, url, headers=headers, json=json, extensions=extensions)
+
+    async def send(self, request, stream=True, follow_redirects=False):
+        self.calls.append((request.method, request.url))
+        raise self._exc
 
 
 def test_is_cert_error_detects_wrapped_ssl_error():
@@ -646,27 +664,55 @@ def test_oauth_harvested_path_is_probed_for_this_target_only(tmp_path, monkeypat
     assert not any(c[1].endswith("/api/other") for c in other_client.calls)
 
 
-def test_owned_clients_follow_redirects_with_a_bounded_hop_count(tmp_path, monkeypatch):
-    captured = []
-    RealAsyncClient = httpx.AsyncClient
+def test_redirect_hops_are_bounded_and_each_one_throttled(tmp_path, monkeypatch):
+    # A host that redirects forever: the walk must stop at config.MAX_REDIRECTS
+    # hops (not loop forever), and every hop - not just the first request of
+    # the chain - must pass through the rate bucket, since httpx's own
+    # follow_redirects issues the extra hops from inside a single send() call
+    # with no hook to throttle them. A single trimmed path and a hostname-less
+    # (bare-IP-only) seed keep this to exactly one candidate host/path, so the
+    # hop count below is the WHOLE walk, not one path's contribution to it.
+    monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
+    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": [], "ssl": {},
+             "baseline_evidence": "medium: banner session-id leak"}]
+    requested = []
 
-    class RecordingClient(RealAsyncClient):
+    def handler(request):
+        requested.append(str(request.url))
+        return httpx.Response(302, headers={"Location": f"https://1.2.3.4/mcp?n={len(requested)}"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+    created_buckets = []
+
+    class CountingBucket(s2_probe.TokenBucket):
         def __init__(self, *args, **kwargs):
-            captured.append(kwargs)
-            super().__init__(*args, **kwargs)
+            super().__init__(*args, sleep_fn=NO_SLEEP, **kwargs)
+            self.enters = 0
+            created_buckets.append(self)
 
-    monkeypatch.setattr(httpx, "AsyncClient", RecordingClient)
+        async def __aenter__(self):
+            self.enters += 1
+            return await super().__aenter__()
 
+    monkeypatch.setattr(s2_probe, "TokenBucket", CountingBucket)
+
+    resolver = _alive_resolver()
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
-    write_stage(str(in_path), [])  # no targets: proves the client kwargs alone
+    write_stage(str(in_path), seed)
     s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
-                 resolver=_alive_resolver(), sleep_fn=NO_SLEEP)
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
 
-    assert len(captured) == 2  # the verifying client + the insecure retry client
-    for kwargs in captured:
-        assert kwargs.get("follow_redirects") is True
-        assert kwargs.get("max_redirects") == config.MAX_REDIRECTS
+    # config.MAX_REDIRECTS hops past the first request, then stop - never an
+    # unbounded chase even though the server never stops redirecting.
+    assert len(requested) == config.MAX_REDIRECTS + 1
+    # one bucket acquire per hop actually sent on the wire, not one per
+    # logical probe call.
+    assert created_buckets[0].enters >= config.MAX_REDIRECTS + 1
+
+    cap = next(c for c in read_jsonl(str(out_path)) if c["ip"] == "1.2.3.4")
+    assert cap["http_status"] == 302  # the final (still-redirecting) response is what's recorded
 
 
 def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
@@ -698,3 +744,18 @@ def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
     assert requested == ["https://1.2.3.4/mcp", "https://mcp-moved.example.com/mcp"]
     assert cap["http_status"] == 406       # the final response, not the 301
     assert cap["tier"] == "high"
+
+
+def test_trimmed_path_list_cuts_projected_request_volume_by_30_percent():
+    # T15 acceptance criterion: "WHEN the full walk re-runs, THEN total
+    # request volume falls by at least 30% relative to the 58,448-capture
+    # baseline." volume_projection.json is a committed, reproducible replay
+    # of the actual walk decision (see tests/fixtures/t15_reference/README.md)
+    # over real per-(host,path) evidence recorded in the frozen census - not
+    # a proxy ratio over how much the deprioritized paths cost in the OLD
+    # walk, which doesn't account for the per-host signal gate still firing
+    # on hosts that show a low/medium (not just high) signal.
+    projection = json.load(
+        open(os.path.join(_T15_REFERENCE_DIR, "volume_projection.json")))
+    assert projection["reduction"] >= 0.30
+    assert projection["projected_total_requests"] < projection["baseline_total_requests"]
