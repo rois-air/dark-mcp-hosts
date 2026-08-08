@@ -673,9 +673,13 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     # Host-header variations of one pinned IP, as the old per-name candidate
     # list was) - advance past one only on a hard TCP failure; anything else
     # (found_high, a plain miss, a non-connection error) is this target's
-    # answer. A name-only target (empty connect_ips) has no recorded address
-    # at all: dial the authority directly and let httpx resolve it.
-    for connect in (target.get("connect_ips") or [None]):
+    # answer. An ip-kind target has no separate connect_ips: the authority
+    # IS the literal address, so it's the one address tried (recorded as the
+    # capture's `ip`, not None). A name-only target (empty connect_ips, kind
+    # "name") has no recorded address at all: dial the authority directly and
+    # let httpx resolve it - `ip` stays None, since no literal address is known.
+    candidates = target.get("connect_ips") or ([authority] if is_ip else [None])
+    for connect in candidates:
         found_high, hard_tcp_fail = await _walk_paths(
             target_id, connect, authority, port, host_header, sni, scheme,
             dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,

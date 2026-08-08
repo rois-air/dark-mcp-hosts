@@ -145,12 +145,25 @@ def _alive_client():
     return FakeClient({("POST", ALIVE_URL): _alive_response()})
 
 
+def _target(authority, port=443, kind="name", connect_ips=None, paths=None):
+    """T16 target shape, trimmed to the fields s2_probe actually reads
+    (target_id/authority/port/kind/connect_ips/paths) - the full shape
+    (sources/meta/ssl/aliases) is adapters.make_target's job, exercised in
+    test_s1_seed.py; s2_probe never looks at those fields."""
+    return {
+        "target_id": f"{authority}:{port}",
+        "authority": authority,
+        "port": port,
+        "kind": kind,
+        "connect_ips": list(connect_ips or []),
+        "paths": list(paths or []),
+    }
+
+
 def _seed_records():
     return [
-        {"ip": "1.2.3.4", "port": 443, "hostnames": ["mcp.example.com"], "ssl": {},
-         "baseline_evidence": "medium: banner session-id leak"},
-        {"ip": "5.6.7.8", "port": 443, "hostnames": ["dead.example.com"], "ssl": {},
-         "baseline_evidence": "medium: banner session-id leak"},
+        _target("mcp.example.com", connect_ips=["1.2.3.4"]),
+        _target("dead.example.com", connect_ips=["5.6.7.8"]),
     ]
 
 
@@ -258,8 +271,7 @@ def test_bare_ip_origin_uses_the_ip_itself(tmp_path):
     resolver = _alive_resolver()
     ip_url = "https://9.9.9.9:443/mcp"
     client = FakeClient({("POST", ip_url): _alive_response()})
-    seed = [{"ip": "9.9.9.9", "port": 443, "hostnames": [], "ssl": {},
-             "baseline_evidence": "medium: banner session-id leak"}]
+    seed = [_target("9.9.9.9", kind="ip")]
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
     write_stage(str(in_path), seed)
@@ -408,8 +420,7 @@ def test_rerun_issues_missing_post_without_losing_prior_get_proof(tmp_path):
     resolver = _alive_resolver()
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
-    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["mcp.example.com"], "ssl": {},
-             "baseline_evidence": "medium: banner session-id leak"}]
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
     write_stage(str(in_path), seed)
 
     prior_get = {
@@ -476,8 +487,7 @@ def test_cert_error_retries_insecure_and_captures_alive_bad_cert(tmp_path):
     insecure = _alive_client()  # the non-verifying retry succeeds
 
     # single alive seed, so the only secure attempt is the one we assert on
-    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["mcp.example.com"], "ssl": {},
-             "baseline_evidence": "medium: banner session-id leak"}]
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
     write_stage(str(in_path), seed)
@@ -498,8 +508,7 @@ def test_bare_ip_seed_probed_directly_without_resolving(tmp_path):
     resolver = _alive_resolver()
     ip_url = "https://9.9.9.9:443/mcp"
     client = FakeClient({("POST", ip_url): _alive_response()})
-    seed = [{"ip": "9.9.9.9", "port": 443, "hostnames": [], "ssl": {},
-             "baseline_evidence": "medium: banner session-id leak"}]
+    seed = [_target("9.9.9.9", kind="ip")]
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
     write_stage(str(in_path), seed)
@@ -531,58 +540,49 @@ def test_missing_contact_raises_before_any_probe(tmp_path):
     assert client.calls == []
 
 
-# ---- T15 -------------------------------------------------------------
+# ---- T15/T16 -----------------------------------------------------------
 
-def _two_name_resolver():
-    return FakeResolver({
-        ("a.example.com", "A"): ["1.2.3.4"],
-        ("a.example.com", "AAAA"): dns.resolver.NoAnswer(),
-        ("a.example.com", "CNAME"): dns.resolver.NoAnswer(),
-        ("b.example.com", "A"): ["1.2.3.4"],
-        ("b.example.com", "AAAA"): dns.resolver.NoAnswer(),
-        ("b.example.com", "CNAME"): dns.resolver.NoAnswer(),
-    })
-
-
-def test_bare_ip_is_probed_last_among_candidate_hosts(tmp_path, monkeypatch):
-    # A single trimmed path keeps this test small: neutral (no-signal) 200s on
-    # every host, so the walk exhausts both real names AND finally the IP.
+def test_connect_ips_tried_in_order_stopping_at_first_non_tcp_failure(tmp_path, monkeypatch):
+    # connect_ips (T16) replaces the old per-name candidate-host list: several
+    # REAL addresses historically seen serving one name, tried in order and
+    # advanced past only on a hard TCP failure (a different real IP says
+    # nothing about the next one). The first address that even answers - any
+    # signal or a plain miss, not just a hard failure - is this target's
+    # answer; the walk never tries a third address once a second one replies.
     monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
     neutral = FakeStreamResponse(200, {"content-type": "text/plain"}, body=b"hi")
-    client = FakeClient({}, default=neutral)
-    resolver = _two_name_resolver()
-    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["a.example.com", "b.example.com"],
-             "ssl": {}, "baseline_evidence": "medium: banner session-id leak"}]
+    client = FakeClient({("POST", "https://2.2.2.2:443/mcp"): neutral})  # 1.1.1.1: unplanned -> ConnectError
+    resolver = _alive_resolver()
+    seed = [_target("mcp.example.com", connect_ips=["1.1.1.1", "2.2.2.2"])]
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
     write_stage(str(in_path), seed)
     s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
                  resolver=resolver, client=client, sleep_fn=NO_SLEEP)
 
-    calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
-    # both real names tried (Host/SNI set), the bare IP tried last (no Host/SNI)
-    assert [c[2] for c in calls] == ["a.example.com", "b.example.com", None]
-    assert calls[-1] == ("POST", "https://1.2.3.4:443/mcp", None, None)
+    calls = list(client.calls)
+    assert [c[1] for c in calls] == ["https://1.1.1.1:443/mcp", "https://2.2.2.2:443/mcp"]
+    # both addresses carry the same Host/SNI - it's one target's name, not two
+    assert calls[0][2] == calls[1][2] == "mcp.example.com"
 
 
-def test_hard_tcp_failure_stops_the_whole_target_not_just_one_host(tmp_path):
-    # A raw TCP-layer connect failure is IP:port-level, not host-dependent (it
-    # happens before any Host header or SNI is even sent) - probing a second
-    # real name at the same dead seed IP would just repeat the identical
-    # failure. Only one call should ever be made, even though two names exist.
-    resolver = _two_name_resolver()
+def test_hard_tcp_failure_advances_through_every_connect_ip_once_each(tmp_path):
+    # Every connect_ips address hard-fails: the walk advances through all of
+    # them (one path attempt each - a hard TCP failure short-circuits the
+    # rest of that address's own path walk immediately), never re-trying an
+    # address and never falling back to the bare authority once real
+    # addresses are exhausted.
+    resolver = _alive_resolver()
     client = FakeClient({})  # no plan at all -> every call is ConnectError
-    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["a.example.com", "b.example.com"],
-             "ssl": {}, "baseline_evidence": "medium: banner session-id leak"}]
+    seed = [_target("mcp.example.com", connect_ips=["1.1.1.1", "2.2.2.2"])]
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
     write_stage(str(in_path), seed)
     s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
                  resolver=resolver, client=client, sleep_fn=NO_SLEEP)
 
-    calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
-    assert len(calls) == 1
-    assert calls[0][2] == "a.example.com"  # only the first candidate host was ever tried
+    calls = [c[1] for c in client.calls]
+    assert calls == ["https://1.1.1.1:443/mcp", "https://2.2.2.2:443/mcp"]
 
 
 def test_legacy_paths_run_only_when_the_target_already_shows_a_signal(tmp_path, monkeypatch):
@@ -656,8 +656,7 @@ def test_oauth_harvested_path_is_probed_for_this_target_only(tmp_path, monkeypat
             200, {"content-type": "text/plain"}, body=b"hi"),
     })
     in_path2 = tmp_path / "01_seed_other.json"
-    seed2 = [{"ip": "2.2.2.2", "port": 443, "hostnames": ["mcp2.example.com"], "ssl": {},
-              "baseline_evidence": "medium: banner session-id leak"}]
+    seed2 = [_target("mcp2.example.com", connect_ips=["2.2.2.2"])]
     write_stage(str(in_path2), seed2)
     s2_probe.run(input_path=str(in_path2), output_path=str(other_seed_out), contact=CONTACT,
                  resolver=other_resolver, client=other_client, sleep_fn=NO_SLEEP)
@@ -673,8 +672,7 @@ def test_redirect_hops_are_bounded_and_each_one_throttled(tmp_path, monkeypatch)
     # (bare-IP-only) seed keep this to exactly one candidate host/path, so the
     # hop count below is the WHOLE walk, not one path's contribution to it.
     monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
-    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": [], "ssl": {},
-             "baseline_evidence": "medium: banner session-id leak"}]
+    seed = [_target("1.2.3.4", kind="ip")]
     requested = []
 
     def handler(request):
@@ -716,8 +714,7 @@ def test_redirect_hops_are_bounded_and_each_one_throttled(tmp_path, monkeypatch)
 
 
 def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
-    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["mcp.example.com"], "ssl": {},
-             "baseline_evidence": "medium: banner session-id leak"}]
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
     requested = []
 
     def handler(request):
