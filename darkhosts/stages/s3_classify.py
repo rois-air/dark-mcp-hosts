@@ -2,24 +2,31 @@
 
 Purely a function of data/02_captures.jsonl - no network, deterministic,
 re-runnable. Groups captures by (ip, port) and assigns exactly one
-resolution_status per target, favoring the most specific dark signal
-(a dangling CNAME) over the blanket "nothing resolved" one, and never
-calling anything dark on ambiguous DNS evidence (SERVFAIL/timeout ->
-INCONCLUSIVE, routed to review, never a candidate).
+resolution_status per target (the legacy field, kept for one release and still
+consumed by s4/s5/s6), plus two new orthogonal fields:
 
-resolution_status/DARK_STATUSES/classify_target are kept unchanged (and
-still consumed by s4/s5/s6) alongside two new orthogonal fields -
-`liveness` (connectivity depth, independent of MCP evidence) and
-`mcp_state` (what the per-capture evidence proves about MCP) - computed
-from per-capture evidence primitives, per the T12 taxonomy rewrite.
+  - `liveness`  : connectivity depth reached, independent of any MCP evidence.
+  - `mcp_state` : what the per-capture evidence proves about MCP.
+
+The evidence primitives + first-match state machine below are ported VERBATIM
+from the T12 reference derivation (tests/fixtures/t12_reference/final_counts.py,
+authored by the mcp-server-discovery-research session). The reference's
+per-target output (final_states.json) is the hard contract; do not re-derive
+this from the story prose (that drifted 24 targets in compensating pairs while
+the aggregate histogram still matched to within 1). Any change here must keep
+test_s3_golden's 2,298-target equality green or regenerate the fixture in its
+own commit.
 """
 import ipaddress
 import json
+import logging
 import re
 from urllib.parse import urlsplit
 
 from .. import config
-from ..util_io import read_jsonl, write_stage
+from ..util_io import write_stage
+
+log = logging.getLogger(__name__)
 
 DARK_STATUSES = {"NO_DNS", "DANGLING_CNAME", "DEAD_A_RECORD"}
 
@@ -65,176 +72,175 @@ def _host_dns(captures):
 
 
 # --- Two-axis MCP state taxonomy (T12) -------------------------------------
-#
-# MCPTEXT hint list is intentionally open-ended per the PRD ("..."): it is an
-# empirical catalogue of SDK/framework body strings observed on real captures
-# that name an MCP-specific condition, not a spec-defined vocabulary.
-MCPTEXT_KWS = (
-    "session-id required", "session header required", "server not initialized",
-    "stateless mode", "streamable http", "streamable-http", "session not found",
-    "serverinfo", "protocolversion",
+# Ported verbatim from tests/fixtures/t12_reference/final_counts.py. The regex
+# surface IS the definition; the integers it produces are one surface's
+# predictions, not measurements, so do not "tidy" a pattern without
+# regenerating the golden fixture.
+REDIR_STATUSES = {301, 302, 303, 307, 308}
+AUTH_RE = re.compile(
+    r'unauthor|auth\w*\s+required|missing.*(token|credential|api key|authorization)'
+    r'|invalid.*token|no authorization|bearer token|api key|autentica|oauth|forbidden',
+    re.I,
 )
-WAF_BODY_KWS = ("cloudflare", "akamai", "incapsula", "imperva", "sucuri", "mod_security")
-AUTH_WORD_RE = re.compile(r"auth|unauthoriz|token|credential", re.I)
-DISABLED_RE = re.compile(r"\b(?:mcp|ai)\b[^.]{0,30}not enabled")
+DISABLED_RE = re.compile(
+    r'mcp server is not enabled|ai features are not enabled|mcp (is )?disabled', re.I)
+MCPTEXT_RE = re.compile(
+    r'(session\s*id\s*(required|missing)|missing session id|session header required|'
+    r'server not initialized|mcp[- ]session[- ]id|stateless mode|use post\s*/?\s*mcp|'
+    r'streamable http|sse (transport|streams?) (uses|not supported)|'
+    r'notifications/initialized|protocolversion|jsonrpc)',
+    re.I,
+)
+RM_RE = re.compile(r'resource_metadata\s*=\s*"?([^",\s]+)', re.I)
+WAF_RE = re.compile(
+    r'cloudflare|attention required|access denied|akamai|incapsula|request blocked|'
+    r'imperva|mod_security|sucuri', re.I)
+CORS_KEYS = ("access-control-expose-headers", "access-control-allow-headers")
+CORS_TOKENS = ("mcp-session-id", "mcp-protocol-version")
+
+# ENDPOINT_PROOF: this exact URL is an MCP endpoint. CORS is deliberately
+# excluded - it only proves the deployment speaks MCP *somewhere*.
+PROOF = {"HANDSHAKE", "SESSION_HDR", "PROTO_HDR", "JSONRPC", "MCPTEXT", "DISABLED"}
 
 
-def _parse_jsonrpc(body):
-    """Best-effort JSON-RPC 2.0 extraction from a (possibly SSE-wrapped,
-    possibly cap-truncated) body_snippet. handshake/is_result only come from
-    a FULL parse - an unclosed "result" fragment at the 2048-byte cap is not
-    a parsed result, so it is not counted as proof of one; the regex fallback
-    exists only to recover the jsonrpc/auth-error signal from a truncated body.
-    """
-    body = body or ""
-    candidates = [body.strip()]
-    for line in body.splitlines():
+def _headers_lower(c):
+    return {k.lower(): (v or "") for k, v in (c.get("headers") or {}).items()}
+
+
+def _sse_docs(body):
+    """Every recoverable JSON object in a body: each SSE `data:` line first,
+    then the whole body as a fallback. Mirrors the reference docs()."""
+    out = []
+    for line in (body or "").splitlines():
         line = line.strip()
-        if line.lower().startswith("data:"):
-            candidates.append(line[len("data:"):].strip())
-
-    for cand in candidates:
-        if not cand.startswith("{"):
-            continue
+        if line.startswith("data:"):
+            try:
+                doc = json.loads(line[5:].strip())
+                if isinstance(doc, dict):
+                    out.append(doc)
+            except Exception:
+                pass
+    if not out:
         try:
-            doc = json.loads(cand)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(doc, dict) and doc.get("jsonrpc") == "2.0":
-            result = doc.get("result")
-            handshake = isinstance(result, dict) and ("serverInfo" in result or "protocolVersion" in result)
-            is_result = "result" in doc and "error" not in doc
-            error = doc.get("error")
-            auth_error = False
-            if isinstance(error, dict):
-                msg = f"{error.get('message', '')} {error.get('data', '')}"
-                auth_error = bool(AUTH_WORD_RE.search(msg))
-            return {"jsonrpc": True, "handshake": handshake, "is_result": is_result, "auth_error": auth_error}
-
-    if re.search(r'"jsonrpc"\s*:\s*"2\.0"', body):
-        has_error = '"error"' in body
-        auth_error = has_error and bool(AUTH_WORD_RE.search(body))
-        return {"jsonrpc": True, "handshake": False, "is_result": False, "auth_error": auth_error}
-
-    return {"jsonrpc": False, "handshake": False, "is_result": False, "auth_error": False}
+            doc = json.loads(body or "")
+            if isinstance(doc, dict):
+                out.append(doc)
+        except Exception:
+            pass
+    return out
 
 
 def capture_evidence(c):
-    """Per-capture evidence primitives, per the T12 taxonomy. Returns a dict
-    of booleans (SESSION_HDR, PROTO_HDR, JSONRPC, HANDSHAKE, JSONRPC_AUTH,
-    BEARER, RFC9728, BEARER_MCP, DISABLED, MCPTEXT, CORS, REDIR, WAF) plus
-    the raw http_status for state-decision use.
-    """
-    headers = {k.lower(): v for k, v in (c.get("headers") or {}).items()}
-    body = c.get("body_snippet") or ""
-    body_l = body.lower()
-    status = c.get("http_status")
-
-    # Negative rule: a 200 with no body and no declared content type proves
-    # nothing - most of this population is Metabase's Ring stack answering an
-    # unmatched POST, not an MCP signal of any kind.
-    if status == 200 and headers.get("content-length") == "0" and not headers.get("content-type"):
-        return dict(session_hdr=False, proto_hdr=False, jsonrpc=False, handshake=False,
-                    is_2xx_result=False, auth_error=False, bearer=False, rfc9728=False,
-                    bearer_mcp=False, disabled=False, mcptext=False, cors=False,
-                    redir=False, waf=False, status=status)
-
-    session_hdr = "mcp-session-id" in headers
-    proto_hdr = "mcp-protocol-version" in headers
-    jr = _parse_jsonrpc(body)
-    is_2xx = status is not None and 200 <= status < 300
-    is_2xx_result = jr["is_result"] and is_2xx
-
-    www_auth = headers.get("www-authenticate", "")
-    bearer = www_auth.strip().lower().startswith("bearer")
-    rfc9728 = bearer and "resource_metadata=" in www_auth.lower()
-    bearer_mcp = bearer and bool(re.search(r"\bmcp\b", www_auth, re.I))
-
-    disabled = bool(DISABLED_RE.search(body_l))
-    mcptext = any(kw in body_l for kw in MCPTEXT_KWS)
-
-    cors_expose = headers.get("access-control-expose-headers", "").lower()
-    cors_allow = headers.get("access-control-allow-headers", "").lower()
-    cors = any("mcp-session-id" in v or "mcp-protocol-version" in v for v in (cors_expose, cors_allow))
-
-    redir = status is not None and 300 <= status < 400
-    # WAF fingerprints are matched against body + headers, not body alone: a
-    # Cloudflare/Akamai edge block often names itself only in a `server` or
-    # `cf-ray`-style header, with a generic "Forbidden" body.
-    response_text = body_l + " " + " ".join(str(v).lower() for v in headers.values())
-    waf = status == 429 or (status in (403, 503) and any(w in response_text for w in WAF_BODY_KWS))
-
-    return dict(session_hdr=session_hdr, proto_hdr=proto_hdr, jsonrpc=jr["jsonrpc"],
-                handshake=jr["handshake"], is_2xx_result=is_2xx_result, auth_error=jr["auth_error"],
-                bearer=bearer, rfc9728=rfc9728, bearer_mcp=bearer_mcp, disabled=disabled,
-                mcptext=mcptext, cors=cors, redir=redir, waf=waf, status=status)
+    """Per-capture evidence primitives, as a set of tags. Verbatim port of the
+    reference ev(). Non-HTTP captures short-circuit to a single connectivity
+    tag (TLS_ONLY / CONNFAIL / DNSONLY - the last for layer_reached=='dns',
+    which does occur in the census, ~627 captures)."""
+    E = set()
+    if c["layer_reached"] != "http":
+        E.add({"tls": "TLS_ONLY", "tcp": "CONNFAIL"}.get(c["layer_reached"], "DNSONLY"))
+        return E
+    L = _headers_lower(c)
+    b = c["body_snippet"] or ""
+    s = c["http_status"]
+    if "mcp-session-id" in L:
+        E.add("SESSION_HDR")
+    if "mcp-protocol-version" in L:
+        E.add("PROTO_HDR")
+    if any(t in L.get(k, "").lower() for k in CORS_KEYS for t in CORS_TOKENS):
+        E.add("CORS")
+    for d in _sse_docs(b):
+        if d.get("jsonrpc") == "2.0":
+            E.add("JSONRPC")
+            r = d.get("result")
+            if isinstance(r, dict) and ("serverInfo" in r or "protocolVersion" in r):
+                E.add("HANDSHAKE")
+            er = d.get("error")
+            if isinstance(er, dict):
+                if AUTH_RE.search(str(er.get("message") or "") + json.dumps(er.get("data") or "")):
+                    E.add("JSONRPC_AUTH")
+                else:
+                    E.add("JSONRPC_ERR")
+    wa = L.get("www-authenticate", "")
+    if wa:
+        E.add("WWWAUTH")
+        if wa.lower().startswith("bearer"):
+            E.add("BEARER")
+            if RM_RE.search(wa):
+                E.add("RFC9728")
+            if re.search(r'\bmcp\b', wa, re.I):
+                E.add("BEARER_MCP")
+    if DISABLED_RE.search(b):
+        E.add("DISABLED")
+    if MCPTEXT_RE.search(b[:config.BODY_SNIPPET_MAX]):
+        E.add("MCPTEXT")
+    if s in REDIR_STATUSES:
+        E.add("REDIR")
+    if s == 429 or (s in (403, 503) and WAF_RE.search(b)):
+        E.add("WAF")
+    return E
 
 
 def endpoint_proof(ev):
-    """ENDPOINT_PROOF: this exact URL is an MCP endpoint. CORS is deliberately
-    excluded - it only proves the deployment speaks MCP somewhere."""
-    return ev["handshake"] or ev["session_hdr"] or ev["proto_hdr"] or ev["jsonrpc"] or ev["mcptext"] or ev["disabled"]
-
-
-def classify_liveness(captures):
-    """Connectivity depth reached, independent of any MCP evidence."""
-    if any(c.get("layer_reached") == "http" for c in captures):
-        return "HTTP_OK"
-    if any(c.get("layer_reached") == "tls" for c in captures):
-        return "TLS_ONLY"
-
-    host_dns = _host_dns(captures)
-    dangling = [h for h, d in host_dns if d["cname_chain"] and d["status"] != "OK"]
-    if dangling:
-        return "DANGLING_CNAME"
-    if host_dns and all(d["status"] in ("NXDOMAIN", "NO_RECORDS") for _, d in host_dns):
-        return "NO_DNS"
-    if [h for h, d in host_dns if d["status"] == "OK"]:
-        return "DEAD_A_RECORD"
-    return "DNS_INCONCLUSIVE"
+    """True iff this capture's evidence set locates an MCP endpoint at the URL."""
+    return bool(ev & PROOF)
 
 
 def classify_mcp_state(captures):
-    """Decide mcp_state in strict first-match order over per-capture evidence."""
-    evs = [capture_evidence(c) for c in captures if c.get("layer_reached") == "http"]
-    http_reached = len(evs) > 0
-    tls_reached = any(c.get("layer_reached") == "tls" for c in captures)
+    """Decide mcp_state in strict first-match order. Verbatim port of the
+    reference mcp_state(): the second RFC9728-anywhere check runs AFTER
+    MCP_ENDPOINT_PROBE_FAILED on purpose, and the `http` list drives the
+    REDIRECT/WAF/NOT_MCP split (a per-capture 'all redirect' test the evidence
+    union cannot express)."""
+    ce = [(c, capture_evidence(c)) for c in captures]
+    U = set()
+    for _, e in ce:
+        U |= e
+    http = [(c, e) for c, e in ce if c["layer_reached"] == "http"]
 
-    handshake_any = any(e["handshake"] for e in evs)
-    open_2xx_any = any(e["is_2xx_result"] for e in evs)
-    session_2xx_any = any(e["session_hdr"] and e["status"] is not None and 200 <= e["status"] < 300 for e in evs)
-    disabled_any = any(e["disabled"] for e in evs)
-    auth_challenge_any = any(
-        e["status"] in (401, 403) and (e["rfc9728"] or e["bearer_mcp"] or e["auth_error"] or (e["bearer"] and endpoint_proof(e)))
-        for e in evs
-    )
-    rfc9728_any = any(e["rfc9728"] for e in evs)
-    endpoint_proof_any = any(endpoint_proof(e) for e in evs)
-    cors_any = any(e["cors"] for e in evs)
-    waf_any = any(e["waf"] for e in evs)
-    all_redir = http_reached and all(e["redir"] for e in evs)
-
-    if handshake_any or open_2xx_any:
+    if "HANDSHAKE" in U:
         return "MCP_OPEN"
-    if session_2xx_any:
+    if any("SESSION_HDR" in e and c["http_status"] and 200 <= c["http_status"] < 300 for c, e in ce):
         return "MCP_OPEN_UNCONFIRMED"
-    if disabled_any:
+    if "DISABLED" in U:
         return "MCP_PRESENT_DISABLED"
-    if auth_challenge_any or rfc9728_any:
+    if any(("RFC9728" in e or "BEARER_MCP" in e or "JSONRPC_AUTH" in e or ("BEARER" in e and e & PROOF))
+           and c["http_status"] in (401, 403) for c, e in ce):
         return "MCP_AUTH_PROTECTED"
-    if endpoint_proof_any:
+    if any(e & PROOF for c, e in ce):
         return "MCP_ENDPOINT_PROBE_FAILED"
-    if cors_any:
+    if any("RFC9728" in e for c, e in ce):
+        return "MCP_AUTH_PROTECTED"
+    if "CORS" in U:
         return "MCP_PRESENT_UNREACHED"
-    if http_reached and not all_redir and not waf_any:
+    if http:
+        if all("REDIR" in e for c, e in http):
+            return "INDETERMINATE_REDIRECT"
+        if any("WAF" in e for c, e in http):
+            return "INDETERMINATE_WAF"
         return "NOT_MCP_UNVERIFIED"
-    if all_redir:
-        return "INDETERMINATE_REDIRECT"
-    if waf_any:
-        return "INDETERMINATE_WAF"
-    if tls_reached:
+    if "TLS_ONLY" in U:
         return "INDETERMINATE_TLS"
     return "UNREACHABLE"
+
+
+def classify_liveness(captures):
+    """Connectivity depth reached, independent of any MCP evidence. Verbatim
+    port of the reference liveness()."""
+    if any(c["layer_reached"] == "http" for c in captures):
+        return "HTTP_OK"
+    if any(c["layer_reached"] == "tls" for c in captures):
+        return "TLS_ONLY"
+    hd = {}
+    for c in captures:
+        if c.get("host"):
+            hd.setdefault(c["host"], c["dns"])
+    if hd and all(d["status"] in ("NXDOMAIN", "NO_RECORDS") for d in hd.values()):
+        return "NO_DNS"
+    if any(d["cname_chain"] and d["status"] != "OK" for d in hd.values()):
+        return "DANGLING_CNAME"
+    if any(d["status"] == "OK" or d["status"] == "LITERAL" for d in hd.values()):
+        return "DEAD_A_RECORD"
+    return "DNS_INCONCLUSIVE"
 
 
 def parse_rfc9728(resource_metadata_url):
@@ -299,14 +305,34 @@ def compute_cors_scope(captures):
     for c in captures:
         if c.get("layer_reached") != "http":
             continue
-        ev = capture_evidence(c)
-        if ev["cors"]:
+        if "CORS" in capture_evidence(c):
             cors_paths.add(c.get("path"))
             if c.get("http_status") == 404:
                 saw_404 = True
     if not cors_paths:
         return None
     return "global" if len(cors_paths) >= 2 or saw_404 else "path_scoped"
+
+
+def soft_edge_diagnostics(grouped):
+    """The two regex-sensitive counts the T12 criterion asks be LOGGED for a
+    human eyeball, not asserted: targets whose only endpoint proof is the
+    MCPTEXT regex (~53, the soft edge of MCP_ENDPOINT_PROBE_FAILED), and
+    MCP_AUTH_PROTECTED targets resting solely on a bearer-realm-mcp challenge
+    with neither RFC9728 nor a JSON-RPC auth envelope (~74). A drift is a
+    signal to re-review, never an automatic failure."""
+    mcptext_only = 0
+    bearer_mcp_only = 0
+    for captures in grouped.values():
+        U = set()
+        for c in captures:
+            U |= capture_evidence(c)
+        if U & PROOF == {"MCPTEXT"}:
+            mcptext_only += 1
+        if classify_mcp_state(captures) == "MCP_AUTH_PROTECTED" and not (
+                "RFC9728" in U or "JSONRPC_AUTH" in U):
+            bearer_mcp_only += 1
+    return mcptext_only, bearer_mcp_only
 
 
 def classify_target(captures):
@@ -361,12 +387,25 @@ def classify_target(captures):
     }
 
 
+def _iter_jsonl(path):
+    """Stream a JSONL file one record at a time - never holds the whole file as
+    an intermediate list (T16 points this stage at a much larger seed)."""
+    import os
+    if not os.path.exists(path):
+        return
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                yield json.loads(line)
+
+
 def run(input_path=None, output_path=None):
     input_path = input_path or config.STAGE_FILES["02"]
     output_path = output_path or config.STAGE_FILES["03"]
 
     grouped = {}
-    for capture in read_jsonl(input_path):
+    for capture in _iter_jsonl(input_path):
         key = (capture["ip"], capture["port"])
         grouped.setdefault(key, []).append(capture)
 
@@ -397,6 +436,12 @@ def run(input_path=None, output_path=None):
             "oauth_implied_host": oauth_implied_host,
             "oauth_implied_path": oauth_implied_path,
         })
+
+    mcptext_only, bearer_mcp_only = soft_edge_diagnostics(grouped)
+    log.info(
+        "stage3 soft-edge diagnostics (human review, not asserted): "
+        "MCPTEXT-only endpoint proofs=%d, BEARER_MCP-only auth=%d",
+        mcptext_only, bearer_mcp_only)
 
     write_stage(output_path, records)
     return records

@@ -44,4 +44,9 @@ PER_HOST_DELAY = 1.0  # seconds, minimum gap between requests to the same host
 LLM_CONCURRENCY = 1
 HTTP_TIMEOUT = 10  # seconds
 RETRY_MAX = 5
+# Cap for the response body kept on each capture. Stage 2 truncates the body to
+# this length when writing body_snippet; stage 3's MCPTEXT scan reads only this
+# far. Single source of truth so the two never silently disagree (a longer
+# snippet from T14's streaming SSE read would otherwise be scanned only to 2048).
+BODY_SNIPPET_MAX = 2048
 MCP_SCANNER_PATH = os.environ.get("MCP_SCANNER_PATH", "/data/dev/MCP-Scanner")

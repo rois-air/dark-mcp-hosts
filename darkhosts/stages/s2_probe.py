@@ -267,7 +267,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, host_header=None,
 
     headers_dict = dict(resp.headers)
     lowered = {k.lower(): v for k, v in headers_dict.items()}
-    body = bytes(resp.content or b"")[:2048]
+    body = bytes(resp.content or b"")[:config.BODY_SNIPPET_MAX]
     text = body.decode("utf-8", errors="ignore")
 
     signals = mcp_scanner.fingerprint_headers(headers_dict)
@@ -318,7 +318,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner, host_header=None,
         }
 
     headers_dict = dict(resp.headers)
-    body = bytes(resp.content or b"")[:2048]
+    body = bytes(resp.content or b"")[:config.BODY_SNIPPET_MAX]
     text = body.decode("utf-8", errors="ignore")
 
     signals = mcp_scanner.fingerprint_headers(headers_dict)
