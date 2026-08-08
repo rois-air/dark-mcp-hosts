@@ -1,9 +1,9 @@
 {
   "project": "dark-mcp-hosts",
-  "version": "1.1.0",
+  "version": "1.2.1",
   "format": "ralph-prd",
   "completion_promise": "COMPLETE",
-  "max_iterations": 70,
+  "max_iterations": 76,
   "context": {
     "purpose": "Detection-only reconnaissance pipeline for responsible disclosure. Seeds from a Shodan `shodan download` export of hosts whose TLS banner leaked `mcp-session-id` (query: port:443 \"mcp-session-id\" -http.html:\"mcp-session-id\"), actively probes each host with MCP fingerprint logic, decides which have gone DARK (once served MCP, now absent), and for the dark subset assesses domain acquirability / subdomain-takeover. An LLM stage adds a judgment layer over the deterministic facts.",
     "language": "python3",
@@ -500,7 +500,15 @@
         "Official MCP registry adapter: GET https://registry.modelcontextprotocol.io/v0/servers?version=latest, follow metadata.nextCursor, read servers[].server.remotes[].url (type in {streamable-http, sse}). Discard servers[].packages[] - that is the stdio/local tier. Dedupe by URL, not by entry count: the first page alone carried one service at three versions. metadata.count is a PAGE count, not a corpus total",
         "Keep stage 1 offline: every source is 'fetch it yourself, hand s1 the file', which preserves LIVE_STAGES_NEEDING_CONTACT = {2, 4} and the no-network-at-import test. If the registry is later fetched in-process, cache the raw response to data/01_registry_raw.json, add 1 to LIVE_STAGES_NEEDING_CONTACT, and require --contact",
         "Report per-source coverage in the s6 run header as a groupby over sources: targets per source, targets unique to each source, the overlap matrix, and the MCP-positive rate per source",
-        "Do NOT pre-resolve CT names to reverse-map them onto seed IPs: for PaaS the IP is shared and carries no information, s2 already probes by Host+SNI, and cross-source dedup can be done offline after capture using the DNS answer every capture already records"
+        "Do NOT pre-resolve CT names to reverse-map them onto seed IPs: for PaaS the IP is shared and carries no information, s2 already probes by Host+SNI, and cross-source dedup can be done offline after capture using the DNS answer every capture already records",
+        "MEASURED 2026-08-07, complete crawl - use these figures, do not re-estimate: the official registry's `version=latest` pull terminates naturally at 205 pages / 20,419 entries (1:1 with distinct names); 10,321 entries (50.5%) carry a remote URL; 10,741 URL rows collapse to 8,037 distinct remote hostnames; 3,071 contain 'mcp'; 886 (11.0%) sit on a PaaS suffix versus ZERO in the Shodan seed. That is 6.2x the seed's 1,299 names",
+        "PaaS breakdown of the 886: workers.dev 263, vercel.app 201, up.railway.app 145, onrender.com 117, fly.dev 52, run.app 38, trycloudflare.com 16, azurewebsites.net 9, netlify.app 7, pages.dev/replit.app/hf.space 6 each, azurecontainerapps.io 5, modal.run/herokuapp.com 3 each",
+        "Always pass version=latest - an all-versions crawl returns 40,100 entries for 11,601 distinct names, a 3.5x inflation",
+        "Dedupe by hostname before counting hosts: gateway.pipeworx.io alone carries 1,311 URL rows and server.smithery.ai 216, so a handful of gateways will otherwise dominate the census",
+        "Filter out template placeholders - names containing '{' are in the live data (e.g. esrp-mcp-server-{env}.azurewebsites.net, and a literal {host})",
+        "Flag trycloudflare.com and ngrok* hostnames as ephemeral tunnels and exclude them from darkness verdicts rather than censusing them",
+        "Do NOT use Glama as a seed: its public API's `url` field is the glama.ai detail page, not the remote endpoint, and hosting is an opaque attribute - no endpoint hostnames are exposed. Its 29,747 'Remote' count means remote-CAPABLE, not live, and its buckets sum to 64,564 against a stated 69,462. The official registry is the only public catalogue that publishes remote endpoint hostnames at all",
+        "Record as an open risk that the registry may not remove dead endpoints, so an entry can be catalogued long after its endpoint vanished - which matters for a darkness census"
       ],
       "acceptance_criteria": [
         "WHEN the Shodan adapter runs on the current export, THEN 2,725 (name, IP) probe units collapse to 1,299 name-targets plus the ip-only remainder, and mcp.gr-staging.com appears exactly once with 15 entries in connect_ips",
@@ -508,7 +516,9 @@
         "WHEN a name-only target with empty connect_ips is probed, THEN httpx resolves the name, the Host header and SNI are set to it, and the DNS answer is recorded in the capture",
         "WHEN stage 3 reads a capture written before this change (no target_id), THEN the reader synthesizes the key and classification produces the same result as before",
         "WHEN stage 6 writes the run header, THEN it reports targets per source, targets unique per source, and the MCP-positive rate per source",
-        "WHEN the registry adapter parses a fixture page containing one service at three versions, THEN one target is emitted"
+        "WHEN the registry adapter parses a fixture page containing one service at three versions, THEN one target is emitted",
+        "WHEN the registry adapter completes a version=latest crawl, THEN it yields 8,037 distinct remote hostnames of which 886 are on a PaaS suffix, and zero hostnames contain '{'",
+        "WHEN hostnames are counted, THEN gateway.pipeworx.io contributes exactly one host despite carrying 1,311 URL rows"
       ],
       "passes": false
     },
@@ -643,6 +653,63 @@
         "WHEN a reader reaches the headline, THEN the exposure result appears before the takeover result",
         "WHEN the doc makes any claim about how long a host has been dark, THEN it states the Shodan observation window that bounds it",
         "WHEN the doc cites the Censys figures, THEN they are marked as secondhand pending a direct read of the source"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T22",
+      "title": "Measure the CORS/Origin blind spot - the seed selects for Node/Express, not for MCP",
+      "priority": 1,
+      "depends_on": [
+        "T14",
+        "T15"
+      ],
+      "status": "pending",
+      "description": "The seed query does not select for 'exposed MCP server'. It selects for a stack that emits CORS headers to an origin-less GET /. Starlette's CORSMiddleware returns early when the request has no Origin header (starlette/middleware/cors.py: `if origin is None: await self.app(...); return`), while expressjs/cors pushes Access-Control-Expose-Headers unconditionally and never reads req.headers.origin when origin is '*' or unset. Shodan evidently sends no Origin - 862 seed records carry `Access-Control-Allow-Origin: *`, only possible from stacks that emit unconditionally. Worse, CORSMiddleware appears nowhere in src/ of PrefectHQ/fastmcp (only in docs/), and those docs actively discourage it; the official Python SDK scopes CORS to OAuth metadata routes only. Measured on the raw export, records carrying the MCP CORS token by stack: Express 565/566, no-Server-header 920/1265, nginx 296/307, Google Frontend 28/30, uvicorn (Python/Starlette/FastMCP) **6 of 23**. Six, out of 2,298. A Python FastMCP server is invisible to this query wherever it is hosted - including on a bare VPS in the same Amazon ranges that make up 1,807 of the 2,298 records. This is larger than the PaaS gap, orthogonal to it, needs no new data source, and is the single highest-value action in the project.",
+      "requirements": [
+        "Run the experiment: probe every name the project already holds (1,299 real names) at /mcp and /sse with an `Origin: https://<host>` request header, and count how many yield MCP evidence that the seed query could never have produced",
+        "Report the delta as the measured size of the blind spot. The 1.3%-observed / 25%-assumed arithmetic currently in circulation is an argument, not a measurement - this story replaces it with a number",
+        "Break the delta down by stack fingerprint (uvicorn / Express / nginx / no-Server) so the Python-vs-Node asymmetry is quantified rather than inferred",
+        "If the delta is large, flag every published population claim in FINDINGS.md as requiring revision, and say so explicitly in the output rather than silently updating a number",
+        "Record the framework mechanism in the code as a comment with sources, so nobody re-derives it: Starlette early-returns without Origin; expressjs/cors does not; FastMCP does not ship CORSMiddleware in src/; vercel/mcp-handler exposes CORS only for OAuth protected-resource metadata; cloudflare/agents gates it behind an opt-in `routeAgentRequest(request, env, {cors: true})` flag",
+        "Note the corollary for path coverage: FastMCP's FastAPI docs push the sub-app mount pattern and warn against app-wide CORS, so a server mounted at /mcp leaves / outside the middleware entirely - which is why Shodan's root crawl (2,254 of 2,298 records at /, 986 of them 404) cannot see it",
+        "State the remaining unknown honestly: that Shodan's crawler sends no Origin header is inferred from the Starlette source plus the 862 ACAO:* observations, not from any Shodan document"
+      ],
+      "acceptance_criteria": [
+        "WHEN the experiment completes, THEN the count of MCP-positive targets reachable only with an Origin header and a non-root path is reported, broken down by stack fingerprint",
+        "WHEN the delta is reported, THEN it is stated as a measurement with its method, and the prior 1.3%/25% estimate is explicitly retired",
+        "WHEN any uvicorn-fingerprinted target yields MCP evidence under the new probe that it did not yield before, THEN it is counted in the delta and its stack recorded",
+        "WHEN the delta materially changes the population estimate, THEN FINDINGS.md flags every affected claim rather than quietly restating it"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T23",
+      "title": "Record the CT dead end for PaaS, spend only the two queries that pay",
+      "priority": 3,
+      "depends_on": [
+        "T16"
+      ],
+      "status": "pending",
+      "description": "Certificate Transparency cannot reach PaaS tenant hostnames - this is measured, not assumed, and the point of this story is to stop anyone building a CT pipeline for it. Ground truth: 52 of 56 real PaaS-hosted MCP endpoints from the official registry have zero certificates in existence. The story is mostly a documented negative plus two cheap queries that do pay, and a correction to crt.sh SQL that no longer runs.",
+      "requirements": [
+        "DO NOT build a CT pipeline for the PaaS tier - measured dead end, not a hard problem. Ground truth: 56 real PaaS-hosted MCP endpoint hostnames from the official registry, looked up by exact name on crt.sh's Postgres replica; 52 have ZERO certificates in Certificate Transparency. The 4 exceptions are all Cloudflare Pages. CT recall on this population is 7%. Positive controls confirm the method (server.smithery.ai 40 certs, mcp.pipeboard.co 38, mcp.senzing.com 12)",
+        "The mechanism: a platform serving tenant.platform.tld under a shared wildcard submits only *.platform.tld to a CT log, so the tenant name was never written to any public log - enumeration is information-theoretically impossible. Vercel documents it: 'Vercel uses a wildcard certificate issued for .vercel.app to handle all deployment URLs'; Heroku and Railway document theirs too. Netlify has 54 certificates in all of CT ever; Google Cloud Run has 2,837 and hosts millions of services",
+        "Cloudflare Pages is the ONE viable CT surface (per-project Let's Encrypt/Sectigo certs, project name in the SAN). Low yield - only 6 Pages-hosted MCP endpoints in the registry - take it as a freebie, do not build a strategy on it",
+        "Spend only the two CT queries that pay: the svc.mcp-<uuid>.fly.dev cluster (266 names in a 60,000-cert sample of >=200,000, so plausibly several times 133 deployments) and *mcp*.pages.dev (44 names). Then stop",
+        "crt.sh SCHEMA CHANGED: the certificate_identity table has been retired ('superseded by a Full Text Search index on the certificate table'). Any SQL against it now fails. Use certificate_and_identities, or FTS on the base table plus LATERAL x509_altnames(certificate). There is no name index, so no suffix btree to exploit, and statement_timeout is server-capped at ~100s regardless of what you SET",
+        "An infix %mcp% CT search is IMPOSSIBLE on this backend, not merely slow: certwatch's FTS indexes a hostname as one whole lexeme, so there is no 'mcp' token and to_tsquery('certwatch','vercel.app & mcp') returns 0 rows by construction. Any plan that assumed a %mcp% CT slice is void",
+        "Prefer the Postgres replica over the JSON endpoint: crt.sh's web frontend returned HTTP 502 for every request during measurement, including its own homepage, from two independent clients",
+        "Bounded crt.sh suffix samples are biased toward the OLDEST certificates - LIMIT N over a GIN index scan takes the first N in insertion order. Apparent 'platform migrated to wildcards in year X' patterns are scan-order artefacts (pages.dev showed nothing after 2021 in a sample yet has modern LE E8 / Sectigo DV E36 certs). The clean date-sliced check is unavailable: guest gets 'permission denied for table certificate_2026'. Practical consequence: enumerating %.herokuapp.com or %.onrender.com today returns thousands of names dominated by 6-13-year-old deployments, near-pure noise for software that did not exist before late 2024",
+        "Concrete tenant names under fly.dev / herokuapp.com / onrender.com do NOT imply enumerability: those suffixes are on the Public Suffix List, so a tenant controlling HTTP on the hostname can satisfy an HTTP-01 challenge and self-issue. Those names are a self-selected minority who bothered with their own TLS - roughly the opposite of the abandoned-server population. All 12 real Fly/Heroku/Render MCP endpoints from the registry returned 0 certs",
+        "Custom domains pointed at a PaaS DO get per-hostname certs and ARE CT-visible (6 of 8 controls present), so a production MCP server on Vercel with a custom domain is already discoverable and already indistinguishable from a self-hosted one. What the census misses is the platform-subdomain tier: hobby, preview, demo, abandoned",
+        "You CANNOT feed Shodan names ('If I monitor a specific hostname that isn't yet in DNS DB will it get added? No'), and POST /shodan/scan accepts IPs/CIDRs only - so 'supply the names ourselves' must mean this project probes them, never that Shodan probes them for us"
+      ],
+      "acceptance_criteria": [
+        "WHEN any code path attempts CT enumeration of a PaaS suffix for seed discovery, THEN it fails review - the only permitted CT queries are the fly.dev svc.mcp-<uuid> cluster and *mcp*.pages.dev",
+        "WHEN the fly.dev cluster query runs, THEN it returns svc.mcp-<uuid>.fly.dev hostnames and its sample bound is reported alongside the count (266 names came from a 60,000-cert sample of >=200,000)",
+        "WHEN any crt.sh SQL is committed, THEN it does not reference certificate_identity and does not attempt an infix %mcp% match",
+        "WHEN the CT findings are documented, THEN the 52-of-56 ground truth and the 7% recall figure are stated with their method"
       ],
       "passes": false
     }
