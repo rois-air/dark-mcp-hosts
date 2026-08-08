@@ -425,7 +425,7 @@
         "WHEN stage 6 writes output, THEN each record carries days_since_last_seen computed from the Shodan observation timestamp, and no record claims a darkness age older than the seed's observation window",
         "WHEN stage 1 runs, THEN no network call is made (it remains an offline stage and LIVE_STAGES_NEEDING_CONTACT stays {2, 4})"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T14",

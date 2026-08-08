@@ -1428,3 +1428,5 @@ VERIFIED_PASS: T12 — Adversarially re-verified against the actual code (darkho
 - `python -m pytest -q`: 109 passed (100 prior + 9 new), offline, ~55s.
 
 READY_FOR_VERIFICATION: T13
+
+VERIFIED_PASS: T13 — re-derived counts directly against the real /data/dev/air/mcp-hits-tls.json.gz (not committed): meta.cloud.provider set on 2,073/2,298 records, 43 honeypot-tagged records excluded by --drop-honeypots (2298→2255), 189 eol-product records — all match PRD exactly. Confirmed meta.{org,isp,asn,cloud,tags,domains,product,http_server,http_headers_hash,http_title,shodan_ptr,eol_product} present on seed records (s1_seed.py:29-46). Confirmed days_since_last_seen computed from seed observed_at (s6_output.py:85-90) and bounded/documented via seed_observation_window header field, verified per-record in test_darkness_age_never_exceeds_the_seed_observation_window (tests/test_s6_output.py:182). Confirmed s1_seed.py imports only gzip/json/logging/config/write_stage (no network) and LIVE_STAGES_NEEDING_CONTACT stays {2, 4} (cli.py:27). Full suite: 109 passed, offline, no network/claude-spawn/sleep. Detection-only guard intact.
