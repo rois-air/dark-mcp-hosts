@@ -85,6 +85,41 @@ wanted; otherwise the deterministic output stands on its own.
    the real run and surfaced as a bogus "1 takeoverable Amazon S3." Purged and re-derived → 0.
    *(Follow-up worth doing: `--dry-run` should write to a temp dir, not the real `data/` paths.)*
 
+## CORS/Origin blind spot (T22) — measured, not assumed
+
+The seed query (`shodan download 'port:443 "mcp-session-id" -http.html:"mcp-session-id"'`)
+selects for a banner that leaked the string `mcp-session-id` on a passive, no-Origin, root-path
+crawl — not for "exposed MCP server." A `1.3%-observed / 25%-assumed` figure for how much MCP
+exposure that banner-only read misses had been circulating as an argument. It is retired here in
+favor of a measured number (full breakdown, method, and sources:
+`tests/fixtures/t22_reference/README.md`):
+
+- Of the 2,298 seed targets, **712** show real MCP endpoint proof (`tier=="high"` — a genuine
+  `mcp-session-id`/`mcp-protocol-version` response header, or a JSON-RPC envelope) once stage 2
+  actively probes with an Origin header at `/mcp` and friends. Only **78** of those already carried
+  that same proof in Shodan's own passive banner.
+- **Delta: 649 targets (28.24%)** — MCP evidence the seed query could never have produced on its
+  own, this dataset's actual measured size of the blind spot.
+- By seed-banner stack: Express 218/686 (31.8%), nginx 189/514 (36.8%), no-Server-header 404/1559
+  (25.9%), Google Frontend 15/60 (25.0%), cloudflare 0/3, **uvicorn 0/31 (0.0%)**.
+- The uvicorn number is the surprise: the CORS-gate theory (Starlette early-returns without an
+  Origin header, so a Python/FastMCP host's medium-tier CORS hint never reaches a no-Origin crawl)
+  is real and separately confirmed by the CORS-token-only counts in the same reference (uvicorn
+  8/31 carry the hint vs. Express 685/686) — but it turns out not to be what gates the *high*-tier
+  signal for this population. Every uvicorn target stage 2 proves alive already had a real
+  `Mcp-Session-Id` header directly in Shodan's own root-path banner, on an apparently unconditional
+  code path that CORS/Origin never touches. The blind spot this dataset actually has is concentrated
+  in nginx-fronted and Express stacks, not the Python stacks the theory anticipated.
+
+**This is large enough to require flagging every population claim below and in "The funnel" as
+needing revision, rather than quietly restating them**: this measurement demonstrates that a
+banner-only (no active probe) read of this population would undercount MCP exposure by ~28%, and
+that undercount is not evenly distributed by stack. It does not by itself relabel any of the
+582/1,076/572/68/640 counts above — those already come from the active stage-2 captures, not a
+banner-only read — but they were computed against an older two-state classification (T12/T13/T14/T15
+postdate this section's headline numbers); a rewrite against current data is tracked separately (T21)
+and should read this section before restating any of them.
+
 ## Caveats before acting on anything here
 
 - **DEAD_A_RECORD needs a second look** from a different network at a different time — one probe is one moment.

@@ -1789,3 +1789,81 @@ sleep. `python -m darkhosts --contact you@example.org --dry-run` still
 completes cleanly. Detection-only footprint intact (test_detection_only.py:
 10/10 pass); no forbidden register/claim/purchase/provision verbs, no new
 port-scan/brute-force primitives. Set passes:true for T15 in prd.json.
+
+## T22 - Measure the CORS/Origin blind spot - the seed selects for Node/Express, not for MCP
+
+### What was implemented
+A pure measurement, no new pipeline stage and no new network footprint: stage
+2 already sends `Origin: https://<host>` on every request and already walks
+`/mcp`/`/mcp/sse` (T14/T15), so "running the experiment" meant re-analyzing
+the two real, frozen, already-collected sources - the raw Shodan seed export
+(`/data/dev/air/mcp-hits-tls.json.gz`, 2,298 records, outside the repo, never
+committed, same as every other frozen baseline in this project) and the real
+`data/02_captures.jsonl` (58,450 lines) - never issuing a new request.
+
+`tests/fixtures/t22_reference/measure_cors_blind_spot.py` (offline, run by
+hand, mirrors T15's `generate_volume_projection.py` pattern): parses the raw
+`data` banner text per seed record (never `http.headers`, per the story's own
+requirement - it's empty for 311/2,298 records), grades it with the real
+`mcp_scanner.fingerprint_headers`/`best_tier` (the same grader stage 2 uses),
+buckets it by stack (uvicorn/Express/nginx/no-Server/Google Frontend/
+cloudflare, independent non-exclusive signals), and joins on (ip,port) with
+`data/02_captures.jsonl`'s per-target `tier=="high"` evidence. Delta = targets
+where stage 2 proves real MCP endpoint proof that the seed banner's own tier
+never reached. Committed output: `tests/fixtures/t22_reference/
+cors_blind_spot.json` + README (provenance, baseline coupling, honest
+"remaining unknown" section).
+
+Measured: 712/2,298 targets show real endpoint proof via stage 2; 78 already
+showed it in the seed banner alone; **delta 649 targets (28.24%)** - MCP
+evidence the seed query could never have produced on its own. By stack:
+Express 218/686, nginx 189/514, no-Server 404/1559, Google Frontend 15/60,
+cloudflare 0/3, **uvicorn 0/31**. The uvicorn 0 is the real finding: contrary
+to the CORS-gate hypothesis in the story text, every uvicorn target stage 2
+proves alive already carried a real `Mcp-Session-Id` header directly in
+Shodan's own root-path banner - FastMCP apparently assigns/echoes that header
+unconditionally on a path CORS/Origin never touches. The CORS-gate theory IS
+confirmed for the medium-tier CORS-token signal alone (uvicorn 8/31 carry it
+vs. Express 685/686 - reproduces prd.json's own cited numbers exactly, a
+built-in self-check in the generator/test); it just isn't what gates the
+high-tier signal for this population. The blind spot is concentrated in
+nginx/Express/no-Server stacks instead.
+
+Added the framework-mechanism sources (Starlette early-return, expressjs/cors
+unconditional, FastMCP's docs-only CORSMiddleware, vercel/mcp-handler's OAuth-
+only scope, cloudflare/agents' opt-in flag) as a code comment on `_origin_for`
+in `s2_probe.py`, plus the uvicorn finding and the path-coverage corollary
+(FastMCP's sub-app-mount pattern leaving `/` outside app-wide CORS). Added a
+"CORS/Origin blind spot (T22)" section to FINDINGS.md with the measured
+numbers, explicitly retiring the 1.3%/25% argument and flagging every
+population claim in "The funnel" as needing revision (T21's job to actually
+rewrite) rather than silently restating them.
+
+### Files changed
+- `tests/fixtures/t22_reference/measure_cors_blind_spot.py` (new, generator)
+- `tests/fixtures/t22_reference/cors_blind_spot.json` (new, committed output)
+- `tests/fixtures/t22_reference/README.md` (new, provenance)
+- `tests/test_cors_blind_spot.py` (new, asserts against the committed fixture)
+- `darkhosts/stages/s2_probe.py` (`_origin_for` docstring only - no behavior change)
+- `FINDINGS.md` (new section)
+
+### Learnings
+- `data/01_seed.json` cannot be used for this measurement even when
+  uncontaminated: `s1_seed.py`'s `_meta()` never preserves the raw `data`
+  banner, only `http.server`/`headers_hash`/`title`. The raw export
+  (`/data/dev/air/mcp-hits-tls.json.gz`) is the only source with the literal
+  banner text the story's own cited numbers (Express 685/686 etc.) were
+  measured from - confirmed by reproducing those numbers exactly before
+  trusting the new delta.
+- The on-disk `data/01_seed.json` in this checkout is still the T15-verifier-
+  flagged dry-run contamination (2 synthetic TEST-NET-3 records, not the real
+  2,298) - didn't touch it; this story's generator reads the raw export
+  directly instead, which is unaffected by that bug.
+- Confirmed `seed_high` (targets where the seed banner alone already scores
+  tier=="high") is not a subset of `stage2_high` in general, so
+  `delta_targets != stage2_high - seed_high` as a plain integer subtraction
+  (712-78=634, not 649) - it's a set difference. The generator computes the
+  set difference correctly; a first draft of the test asserted the wrong
+  (subtraction) formula and had to be corrected.
+
+READY_FOR_VERIFICATION: T22

@@ -242,7 +242,33 @@ def _layer_for_exception(exc):
 def _origin_for(host_header, host):
     """The MCP spec (and browser CORS behavior it mirrors) wants an Origin
     naming the vhost being addressed - the Host header name when there is
-    one, else the bare IP itself."""
+    one, else the bare IP itself.
+
+    Sending Origin here isn't cosmetic (T22): Shodan's own crawl sends none,
+    and CORS middlewares disagree on what a missing Origin means -
+    Starlette's early-returns without ever adding a header
+    (starlette/middleware/cors.py: `if origin is None: await self.app(...);
+    return`), while expressjs/cors pushes Access-Control-Expose-Headers
+    unconditionally regardless of Origin. FastMCP does not ship
+    CORSMiddleware in src/ at all (only in docs, which actively discourage
+    it); vercel/mcp-handler exposes CORS only on the OAuth protected-resource
+    metadata route; cloudflare/agents gates it behind an opt-in
+    `routeAgentRequest(request, env, {cors: true})`. So a Starlette/FastMCP
+    host's CORS-visible MCP hint (the medium tier) is invisible to a no-
+    Origin crawl by construction, not by accident - measured effect in
+    tests/fixtures/t22_reference/README.md. Separately, and NOT explained by
+    any of the above: this project's real seed measured EVERY uvicorn-
+    fingerprinted target that stage 2 proves alive as already carrying a
+    real `Mcp-Session-Id` header in Shodan's own root-path banner (delta 0/31
+    - see the same README) - FastMCP apparently assigns/echoes that header
+    unconditionally, on a code path CORS/Origin never touches, so the
+    high-tier signal was never gated the way the medium-tier CORS hint is.
+
+    Corollary for path coverage: FastMCP's FastAPI docs push the sub-app
+    mount pattern and warn against app-wide CORS, so a server mounted at
+    /mcp leaves / outside the middleware entirely - part of why Shodan's
+    root crawl (2,254/2,298 records at /, 986 of them 404) can't see it.
+    """
     return f"https://{host_header or host}"
 
 

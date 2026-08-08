@@ -1,0 +1,59 @@
+{
+  "num_targets": 2298,
+  "stage2_high_tier_targets": 712,
+  "seed_already_high_tier_targets": 78,
+  "delta_targets": 649,
+  "delta_rate": 0.2824,
+  "delta_by_stack": {
+    "uvicorn": {
+      "delta": 0,
+      "population": 31
+    },
+    "Express": {
+      "delta": 218,
+      "population": 686
+    },
+    "nginx": {
+      "delta": 189,
+      "population": 514
+    },
+    "no-Server": {
+      "delta": 404,
+      "population": 1559
+    },
+    "Google Frontend": {
+      "delta": 15,
+      "population": 60
+    },
+    "cloudflare": {
+      "delta": 0,
+      "population": 3
+    }
+  },
+  "seed_cors_mcp_token_by_stack": {
+    "uvicorn": {
+      "carrying": 8,
+      "population": 31
+    },
+    "Express": {
+      "carrying": 685,
+      "population": 686
+    },
+    "nginx": {
+      "carrying": 500,
+      "population": 514
+    },
+    "no-Server": {
+      "carrying": 1525,
+      "population": 1559
+    },
+    "Google Frontend": {
+      "carrying": 57,
+      "population": 60
+    },
+    "cloudflare": {
+      "carrying": 3,
+      "population": 3
+    }
+  }
+}
