@@ -1,0 +1,82 @@
+{
+  "dark_age_days_vs_window_end": {
+    "matched": 723,
+    "max_days": 29,
+    "min_days": 0,
+    "within_1_day_of_window_end": 151,
+    "within_2_days_of_window_end": 195
+  },
+  "derived_at_capture_line_count": 58450,
+  "liveness_histogram": {
+    "DEAD_A_RECORD": 546,
+    "DNS_INCONCLUSIVE": 1,
+    "HTTP_OK": 1762,
+    "NO_DNS": 200,
+    "TLS_ONLY": 19
+  },
+  "mcp_state_histogram": {
+    "INDETERMINATE_REDIRECT": 52,
+    "INDETERMINATE_TLS": 19,
+    "INDETERMINATE_WAF": 20,
+    "MCP_AUTH_PROTECTED": 645,
+    "MCP_ENDPOINT_PROBE_FAILED": 144,
+    "MCP_OPEN": 78,
+    "MCP_OPEN_UNCONFIRMED": 4,
+    "MCP_PRESENT_DISABLED": 17,
+    "MCP_PRESENT_UNREACHED": 313,
+    "NOT_MCP_UNVERIFIED": 489,
+    "UNREACHABLE": 747
+  },
+  "num_targets_target_id_keyed": 2528,
+  "paas": {
+    "distinct_hosts_seen": 2528,
+    "paas_suffix_hosts": [
+      "2livelystone-38ec7e3d.eastus2.azurecontainerapps.io",
+      "3bluestone-1842589c.westeurope.azurecontainerapps.io",
+      "8delightfulglacier-2d2be105.eastus2.azurecontainerapps.io",
+      "bluestone-1842589c.westeurope.azurecontainerapps.io",
+      "ca-tableau-mcp.livelystone-38ec7e3d.eastus2.azurecontainerapps.io",
+      "delightfulglacier-2d2be105.eastus2.azurecontainerapps.io",
+      "impact-mcp-sql-server-test.bluestone-1842589c.westeurope.azurecontainerapps.io",
+      "livelystone-38ec7e3d.eastus2.azurecontainerapps.io",
+      "pulse-app-mcp-dev.delightfulglacier-2d2be105.eastus2.azurecontainerapps.io",
+      "pulse-app-mcp-prod.wittygrass-fa9e03c2.eastus2.azurecontainerapps.io"
+    ]
+  },
+  "resolution_status_histogram": {
+    "ALIVE_MCP": 450,
+    "ALIVE_NOT_MCP": 1331,
+    "DANGLING_CNAME": 1,
+    "DEAD_A_RECORD": 546,
+    "INCONCLUSIVE": 1,
+    "NO_DNS": 199
+  },
+  "seed": {
+    "cert_name_kind": {
+      "cloud_generated": 163,
+      "ec2_ip_ptr": 764,
+      "nameless": 107,
+      "real_domain": 1264
+    },
+    "honeypot_tagged": 43,
+    "hostname_option_records": 430,
+    "named_paas_suffix_hits": 0,
+    "total_seed_records": 2298
+  },
+  "seed_observation_window": {
+    "end": "2026-08-02T20:11:29.584852",
+    "start": "2026-07-03T20:50:48.145699"
+  },
+  "takeover_verdicts": {
+    "by_method": {
+      "NONE": 714,
+      "PROVIDER_FINGERPRINT": 9
+    },
+    "clean_takeoverable_platforms": {
+      "Azure VM": 1
+    },
+    "flagged_contamination": 1,
+    "takeoverable_clean": 1,
+    "total": 724
+  }
+}

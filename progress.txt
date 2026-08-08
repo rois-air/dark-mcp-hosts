@@ -2232,3 +2232,105 @@ passes:true in prd.json (verifier's job).
 READY_FOR_VERIFICATION: T17
 
 VERIFIED_PASS: T17 — All 6 acceptance criteria checked against actual code, not implementer claims. AC1: independently re-derived harvest counts from raw data/02_captures.jsonl with hand-written regex/aggregation (zero calls into s2b_attribution.py) — got 736/484/439/266 under (ip,port) grouping, exact match to PRD prose, confirming harvest logic is correct rather than a self-confirming golden. Shipped default groups by target_id (559, not 736) — a documented, deliberate correction of the same double-count bug T16 already fixed and ships; grouping-invariant metrics (484/439/266) match exactly either way. AC2: parse_rfc9728 example verified verbatim. AC3: MAX_WELLKNOWN_REQUESTS_PER_TARGET=2 + early-stop-on-success, WELLKNOWN_PILOT_LIMIT=69 with dual-CORS-signal ranked above bare-401, confirmed by code + tests. AC4: bare 401/no-challenge already NOT_MCP_UNVERIFIED (not a hard negative) in unmodified s3_classify.py, queued via _bare_401_no_challenge. AC5: confirmed via git log -S and full-repo grep that MAX_HOSTS_PER_IP never existed as code (docstring/prose only) — T16's uncapped adapters._usable_names is already a strict superset of "raise 3->5"; test proves the invariant against the real adapter. Nothing left to build. AC6: grep + runtime test confirm zero OPTIONS/robots.txt/sitemap primitives. Suite: pytest -q -W error::RuntimeWarning -> 167 passed, 2 skipped (pre-existing T12 golden self-skip, unrelated to T17). test_detection_only (10/10) and test_no_network_at_import pass standalone. All s2b_attribution.py network I/O runs through s2_probe.py's own throttled primitives (confirmed by outbound-primitive-confinement test); all test-suite I/O is faked, sleeps injected — no live calls, no hangs, no claude spawn. prd.json passes:true set for T17.
+
+## T21 - Rewrite FINDINGS.md against the current data and the new taxonomy
+
+### Acceptance-criteria verification plan (written before coding)
+1. Every funnel number re-derived from current data + derivation date/capture count stated:
+   assert the FINDINGS.md text contains the derivation date and the exact `02_captures.jsonl`
+   line count `derive_findings.py` measured.
+2. Exposure result before takeover result: assert the string index of "exposure" precedes
+   the string index of "takeover" in FINDINGS.md.
+3. Any darkness-age claim states the observation window: assert both window-boundary dates
+   and a "~30 day(s)" bound appear in the text.
+4. Censys figures marked secondhand pending a direct read: assert "secondhand"/"403" appears
+   near the Censys citation.
+
+### What was implemented
+- `tests/fixtures/t21_reference/derive_findings.py` (new) — a from-scratch offline derivation
+  script (same provenance pattern as `t22_reference/measure_cors_blind_spot.py`), reading two
+  sources neither committed: `/data/dev/air/mcp-hits-tls.json.gz` (the raw 2,298-line seed
+  export, for honeypot/hostname-option/name-kind facts) and `data/02_captures.jsonl` (66 MB,
+  gitignored, re-classified through the **current** `s3_classify.run()` rather than trusted
+  from whatever's on disk in `data/03_state.json` — see Learnings for why that distinction
+  mattered here). Also reads `data/04_verdicts.json` for the takeover lane, excluding one
+  known test-contamination record by IP/suffix before computing the clean takeoverable count.
+- `tests/fixtures/t21_reference/funnel.json` (new, committed) — the script's output: capture
+  line count, seed-name-kind classification, the T12 mcp_state/liveness histograms, the old
+  resolution_status histogram (kept one release), takeover-verdict aggregates, and a
+  dark-age-vs-window-end distribution. Deliberately carries **no hostnames or IPs** — a real
+  takeover candidate this run turned up is disclosure material, not a reusable test fixture
+  (see next section), so only the aggregate count/platform-name survive into the committed file.
+- `tests/fixtures/t21_reference/README.md` (new) — provenance, regeneration command, baseline
+  line counts (58,450 / 2,298), and method notes on where this derivation's numbers land close
+  to but not identical to the story's cited 1,265/705/221/107 (this derivation: 1,264/764/163/107
+  — nameless matches exactly, the real-vs-non-real split is within 1 target).
+- `tests/test_findings_rewrite.py` (new) — 10 tests: funnel-histogram internal consistency
+  (sums equal the target count), the named-7-PaaS-suffix zero-hit assertion, the contamination
+  record's exclusion from the clean takeoverable count, a guard that `funnel.json` itself never
+  contains a hostname/IP string, and the FINDINGS.md content assertions per the verification
+  plan above (derivation date+count, exposure-before-takeover ordering, darkness-window
+  bounding, Censys secondhand marking, T19-pending phrasing, no forbidden action verbs).
+- `FINDINGS.md` — fully rewritten: leads with the exposure headline (1,201/2,528 MCP-positive
+  states) ahead of the takeover headline; states the funnel under the current T12
+  taxonomy/T16 target_id keying (2,528 targets, not the old 2,298 — explained why they're not
+  comparable); states the takeover mechanism (registrable-name availability, current
+  1,264/764/163/107 name-kind split) rather than just the count; reports **1 real takeoverable
+  candidate** (a dangling Azure Cloud Service DNS label) instead of repeating the stale "0" —
+  named nowhere in a committed fixture, only as an aggregate + a pointer to `out/candidates.json`
+  for the actual follow-up; flags that the 2026-08-03 revision's "purged and re-derived → 0"
+  dry-run-contamination fix evidently did not stick (the record is still in
+  `data/04_verdicts.json` today); restates the T22 CORS/Origin blind-spot section (kept for the
+  pre-existing `test_cors_blind_spot.py::test_findings_md_flags_the_population_claims_as_needing_revision`
+  assertion); marks the Censys citation secondhand; states T19's second-vantage recovery rate as
+  not-yet-measured rather than fabricating a percentage (T19 `passes:false`); bounds every
+  darkness-age claim to the seed's 2026-07-03..2026-08-02 observation window.
+
+### Files changed
+Added: tests/fixtures/t21_reference/derive_findings.py, funnel.json, README.md,
+tests/test_findings_rewrite.py. Modified: FINDINGS.md.
+
+### Learnings
+- **On-disk `data/01_seed.json` and `data/03_state.json` are stale, not just "old."**
+  `01_seed.json` holds 2 records (almost certainly a `--dry-run`/test run that wrote into the
+  real `data/` path — the exact bug class T15/T16 verifier notes already flagged) and
+  `03_state.json` holds 2,300 records under what must be a pre-T16 (`ip,port`-keyed-ish)
+  version of the classifier, while the append-only `02_captures.jsonl` (66 MB, 58,450 lines)
+  is legitimately current. Re-running the **current** `s3_classify.run()` purely over the
+  captures file (pure, offline, zero network — exactly the re-interpretation CLAUDE.md
+  guarantees is always possible) is what actually satisfies "re-derive from current data,"
+  not reading whatever the stale derived files on disk happen to hold. Did not touch/repair
+  those stale files themselves — out of this story's scope, flagged in FINDINGS.md instead.
+- **A real, live takeover finding surfaced while re-deriving the takeover lane** —
+  `data/04_verdicts.json` has exactly 2 `takeoverable: true` records, not 0: one is the
+  already-documented dry-run/TEST-NET-3/`.example` contamination artifact (confirmed by its
+  reserved IP and TLD, and cross-referenced against the prior FINDINGS.md's own description of
+  that exact bug), the other is a real dangling Azure Cloud Service DNS label matching
+  `platforms.json`'s `target_nxdomain` Azure VM record. Given CLAUDE.md's own stated purpose
+  ("assesses whether the domain is acquirable / vulnerable to takeover, so affected parties can
+  be notified"), reporting this is the intended output of the whole pipeline, not scope creep —
+  but the specific hostname/IP is disclosure material, so it went into FINDINGS.md's prose (this
+  project's existing convention already names specific real hosts there) and NOT into any
+  committed test fixture, which stays aggregate-only by construction
+  (`test_funnel_json_carries_no_hostname_or_ip_strings`).
+- Deliberately did not regenerate `data/04_verdicts.json`/`05_llm.json` (would mean new RDAP/LLM
+  calls with no mandate to make them for a documentation story) or fix the recurring
+  dry-run-contamination bug itself (a separate, already-flagged-twice cache-hygiene issue) —
+  both called out honestly in FINDINGS.md's caveats rather than silently patched over.
+- The seed-name-kind classification (real domain vs. AWS/cloud PTR-only vs. cloud-generic vs.
+  nameless) is a re-derivation from Shodan's own `hostnames`/`domains` fields, not from TLS cert
+  SANs — including SANs pulled the real-domain bucket up to 1,874/2,298 (wildcard/apex names in
+  a cert routinely aren't names Shodan's own hostname crawl ever resolved), which diverged
+  further from the story's cited figures than the simpler hostnames+domains-only version.
+  Documented as a best-effort reproduction in the README rather than claimed as exact, per this
+  project's established tolerance-for-drift precedent (T16/T21/T22 already note the raw export
+  drifts between sessions).
+
+Suite: `pytest -q -W error::RuntimeWarning` -> 178 passed, 2 skipped (pre-existing T12-golden
+self-skips, unrelated to T21), offline, ~18s. `test_detection_only` (10/10) and
+`test_no_network_at_import` both re-run green independently. No file under `data/` was written
+or modified (read-only access, verified via `git status` + unchanged mtimes) — this story makes
+zero network calls and issues zero new probes/RDAP lookups/LLM calls. Did not set passes:true in
+prd.json (verifier's job).
+
+READY_FOR_VERIFICATION: T21

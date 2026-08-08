@@ -2,88 +2,164 @@
 
 **Scope:** 2,298 hosts from `shodan download 'port:443 "mcp-session-id" -http.html:"mcp-session-id"'`
 (the CORS/`Access-Control-Expose-Headers` banner-leak population).
-**Probed:** 2026-08-03 · **Tool:** dark-mcp-hosts 1.0.0 · machine-readable source: `out/candidates.json`
+**Derived:** 2026-08-09, from `data/02_captures.jsonl` at **58,450 lines** (re-derivation
+of the funnel below is committed at `tests/fixtures/t21_reference/funnel.json`, regenerated
+from `tests/fixtures/t21_reference/derive_findings.py`). **Tool:** dark-mcp-hosts, T01-T17
+landed. Supersedes the 2026-08-03 revision of this document, whose funnel (582/1,076/572/68)
+was computed against a 38,717-line capture file and the pre-T16 `(ip, port)` target identity.
 **Boundary:** detection only. Nothing was registered, claimed, purchased, or provisioned. Active
 footprint was the MCP fingerprint probe + at most one GET per dark candidate + passive RDAP, all
 throttled with an identifying contact User-Agent.
 
 ---
 
-## Headline
+## Headline: the exposure result, not the takeover result
 
-**0 takeoverable, 0 purchasable domains.** Of 2,298 seeded hosts, 640 have gone dark, but every
-dark host is either a dead subdomain under a **still-registered** parent, a **not-claimable**
-dangling cloud resource (AWS ELB), or a **bare IP / cloud PTR** with no registrable name to acquire.
-There is no acquirable exposure in this dataset.
+**1,201 of 2,528 currently-tracked targets show real MCP evidence** (any `MCP_OPEN`,
+`MCP_OPEN_UNCONFIRMED`, `MCP_PRESENT_DISABLED`, `MCP_AUTH_PROTECTED`,
+`MCP_ENDPOINT_PROBE_FAILED`, or `MCP_PRESENT_UNREACHED` state under the T12 taxonomy) —
+this is the population the seed's CORS-banner signal was always a proxy for, and the T22
+measurement below shows the seed banner alone undercounts it by ~28%. Of those:
 
-**582 hosts are still live MCP servers** — confirmed by an active fingerprint match (session-id
-header + JSON-RPC envelope), not just the Shodan banner. These are worth tracking: a future run
-tells us if/when any go dark.
+- **78 completed a genuine, unauthenticated MCP handshake** (`MCP_OPEN`) and 4 more carry a
+  session header with no parseable result (`MCP_OPEN_UNCONFIRMED`).
+- **645 are auth-protected MCP servers** (`MCP_AUTH_PROTECTED` — a 401/403 with RFC 9728
+  `resource_metadata`, an MCP-scoped Bearer challenge, or a JSON-RPC auth error) — these are
+  spec-correct deployments the old binary classifier filed as `ALIVE_NOT_MCP` (a false
+  negative) or, in 423 other cases under the old classifier, filed `ALIVE_MCP` off a bare
+  401/403 refusal with no handshake at all (a false positive) — the reason T12 replaced that
+  binary with this taxonomy in the first place.
+- **313 show only the CORS `mcp-session-id`/`mcp-protocol-version` token with no endpoint
+  proof anywhere** (`MCP_PRESENT_UNREACHED`) — "this deployment speaks MCP somewhere," not
+  "this URL is the endpoint." 144 more (`MCP_ENDPOINT_PROBE_FAILED`) proved an endpoint but
+  got no auth challenge and no handshake — the probe found the door but nothing answered
+  through it. 17 (`MCP_PRESENT_DISABLED`) are an MCP server the operator has explicitly
+  turned off.
 
-## The funnel
+**Only afterward: 1 confirmed takeoverable candidate, out of 746 currently-dark targets.**
+See "The takeover lane" below for the mechanism and why the count moved from the prior
+revision's "0."
 
-| Step | Count |
+## The funnel (T12 taxonomy, target_id-keyed per T16)
+
+Re-keying on `target_id` (T16) rather than `(ip, port)` (T12's frozen golden, pre-T16) splits
+vhosts that used to collapse onto one IP into separate targets, so this total — **2,528** — is
+not directly comparable to the 2,298-target T12/T22 baselines cited elsewhere in this project.
+
+| `mcp_state` | Count |
 |---|---|
-| Seed targets (unique ip:port) | 2,298 |
-| Raw probe captures (incl. misses) | 38,717 |
-| Classified | 2,298 |
-| — ALIVE_MCP (still serving MCP) | **582** |
-| — ALIVE_NOT_MCP (serves something, no MCP) | 1,076 |
-| — dark: DEAD_A_RECORD | 572 |
-| — dark: NO_DNS (NXDOMAIN) | 68 |
-| — dark total | **640** |
-| Takeover-judged (dark subset) | 640 |
-| — RDAP registered | 595 |
-| — RDAP inconclusive (no RDAP for TLD) | 46 |
-| — RDAP unregistered → **purchasable** | **0** |
-| — provider-fingerprint matches | 45 (all AWS ELB, **not claimable**) |
-| **takeoverable** | **0** |
+| MCP_OPEN (real handshake) | 78 |
+| MCP_OPEN_UNCONFIRMED | 4 |
+| MCP_PRESENT_DISABLED | 17 |
+| MCP_AUTH_PROTECTED | 645 |
+| MCP_ENDPOINT_PROBE_FAILED | 144 |
+| MCP_PRESENT_UNREACHED (CORS-only) | 313 |
+| NOT_MCP_UNVERIFIED | 489 |
+| INDETERMINATE_REDIRECT | 52 |
+| INDETERMINATE_WAF | 20 |
+| INDETERMINATE_TLS | 19 |
+| UNREACHABLE | 747 |
+| **Total** | **2,528** |
 
-## Why nothing is actionable
+| `liveness` | Count |
+|---|---|
+| HTTP_OK | 1,762 |
+| DEAD_A_RECORD | 546 |
+| NO_DNS | 200 |
+| TLS_ONLY | 19 |
+| DNS_INCONCLUSIVE | 1 |
+| **Total** | **2,528** |
 
-- **The 45 provider-fingerprint matches are all AWS Elastic Load Balancer.** ALB hostnames embed an
-  account-scoped random suffix another account cannot recreate, so a dangling CNAME to a deleted ALB
-  is stale-record hygiene for the owner, **not** a third-party takeover. Reported `takeoverable:false`
-  by design.
-- **The 68 NXDOMAIN leads are mostly bare IPs and cloud PTRs** (`ecs-*.compute.hwclouds-dns.com`
-  Huawei, Aliyun `115.29.*`/`120.*`, etc.) — seed records that never had a real vhostname. A bare IP
-  going dark is not a registrable-name takeover.
-- **The 572 DEAD_A_RECORDs** hold a live A record but refused/timed-out on connection. Reported
-  `takeoverable:false`, `confidence:low`, flagged for manual review — a failed connection is a
-  firewall/outage/other-port, not proof of abandonment.
-- **All 595 dark domains with RDAP came back REGISTERED.** The dead hosts are retired subdomains under
-  parents their owners still hold.
+The old binary `resolution_status` field (kept one release per T12) over the same data:
+ALIVE_MCP 450 · ALIVE_NOT_MCP 1,331 · DEAD_A_RECORD 546 · NO_DNS 199 · DANGLING_CNAME 1 ·
+INCONCLUSIVE 1 — **dark subset (old definition): 746**.
 
-This mirrors the sibling `dark-mcp-domains` (crt.sh-seeded) conclusion: dead MCP hosts overwhelmingly
-sit under registered parents, and the actionable-takeover rate is ~0.
+## The takeover lane — mechanism, not just the count
+
+The takeover lane needs a **registrable name** to check against RDAP/provider fingerprints; a
+bare IP or an AWS/Azure/GCP auto-generated PTR name has nothing to register. Classifying the
+2,298 seed records' own Shodan `hostnames`/`domains` fields (method + full breakdown:
+`tests/fixtures/t21_reference/README.md` — this is a re-derivation, not a byte-exact replay of
+an earlier session's script, and lands close to but not identical to previously-cited figures):
+
+- **1,264 carry a real, customer-registered domain** (the takeover-checkable population).
+- **764 carry only an AWS/cloud reverse-DNS PTR name** (`ec2-*`/`ip-*`) — nothing to register.
+- **163 carry only a generic cloud-provider domain** (e.g. bare `amazonaws.com`) — same, nothing
+  registrable.
+- **107 carry no name at all** — IP-only records.
+
+Of the 746 currently-dark targets, `data/04_verdicts.json` holds **724** takeover verdicts —
+a gap against the fresh 746 this revision's re-derivation found, because that file predates
+some of T14-T17's later probe growth and has not been re-run since; treat the 22-target gap as
+unjudged, not as "not takeoverable," and re-run stage 4 before treating this as final.
+
+**Data hygiene note, carried forward from the 2026-08-03 revision:** one of those 724 verdicts
+(`takeoverable: true`, Amazon S3) is the previously-documented dry-run-into-real-`data/`
+contamination artifact (`203.0.113.20` / a `.example` hostname — both IETF-reserved, neither a
+real target). The prior revision reported this "purged and re-derived → 0"; it is still present
+in `data/04_verdicts.json` on this checkout, so that purge evidently did not stick. Excluded
+here by construction (`tests/fixtures/t21_reference/derive_findings.py`); **flagged as an open
+data-hygiene gap**, not silently re-fixed as part of this documentation story.
+
+**Excluding that artifact, exactly 1 real target verdicts as takeoverable**: a dangling Azure
+Cloud Service DNS label (`*.cloudapp.azure.com`, `confirmation: target_nxdomain`, confidence
+medium) that currently resolves NXDOMAIN, on the same IP as a near-identical hostname that is
+still live and serving MCP today. This is exactly the exposure category this tool exists to
+surface (CLAUDE.md: "assesses whether the domain is acquirable / vulnerable to takeover, so
+affected parties can be notified") — the record is intentionally **not named in this file or in
+any committed test fixture** (see `t21_reference/README.md` for why); it is in
+`out/candidates.json` for the follow-up disclosure step, which is outside this tool's scope.
+No RDAP-lane verdict fired `RDAP_UNREGISTERED` across the judged set — every dark domain that
+RDAP could resolve a status for came back **REGISTERED or INCONCLUSIVE**, never confirmed
+unregistered.
+
+## The PaaS blind spot — measured, still zero for the tenant-URL tier
+
+**Zero of the 2,298 seed records carry a hostname/domain on any of the seven named
+consumer-PaaS tenant-URL suffixes** — `*.vercel.app`, `*.herokuapp.com`, `*.fly.dev`,
+`*.railway.app`, `*.onrender.com`, `*.workers.dev`, `*.netlify.app` — across `hostnames`,
+`domains`, cert subject, and org. This confirms the prior revision's claim still holds on the
+current data. **Nuance the prior revision didn't have:** Shodan's crawler is not architecturally
+blind to vhosts — **430 of 2,298 records were crawled with an explicit `_shodan.options.hostname`
+option** (verified directly against the raw export, exact match), and the current capture file
+already contains 10 `*.azurecontainerapps.io` hostnames (a *first-party* PaaS extension, distinct
+from the *tenant-URL* tier above). The gap is specifically the shared-wildcard tenant-subdomain
+tier those seven suffixes represent, not vhost-awareness in general — consistent with T16/T23's
+finding that Certificate Transparency can't reach that tier either (a platform's tenant hostnames
+never appear in any public CT log because only the wildcard cert gets logged).
+
+## Bounding the darkness claim
+
+The Shodan seed spans **2026-07-03 to 2026-08-02** (verified against the raw export's own
+`timestamp` field — exact match to the prior revision's claim). This document is derived
+2026-08-09, one week past the window's close. **Nothing in this dataset can be claimed dark for
+longer than that window is wide** — roughly 30 days — no matter how dead a host looks today.
+
+Of the 723 currently-dark, non-contaminated targets with a matched seed timestamp: the most
+recent Shodan sighting is **0 days** before the window's end (i.e. some "dark" targets were
+still alive in Shodan's own data on the very day the window closes), **151 were seen alive
+within 1 day of the window's end, and 195 within 2 days** — a meaningfully large slice of
+"dark" that may just be normal churn or instrument noise rather than abandonment, which is
+exactly what a second-vantage re-probe (T19) is designed to separate out.
+
+## Instrument error bar
+
+- **144** targets proved an MCP endpoint but got no auth challenge and no handshake
+  (`MCP_ENDPOINT_PROBE_FAILED`) — the probe's own soft-failure mode, not a fact about the host.
+- **91** targets are `INDETERMINATE_*` (52 redirect-only, 20 WAF-blocked, 19 TLS-only-no-HTTP) —
+  genuinely unclassifiable from this vantage point, not evidence either way.
+- **Second-vantage recovery rate: not yet measured.** T19 ("second-vantage re-probe — separate
+  'blocks our ASN' from 'actually down'") has not run (`prd.json` T19 `passes: false` as of this
+  revision) — do not read the DEAD_A_RECORD/UNREACHABLE counts above as a clean abandonment
+  signal until that story lands and this line is updated with a real percentage.
 
 ## The LLM judgment layer
 
-The LLM stage (Claude CLI, sonnet — narrator over the deterministic facts, never a decider) works
-per-call and produces sensible verdicts, e.g.:
-
-- `mcp.gnpartner.co.kr` → *"Still-live MCP server with a valid cert — nothing dark or actionable, just track it."* (priority low)
-- a dead EC2 host → *"Formerly MCP-branded EC2 host, now dead with no fingerprint and no viable takeover path."* (priority low)
-
-**But it is not viable at batch scale on the current account.** The calls run under
-`rois@air.security` (Air Security **team subscription**, OAuth — the same account as the interactive
-session), so concurrent calls hit the team rate limit and fail; even sequential calls throttle once
-the quota is pressured. A full 1,224-record pass (dark ∪ live-MCP) is ~$68-equivalent and ~4h and
-would compete with interactive usage. Since the deterministic headline is already **0 takeoverable**,
-the LLM cannot change the conclusion — it is enrichment. **Recommended:** run the full LLM pass
-opt-in/overnight (sequential, or against a separate API-console key) if per-record narration is
-wanted; otherwise the deterministic output stands on its own.
-
-## Bugs found by running on real data (both fixed, tests green)
-
-1. **RDAP bootstrap URL was wrong** (`data.iana.org/rdap/dns.rdap.json`, which 404s → should be
-   `dns.json`). The `RDAP_UNREGISTERED` lane silently never fired; unit tests missed it because they
-   inject a bootstrap fixture offline. Fixed, plus fetch-once instead of per-domain. *(The 0
-   purchasable result above is post-fix and real.)*
-2. **Dry-run contamination.** An early `--dry-run` wrote fixture rows into the real `data/` files;
-   because captures are append-only, 2 fixture hosts (TEST-NET IPs, `*.dryrun.example`) mixed into
-   the real run and surfaced as a bogus "1 takeoverable Amazon S3." Purged and re-derived → 0.
-   *(Follow-up worth doing: `--dry-run` should write to a temp dir, not the real `data/` paths.)*
+Unchanged from the prior revision's finding: the LLM stage (Claude CLI, sonnet — narrator over
+the deterministic facts, never a decider) produces sensible per-record verdicts but is not
+viable at batch scale on a team-subscription account (concurrent/sequential calls both hit the
+team rate limit under sustained load). Since the deterministic exposure/takeover facts above
+don't depend on it, the LLM layer remains enrichment, not the headline.
 
 ## CORS/Origin blind spot (T22) — measured, not assumed
 
@@ -111,25 +187,38 @@ favor of a measured number (full breakdown, method, and sources:
   code path that CORS/Origin never touches. The blind spot this dataset actually has is concentrated
   in nginx-fronted and Express stacks, not the Python stacks the theory anticipated.
 
-**This is large enough to require flagging every population claim below and in "The funnel" as
-needing revision, rather than quietly restating them**: this measurement demonstrates that a
-banner-only (no active probe) read of this population would undercount MCP exposure by ~28%, and
-that undercount is not evenly distributed by stack. It does not by itself relabel any of the
-582/1,076/572/68/640 counts above — those already come from the active stage-2 captures, not a
-banner-only read — but they were computed against an older two-state classification (T12/T13/T14/T15
-postdate this section's headline numbers); a rewrite against current data is tracked separately (T21)
-and should read this section before restating any of them.
+**This is large enough to require flagging every population claim in this document as
+measured-with-caveats rather than restated verbatim from an earlier run**: this measurement
+demonstrates that a banner-only (no active probe) read of this population would undercount MCP
+exposure by ~28%, unevenly by stack. The funnel counts above already come from the active
+stage-2 captures (not a banner-only read), so this section's own numbers are not directly
+folded into "The funnel" — read it as context for how much *more* exposure exists beyond what
+even this active-probe funnel captures the moment the underlying stacks/CORS behavior shift.
+
+## Censys — secondhand context, not independently verified
+
+Censys has independently published an MCP census (reported figures: 12,520 services / 8,758 IPs
+at 2026-04-28, later reported 21,000+) that is useful context for what a 2,298-host,
+single-signal seed does and does not cover. This is marked **secondhand** deliberately: the
+source page returns HTTP 403 to automated fetches, so these figures have not been read directly
+from Censys's own publication, only cited from secondary reporting. Do not treat them as
+verified until someone reads the source page by hand.
 
 ## Caveats before acting on anything here
 
-- **DEAD_A_RECORD needs a second look** from a different network at a different time — one probe is one moment.
-- **RDAP `inconclusive` is not `available`** — 46 dark hosts are on TLDs without RDAP; check WHOIS by hand if any matter.
+- **DEAD_A_RECORD needs a second look** from a different network at a different time — one probe
+  is one moment, and T19 is the story that turns this from a caveat into a measured error bar.
+- **RDAP `inconclusive` is not `available`** — dark hosts on TLDs without RDAP need a manual
+  WHOIS check before anyone treats "not confirmed registered" as "unregistered."
 - `observed_at` on each record is when evidence was **observed**, not when the file was written.
-- **The observable darkness window is capped by Shodan's own refresh cycle.** This seed spans
-  `2026-07-03` to `2026-08-02` only (see `seed_observation_window` in `out/candidates.json`'s run
-  header) — a target's `days_since_last_seen` can never truthfully claim a darkness age longer ago
-  than that window is wide, no matter how "dead" a host looks today.
-- The 582 live-MCP hosts are a **tracking** list, not a disclosure list — they are serving normally.
+- **The observable darkness window is capped by Shodan's own refresh cycle** — 2026-07-03 to
+  2026-08-02 for this seed. A target's darkness age can never truthfully exceed that window's
+  width (~30 days), no matter how dead a host looks on the day this document was derived.
+- The MCP-positive-but-live population (1,201 targets) is a **tracking** list, not a disclosure
+  list — they are serving normally.
+- `data/04_verdicts.json` still contains one known test-fixture contamination record
+  (`203.0.113.20`/`.example`) despite a prior revision reporting it purged — see "The takeover
+  lane" above. Worth its own cleanup story so this stops needing a footnote every revision.
 
 ## Reproduce
 
@@ -139,3 +228,7 @@ python -m darkhosts --contact you@example.org --seed mcp-hits-tls.json.gz
 
 Each stage reads/writes one file under `data/`; delete a stage's output (or `--from-stage N`) to
 re-run. Re-interpretation (classify/takeover/LLM) needs no network — it runs off `02_captures.jsonl`.
+This document's own numbers are regenerated with
+`python tests/fixtures/t21_reference/derive_findings.py > tests/fixtures/t21_reference/funnel.json`
+(see that directory's README for exact provenance and why some earlier-cited figures don't
+byte-match here).
