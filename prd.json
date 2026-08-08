@@ -522,7 +522,7 @@
         "WHEN the registry adapter parses a FROZEN fixture page of a version=latest crawl, THEN it correctly extracts the distinct remote hostnames, classifies the PaaS-suffix subset, and emits zero hostnames containing '{'. The 8,037-hostname / 886-PaaS figures are recorded-2026-08-07 context from a LIVE registry crawl and are NOT reproducible (the registry grows daily) - keep them as documented context with tolerance, never as an equality assertion, and never re-crawl inside a test (offline rule). The parser-property checks below (pipeworx dedup, no-'{') ARE hard assertions.",
         "WHEN hostnames are counted, THEN gateway.pipeworx.io contributes exactly one host despite carrying 1,311 URL rows"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T17",

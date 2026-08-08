@@ -2091,3 +2091,31 @@ pre-existing T12-golden self-skips), offline, ~3.3s. `test_detection_only`
 passes:true in prd.json (verifier's job).
 
 READY_FOR_VERIFICATION: T16
+
+VERIFIED_PASS: T16 — all 8 acceptance criteria re-derived and confirmed:
+(1) Shodan fan-out re-derived myself against the real /data/dev/air/mcp-hits-tls.json.gz
+— mcp.gr-staging.com collapses to exactly one target with 15 connect_ips (literal
+match); aggregate drifted to 2,714/1,279 on today's copy, tolerance-scoped by the
+criterion itself, not asserted as equality anywhere. (2) shodan+crtsh merge — one
+target, both sources present, confirmed by reading + passing test. (3) name-only
+target DNS/Host/SNI behavior in s2_probe.py. (4) s3_classify.py:412
+target_id_for_capture synthesizes f"{host or ip}:{port}" for pre-T16 captures. (5)
+s6_output.py:170 _source_coverage backs the per-source targets/unique/mcp-positive-rate
+header. (6) registry 3-versions-one-target dedupe-by-URL confirmed. (7) and (8) — the
+two criteria this story previously FAILED on (no committed fixture exercised the
+registry parser at the story-cited 1,311/886 scale) — are now covered by the new
+tests/fixtures/t16_reference/ (generator + committed registry_page.json + README) and
+test_registry_frozen_page_scale_and_paas_classification: regenerated the fixture from
+its own script and diffed byte-identical against the committed copy (no drift,
+deterministic); adversarially broke the template-brace filter (25 vs expected 22
+targets) and the merge-by-target_id dedupe (1547 vs 22) in turn and confirmed the test
+catches both — the assertions are load-bearing, not vacuous. The fixture is synthetic
+but transparently documented as such (README cites the story text for why), generated
+fresh in-repo from a committed script — not vendored from any scratch/tmp path.
+
+Suite: `pytest -q -W error::RuntimeWarning` -> 144 passed, 2 skipped (pre-existing
+T12-golden self-skips), offline, ~3s. test_detection_only (10/10) and
+test_no_network_at_import both re-run green independently. Diff since the last
+verifier note is additive test/fixture files only (git show HEAD --name-status
+confirms) — no new network calls, no forbidden active footprint. Set passes:true for
+T16 in prd.json.
