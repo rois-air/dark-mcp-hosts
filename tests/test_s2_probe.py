@@ -78,10 +78,12 @@ class FakeClient:
     while the recorded hostname rode in via Host header + SNI, plus the full sent
     headers separately so Origin/MCP-Protocol-Version can be checked without
     disturbing the tuple-shaped `.calls` assertions. An unplanned url raises
-    ConnectError (a dead seed IP), never KeyError."""
+    ConnectError (a dead seed IP), never KeyError - unless `default` is given,
+    in which case an unplanned url gets that neutral response instead."""
 
-    def __init__(self, plan):
+    def __init__(self, plan, default=None):
         self._plan = plan
+        self._default = default
         self.calls = []
         self.sent_headers = []
 
@@ -90,7 +92,7 @@ class FakeClient:
         sni = (extensions or {}).get("sni_hostname")
         self.calls.append((method, url, host, sni))
         self.sent_headers.append((method, url, dict(headers or {})))
-        resp = self._plan.get((method, url))
+        resp = self._plan.get((method, url), self._default)
         if resp is None:
             return _StreamCtx(exc=httpx.ConnectError("connection refused"))
         return _StreamCtx(resp=resp)
@@ -509,3 +511,190 @@ def test_missing_contact_raises_before_any_probe(tmp_path):
         pass
 
     assert client.calls == []
+
+
+# ---- T15 -------------------------------------------------------------
+
+def _two_name_resolver():
+    return FakeResolver({
+        ("a.example.com", "A"): ["1.2.3.4"],
+        ("a.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("a.example.com", "CNAME"): dns.resolver.NoAnswer(),
+        ("b.example.com", "A"): ["1.2.3.4"],
+        ("b.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("b.example.com", "CNAME"): dns.resolver.NoAnswer(),
+    })
+
+
+def test_bare_ip_is_probed_last_among_candidate_hosts(tmp_path, monkeypatch):
+    # A single trimmed path keeps this test small: neutral (no-signal) 200s on
+    # every host, so the walk exhausts both real names AND finally the IP.
+    monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
+    neutral = FakeStreamResponse(200, {"content-type": "text/plain"}, body=b"hi")
+    client = FakeClient({}, default=neutral)
+    resolver = _two_name_resolver()
+    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["a.example.com", "b.example.com"],
+             "ssl": {}, "baseline_evidence": "medium: banner session-id leak"}]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
+    # both real names tried (Host/SNI set), the bare IP tried last (no Host/SNI)
+    assert [c[2] for c in calls] == ["a.example.com", "b.example.com", None]
+    assert calls[-1] == ("POST", "https://1.2.3.4:443/mcp", None, None)
+
+
+def test_hard_tcp_failure_stops_the_whole_target_not_just_one_host(tmp_path):
+    # A raw TCP-layer connect failure is IP:port-level, not host-dependent (it
+    # happens before any Host header or SNI is even sent) - probing a second
+    # real name at the same dead seed IP would just repeat the identical
+    # failure. Only one call should ever be made, even though two names exist.
+    resolver = _two_name_resolver()
+    client = FakeClient({})  # no plan at all -> every call is ConnectError
+    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["a.example.com", "b.example.com"],
+             "ssl": {}, "baseline_evidence": "medium: banner session-id leak"}]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
+    assert len(calls) == 1
+    assert calls[0][2] == "a.example.com"  # only the first candidate host was ever tried
+
+
+def test_legacy_paths_run_only_when_the_target_already_shows_a_signal(tmp_path, monkeypatch):
+    monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
+    monkeypatch.setattr(s2_probe, "LEGACY_PATHS", ["/sse"])
+
+    # A medium-tier CORS signal on the primary path (no high tier, no tcp
+    # failure) - this is exactly the case the legacy branch is gated on.
+    signal_resp = FakeStreamResponse(
+        200, {"access-control-expose-headers": "Mcp-Session-Id",
+              "content-type": "text/plain"}, body=b"hi")
+    legacy_resp = FakeStreamResponse(200, {"content-type": "text/plain"}, body=b"hi")
+    client = FakeClient({
+        ("POST", "https://1.2.3.4:443/mcp"): signal_resp,
+        ("POST", "https://1.2.3.4:443/sse"): legacy_resp,
+    })
+    resolver = _alive_resolver()
+    out_path = _run(tmp_path, resolver, client)
+    calls = [c[1] for c in client.calls if c[1].startswith("https://1.2.3.4:")]
+    assert "https://1.2.3.4:443/sse" in calls
+
+
+def test_legacy_paths_skipped_when_the_target_shows_no_signal_at_all(tmp_path, monkeypatch):
+    monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
+    monkeypatch.setattr(s2_probe, "LEGACY_PATHS", ["/sse"])
+
+    plain_resp = FakeStreamResponse(200, {"content-type": "text/plain"}, body=b"hi")
+    client = FakeClient({("POST", "https://1.2.3.4:443/mcp"): plain_resp})
+    resolver = _alive_resolver()
+    out_path = _run(tmp_path, resolver, client)
+    calls = [c[1] for c in client.calls if c[1].startswith("https://1.2.3.4:")]
+    assert "https://1.2.3.4:443/sse" not in calls
+
+
+def test_oauth_harvested_path_is_probed_for_this_target_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
+    monkeypatch.setattr(s2_probe, "LEGACY_PATHS", [])
+
+    challenge = FakeStreamResponse(
+        401,
+        {"www-authenticate": ('Bearer resource_metadata='
+                               '"https://mcp.example.com/.well-known/'
+                               'oauth-protected-resource/api/other"'),
+         "content-type": "text/plain"},
+        body=b"unauthorized",
+    )
+    harvested_hit = FakeStreamResponse(
+        406, {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2",
+              "content-type": "application/json"}, body=b"{}",
+    )
+    client = FakeClient({
+        ("POST", "https://1.2.3.4:443/mcp"): challenge,
+        ("POST", "https://1.2.3.4:443/api/other"): harvested_hit,
+    })
+    resolver = _alive_resolver()
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+
+    harvested = next(c for c in captures if c["path"] == "/api/other")
+    assert harvested["tier"] == "high"
+
+    # a second, unrelated seed never gets the harvested path probed for it
+    other_seed_out = tmp_path / "other_out.jsonl"
+    other_resolver = FakeResolver({
+        ("mcp2.example.com", "A"): ["2.2.2.2"],
+        ("mcp2.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp2.example.com", "CNAME"): dns.resolver.NoAnswer(),
+    })
+    other_client = FakeClient({
+        ("POST", "https://2.2.2.2:443/mcp"): FakeStreamResponse(
+            200, {"content-type": "text/plain"}, body=b"hi"),
+    })
+    in_path2 = tmp_path / "01_seed_other.json"
+    seed2 = [{"ip": "2.2.2.2", "port": 443, "hostnames": ["mcp2.example.com"], "ssl": {},
+              "baseline_evidence": "medium: banner session-id leak"}]
+    write_stage(str(in_path2), seed2)
+    s2_probe.run(input_path=str(in_path2), output_path=str(other_seed_out), contact=CONTACT,
+                 resolver=other_resolver, client=other_client, sleep_fn=NO_SLEEP)
+    assert not any(c[1].endswith("/api/other") for c in other_client.calls)
+
+
+def test_owned_clients_follow_redirects_with_a_bounded_hop_count(tmp_path, monkeypatch):
+    captured = []
+    RealAsyncClient = httpx.AsyncClient
+
+    class RecordingClient(RealAsyncClient):
+        def __init__(self, *args, **kwargs):
+            captured.append(kwargs)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", RecordingClient)
+
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), [])  # no targets: proves the client kwargs alone
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=_alive_resolver(), sleep_fn=NO_SLEEP)
+
+    assert len(captured) == 2  # the verifying client + the insecure retry client
+    for kwargs in captured:
+        assert kwargs.get("follow_redirects") is True
+        assert kwargs.get("max_redirects") == config.MAX_REDIRECTS
+
+
+def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
+    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["mcp.example.com"], "ssl": {},
+             "baseline_evidence": "medium: banner session-id leak"}]
+    requested = []
+
+    def handler(request):
+        requested.append(str(request.url))
+        if len(requested) == 1:
+            return httpx.Response(
+                301, headers={"Location": "https://mcp-moved.example.com/mcp"})
+        return httpx.Response(
+            406, headers={"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2",
+                          "content-type": "application/json"}, content=b"{}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                                follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
+    resolver = _alive_resolver()
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    captures = read_jsonl(str(out_path))
+    cap = next(c for c in captures if c["ip"] == "1.2.3.4")
+    # httpx omits the default :443 port when rendering the url as a string
+    assert requested == ["https://1.2.3.4/mcp", "https://mcp-moved.example.com/mcp"]
+    assert cap["http_status"] == 406       # the final response, not the 301
+    assert cap["tier"] == "high"

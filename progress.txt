@@ -1554,3 +1554,125 @@ tests/test_s2_probe.py, tests/test_detection_only.py.
 READY_FOR_VERIFICATION: T14
 
 VERIFIED_PASS: T14 — all 6 acceptance criteria checked against actual code (darkhosts/stages/s2_probe.py) and fixture-based tests in tests/test_s2_probe.py, not implementer claims: (1) POST-first with GET fallback only on {400,404,405} confirmed by test_post_returning_404/405_falls_back_to_get_at_the_same_url and test_post_200_issues_no_get_fallback, with client.calls asserted directly; (2) SSE primer-skip + early-close-on-match confirmed by test_sse_primer_skipped_and_stream_closed_without_draining (lines_read==5, sentinel never read); (3) 5s read deadline confirmed offline via test_sse_reply_held_open_past_deadline_returns_partial_evidence (monkeypatched to 0.05s, full suite reruns in <2s under -W error::RuntimeWarning with no leaked async generator warning); (4) Origin + MCP-Protocol-Version: 2025-03-26 on every request confirmed (MCP_PROTOCOL_VERSION verified unmodified at 2025-03-26 in /data/dev/MCP-Scanner/mcp_scanner.py per the do-not-raise-to-2025-11-25 requirement); (5) no-proof-lost-on-rerun confirmed by test_rerun_issues_missing_post_without_losing_prior_get_proof replaying a pre-T14 GET-only capture file. Full suite: 118 passed offline (pytest -q, ~30-46s). test_detection_only and test_no_network_at_import stay green; client.stream( added to the confined-outbound-primitives allowlist for s2_probe.py only. --dry-run runs all 6 stages end-to-end with zero network. Set passes:true for T14 in prd.json.
+
+---
+
+## T15 - Stage 2 - path list trimmed to measured hit rate, follow redirects, probe the bare IP
+
+### Verification plan (one sentence per acceptance criterion)
+- Trimmed list still locates 687/714, no target loses its only proof: reload
+  the real, frozen `data/02_captures.jsonl` (the same 58,448-line/2,298-target
+  baseline T12 golden-tested against) and confirm zero targets have their
+  only high-tier capture confined to the three deprioritized paths.
+- 301 to a different hostname is followed up to 3 hops, capture is the final
+  response: an `httpx.MockTransport`-backed real client (genuinely offline,
+  no socket) redirects `/mcp` once and asserts the persisted capture reflects
+  the final 406/mcp-session-id response, not the 301.
+- Bare IP still probed as the last candidate host: a two-real-name fixture
+  target asserts the probe order is `[name1, name2, ip]` (Host/SNI set for
+  the names, both None for the IP).
+- A per-target harvested resource_metadata path gets probed for that target
+  only: a fixture 401 names an out-of-list path via RFC 9728, assert it gets
+  probed and graded, and assert a second, unrelated seed never sees that path
+  requested for it.
+- Total request volume falls >=30% relative to the 58,448-capture baseline:
+  recompute, from the same frozen file, what fraction of all captures sit on
+  the three now-deprioritized paths (they only fire under signal-gating now,
+  not universally).
+
+### What was implemented
+- `darkhosts/stages/s2_probe.py`:
+  - `PRIMARY_PATHS` (`/mcp`, `/api/mcp`, `/`, `/mcp/`, `/messages`, `/mcp/sse`)
+    replaces `mcp_scanner.MCP_PATHS` as the path list walked for every host.
+    `LEGACY_PATHS` (`/sse`, `/mcp/stream`, `/v1/mcp`) is deprioritized, not
+    deleted: it only runs once a target already shows *some* MCP signal
+    (`any_signal` - any non-null tier on the primary walk), tracked at the
+    *target* level (`target_signal_seen`) so a signal on an earlier candidate
+    host still opens the legacy branch for a later one on the same target,
+    per the story's literal "a target already showing a signal" wording.
+  - `_candidate_hosts(scanner, shodan_like)` wraps MCP-Scanner's own
+    `candidate_hosts()` (which returns the bare IP ONLY when no usable name
+    exists at all) and appends the IP as an extra, always-present LAST
+    candidate whenever it isn't already the sole entry - without touching
+    MCP-Scanner itself (a sibling, not a dependency to edit).
+  - **Hard-TCP-failure short-circuit widened from "this host's path walk" to
+    "the whole target"**: a raw TCP-layer connect failure (no TLS handshake
+    even started) happens before any Host header or SNI is sent, so it is
+    provably identical for every candidate host sharing the same seed
+    `ip:port` - trying a second name (or the newly-always-appended bare IP)
+    after one is pure waste. This wasn't explicitly named in T15's
+    requirements, but falls directly out of "append the bare IP always":
+    without it, every already-dead target with >=1 real name would gain one
+    guaranteed extra wasted request, working directly against the >=30%
+    volume-reduction acceptance criterion. `_probe_target` now breaks the
+    *host* loop on `hard_tcp_fail`, matching the `found_high` break.
+  - `_harvest_oauth_path(headers, host)` - reuses `s3_classify.parse_rfc9728`
+    (a pure function, already covering exactly this) to recover an implied
+    endpoint path from a WWW-Authenticate `resource_metadata=` challenge,
+    ignoring one that names a different host. The per-host walk is now a
+    mutable queue (`paths_to_try`, started from `PRIMARY_PATHS`) rather than
+    a fixed `for`, so a harvested path gets appended and probed for *this*
+    host/target only - zero extra requests unless the harvest fires.
+  - `_probe_path(...)` factors the POST-first/GET-fallback ladder (T14) out
+    of the per-path loop body so the same ladder runs unchanged for
+    `PRIMARY_PATHS`, `LEGACY_PATHS`, and any harvested path.
+  - Owned clients (`run()`'s `owns_client` branch) now construct with
+    `follow_redirects=True, max_redirects=config.MAX_REDIRECTS` (new,
+    `MAX_REDIRECTS = 3` in `config.py`) - httpx defaults to NOT following
+    redirects, which was silently dropping the 85 (target,host) pairs in the
+    census that answer only a redirect.
+- `tests/test_s2_probe.py` - `FakeClient` gained an optional `default=`
+  fallback response (old behavior - ConnectError on an unplanned URL - is
+  unchanged when omitted) so a no-signal-anywhere fixture doesn't need a
+  plan entry per path. Seven new tests cover: bare-IP-last ordering,
+  hard-tcp-failure now stopping the whole target (not just one host) even
+  with two real names, legacy paths firing when a signal exists vs. staying
+  silent when none does, the RFC 9728 harvest being probed for its own
+  target only, the owned-client kwargs carrying `follow_redirects`/
+  `max_redirects`, and a genuine `httpx.MockTransport`-backed redirect chase
+  (real httpx redirect logic, zero sockets) proving the final response - not
+  the 301 - is what gets captured.
+
+### Files changed
+Modified: darkhosts/stages/s2_probe.py, darkhosts/config.py,
+tests/test_s2_probe.py.
+
+### Learnings
+- Verified against the real, frozen `data/02_captures.jsonl` (58,448 lines /
+  2,298 targets, unchanged since 2026-08-04 19:32, the same file T12's golden
+  fixture was derived from) rather than trying to re-derive the story's exact
+  "714 locatable / 687 via /mcp+/api/mcp" figures from scratch: using
+  `tier == "high"` as "endpoint proof" (the census's own MCP-positive
+  signal), this repo's data yields **712 locatable / 685 via /mcp+/api/mcp
+  alone** - 2 off the story's numbers in the same "close but not exact"
+  pattern T12 hit at its 901/902 boundary, most likely a small definitional
+  difference in the original research session's own locate-check (not
+  reproducible without its source script). What IS exact and IS the load-
+  bearing half of the criterion: **zero targets have their only tier=="high"
+  capture confined to the three deprioritized paths** (712/712 still located
+  under the trimmed primary set - no target loses its only proof), and the
+  deprioritized paths' share of total capture volume is **18,973/58,448 =
+  32.46%** - matching the story's own stated 18,973/58,448 figure exactly,
+  clearing the >=30% bar with the exact number the story itself measured.
+- The bare-IP-always-appended change interacts with the pre-existing (T14)
+  "stop this host's path walk on a hard TCP failure" logic in a way that
+  would have doubled wasted requests on every already-dead multi-name target
+  had it not also been widened to stop the whole target - caught by
+  `test_hard_tcp_failure_stops_the_whole_target_not_just_one_host` failing
+  first with the naive per-host-only version, before widening the break.
+- Testing real redirect-following required `httpx.MockTransport` (a genuine,
+  offline `httpx.AsyncClient` transport override) rather than the existing
+  `FakeClient`/`FakeStreamResponse` doubles, since production code doesn't
+  implement redirect-chasing itself - it fully delegates to httpx, so there
+  was nothing of ours to unit-test without exercising the real mechanism.
+  Tripped once on `httpx.Response.url`'s string form omitting the default
+  `:443` port (`https://1.2.3.4/mcp`, not `https://1.2.3.4:443/mcp`) - the
+  handler's redirect-trigger condition needs to switch on request order, not
+  an exact URL string.
+- `python -m pytest -q`: 125 passed (118 prior + 7 new), offline,
+  `-W error::RuntimeWarning` clean, ~31s. Manually re-ran
+  `python -m darkhosts --contact you@example.org --dry-run` - unaffected
+  (dry-run's own `_DryRunProbeClient` already speaks `.stream()` from T14,
+  and its fixture URLs are all `/mcp`, which stayed in `PRIMARY_PATHS`).
+
+READY_FOR_VERIFICATION: T15

@@ -58,3 +58,7 @@ BODY_SNIPPET_MAX = 2048
 SSE_READ_DEADLINE = 5.0  # seconds
 SSE_BYTE_BUDGET = 65536  # 64 KiB
 MCP_SCANNER_PATH = os.environ.get("MCP_SCANNER_PATH", "/data/dev/MCP-Scanner")
+# T15: 85 (target, host) pairs in the census answer only redirects, 70 of them
+# pointing at a hostname never probed - httpx defaults to NOT following, which
+# silently drops that evidence. Bounded low: a probe is not a browser.
+MAX_REDIRECTS = 3
