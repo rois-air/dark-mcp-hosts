@@ -1430,3 +1430,125 @@ VERIFIED_PASS: T12 — Adversarially re-verified against the actual code (darkho
 READY_FOR_VERIFICATION: T13
 
 VERIFIED_PASS: T13 — re-derived counts directly against the real /data/dev/air/mcp-hits-tls.json.gz (not committed): meta.cloud.provider set on 2,073/2,298 records, 43 honeypot-tagged records excluded by --drop-honeypots (2298→2255), 189 eol-product records — all match PRD exactly. Confirmed meta.{org,isp,asn,cloud,tags,domains,product,http_server,http_headers_hash,http_title,shodan_ptr,eol_product} present on seed records (s1_seed.py:29-46). Confirmed days_since_last_seen computed from seed observed_at (s6_output.py:85-90) and bounded/documented via seed_observation_window header field, verified per-record in test_darkness_age_never_exceeds_the_seed_observation_window (tests/test_s6_output.py:182). Confirmed s1_seed.py imports only gzip/json/logging/config/write_stage (no network) and LIVE_STAGES_NEEDING_CONTACT stays {2, 4} (cli.py:27). Full suite: 109 passed, offline, no network/claude-spawn/sleep. Detection-only guard intact.
+
+---
+
+## T14 - Stage 2 - POST-first probe ladder, no early exit, streaming SSE read
+
+### Verification plan (one sentence per acceptance criterion)
+- GET-high still followed by POST: fixture where the POST at a URL answers
+  404 (triggering the ladder's GET fallback) and the fallback GET grades
+  high; assert the POST capture is persisted at that same URL alongside the
+  GET, in that order.
+- SSE primer skipped + result parsed + no over-read: an SSE fixture whose
+  lines are primer, then the matching JSON-RPC result, then a sentinel line;
+  assert the parsed result grades high and the sentinel line was never
+  pulled from the fake stream.
+- Held-open stream returns partial evidence: an SSE fixture that hangs after
+  its fixed lines with `config.SSE_READ_DEADLINE` monkeypatched small;
+  assert a capture is still written (layer_reached="http") instead of the
+  probe hanging or raising.
+- 405/404 -> GET fallback at the same URL; 200 -> no fallback: two fixtures,
+  asserting the fallback GET call exists in one case and is entirely absent
+  in the other.
+- Origin + MCP-Protocol-Version on every request: assert both headers on the
+  POST, the fallback GET, and a bare-IP request via the client's recorded
+  `sent_headers`.
+- Re-run gains the missing POST without losing prior proof: seed a captures
+  file with only a pre-T14 GET-high record (no POST), re-run, and assert the
+  POST is newly issued and persisted while the GET record is untouched and
+  not re-requested.
+
+### What was implemented
+- `darkhosts/stages/s2_probe.py` — reordered the per-path ladder in
+  `_probe_target` to POST-first: `initialize` is now issued (subject to the
+  existing resume cache) before any GET, and a high-tier POST result stops
+  the walk exactly like a high-tier GET used to. The old "GET grades high ->
+  break before POST" early exit is gone entirely — POST is attempted for
+  every path regardless of what any earlier or cached GET already showed,
+  which is also what makes a re-run against pre-T14 captures backfill the
+  missing POST without touching the old GET record. GET is now issued only
+  as a fallback, gated on `post_result["http_status"] in
+  _HTTP_FALLBACK_STATUSES` (`{400, 404, 405}`) at the same URL — the spec's
+  own transport-detection ladder, inverse of the old order. The existing
+  hard-tcp-failure short-circuit (stop the whole host on a dead connection)
+  now checks the POST result instead of the GET result, since POST is the
+  first request per path.
+- `_read_reply(resp, expect_id=None)` — the new bounded stream reader,
+  replacing the old `resp.content` (already-buffered, non-streaming) read.
+  Reads via `resp.aiter_bytes()` for a plain body or `resp.aiter_lines()`
+  for `text/event-stream`, gated by `asyncio.wait_for` against
+  `config.SSE_READ_DEADLINE` (5s) and a running byte/char total against
+  `config.SSE_BYTE_BUDGET` (64 KiB) — a stream held open past the deadline
+  breaks the read loop and returns whatever was collected, never raising
+  `ReadTimeout` with the buffer discarded. For an SSE reply, an empty `data:`
+  field (the primer/keepalive event) is skipped, and — when `expect_id` is
+  given (the POST initialize's `id: 1`) — the loop returns the parsed
+  payload and stops (closing the connection without draining the rest of
+  the stream) the moment a `data:` line parses as JSON-RPC with a matching
+  id. `body_snippet` on the capture record still truncates to
+  `config.BODY_SNIPPET_MAX` (2048) regardless of how much of the 64 KiB
+  budget was actually read to find the match.
+- `_with_stream(client, insecure_client, method, url, headers, json_body,
+  handle, extensions=None)` — replaces the old `_send` helper (which wrapped
+  a already-buffered `.get()`/`.post()` call). Opens `client.stream(...)` as
+  an `async with` block and runs `handle(resp)` inside it, retrying once
+  with the non-verifying client on a TLS-cert error exactly like `_send`
+  did. `_probe_get`/`_probe_post` both now build their headers (including
+  the two new ones below) and call this instead of `client.get`/`client.post`.
+- Every request (`_probe_get` and `_probe_post`) now sends `Origin:
+  https://<host-header-or-host>` (`_origin_for`, falling back to the bare IP
+  when there's no vhost name) and `MCP-Protocol-Version:` set to
+  `mcp_scanner.MCP_PROTOCOL_VERSION` — already `"2025-03-26"` in MCP-Scanner,
+  so no new constant was needed and the "do not raise to 2025-11-25"
+  requirement is satisfied by construction, not by a guard.
+- `darkhosts/config.py` — added `SSE_READ_DEADLINE = 5.0` and
+  `SSE_BYTE_BUDGET = 65536`, read live (not captured at import) so tests can
+  `monkeypatch.setattr(config, "SSE_READ_DEADLINE", ...)` to exercise the
+  deadline in milliseconds instead of real seconds.
+- `darkhosts/cli.py` — the `--dry-run` stub `_DryRunProbeClient` now exposes
+  `.stream(method, url, headers, json, extensions)` (returning a small
+  `_DryRunStreamCtx` async context manager) instead of `.get`/`.post`, and
+  `_DryRunResponse` grew `aiter_bytes`/`aiter_lines` generators over its
+  fixed `.content`. The dry-run fixture plan is now keyed by `("POST", url)`
+  for the alive host, matching the new POST-first order.
+- `tests/test_s2_probe.py` — rewritten `FakeClient`/`FakeResponse` as a
+  `.stream()`-returning double (`FakeStreamResponse` + `_StreamCtx`) since
+  production code no longer calls `.get()`/`.post()` at all; `FakeClient`
+  also records `sent_headers` (full header dicts per call) alongside the
+  existing `.calls` tuples so Origin/MCP-Protocol-Version can be asserted
+  without disturbing the many existing tuple-equality assertions on
+  `.calls`. Covers all 6 acceptance criteria per the verification plan
+  above, plus the pre-existing coverage (alive/dead seed pinning, body cap,
+  headers-verbatim, resume-skips-cached, cert-error retry, bare-IP probing,
+  missing-contact guard) ported to the new POST-first order.
+- `tests/test_detection_only.py` — added `"client.stream(": {"s2_probe.py"}`
+  to the confined-outbound-primitives table, since that's the actual
+  primitive stage 2 now uses (the old `client.get(`/`client.post(` strings
+  no longer appear in the file at all, so the existing entries for them
+  passed vacuously without this addition).
+
+### Files changed
+Modified: darkhosts/stages/s2_probe.py, darkhosts/config.py, darkhosts/cli.py,
+tests/test_s2_probe.py, tests/test_detection_only.py.
+
+### Learnings
+- The "no previously-proved target loses its proof" criterion falls out for
+  free from "POST is attempted per path regardless of any GET result" — no
+  special-cased resume logic was needed. A re-run against an old capture
+  file with a cached GET-high and no POST record simply issues the POST
+  (its cache key is absent) while the GET stays cached and is never
+  re-requested (its cache key is present) — verified directly in
+  `test_rerun_issues_missing_post_without_losing_prior_get_proof`.
+- Deadline-testing an intentionally-hung async generator
+  (`await asyncio.Event().wait()` inside `aiter_lines`) works cleanly with
+  `asyncio.wait_for` + a monkeypatched millisecond-scale
+  `config.SSE_READ_DEADLINE` — no real 5-second wait in any test, and no
+  `RuntimeWarning` about an unclosed async generator (checked with
+  `python -W error::RuntimeWarning`).
+- `httpx.AsyncClient.stream()` accepts `json=` directly (httpx 0.28.1
+  installed here), so the POST initialize body needed no `content=`/manual
+  serialization workaround.
+- `python -m pytest -q`: 118 passed (109 prior + 9 new/net), offline, ~31s.
+
+READY_FOR_VERIFICATION: T14

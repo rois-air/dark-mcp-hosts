@@ -11,6 +11,12 @@ stop the whole target the moment a high-tier capture is found (mirrors
 MCP-Scanner's own early-exit - no point hammering a host once it's proven
 alive). A target that never lights up gets the full walk, because a
 confident dark verdict needs the misses on record.
+
+Per-path ladder (T14): POST initialize first - the request that actually
+proves a handshake - falling back to a GET at the same URL only on
+{400,404,405}, per the spec's own backwards-compatibility section. A
+high-tier GET no longer short-circuits the POST: the two are independent
+pieces of evidence and both get recorded.
 """
 import asyncio
 import ipaddress
@@ -204,19 +210,95 @@ def _layer_for_exception(exc):
     return "tcp"
 
 
-async def _send(client, insecure_client, send):
-    """Run `send(client)`; on a TLS-cert error, retry once with the non-verifying
-    client so a live host behind an expired/self-signed cert is graded instead
-    of being mistaken for a dead connection. Returns (resp, cert_valid, exc,
-    cert_seen): resp is None on failure; cert_valid is False whenever a cert
-    error was hit; cert_seen means the host reached TLS (so it is alive).
+def _origin_for(host_header, host):
+    """The MCP spec (and browser CORS behavior it mirrors) wants an Origin
+    naming the vhost being addressed - the Host header name when there is
+    one, else the bare IP itself."""
+    return f"https://{host_header or host}"
+
+
+async def _read_reply(resp, expect_id=None):
+    """Read a streamed response body, honoring config.SSE_READ_DEADLINE /
+    SSE_BYTE_BUDGET so a server holding the connection open never costs more
+    than a bounded amount of evidence-gathering time - whatever was read
+    before the deadline/budget is kept, never discarded behind a raised
+    ReadTimeout.
+
+    A text/event-stream reply is read line by line via aiter_lines(): an
+    empty `data:` field (the SSE primer/keepalive event) is skipped, and if
+    `expect_id` is given, the read stops - closing the connection without
+    waiting for the stream to end - as soon as a `data:` line parses as a
+    JSON-RPC object whose id matches. Any other content type is read as
+    plain bytes via aiter_bytes() up to the same budget/deadline.
+
+    Returns (headers_dict, status_code, text, payload) where payload is the
+    matched JSON-RPC object (SSE reply to a request with `expect_id`) or None.
     """
+    headers_dict = dict(resp.headers)
+    lowered = {k.lower(): v for k, v in headers_dict.items()}
+    is_sse = "event-stream" in lowered.get("content-type", "").lower()
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    total = 0
+    payload = None
+    parts = []
+
+    if is_sse:
+        aiter = resp.aiter_lines()
+    else:
+        aiter = resp.aiter_bytes()
+
+    while total < config.SSE_BYTE_BUDGET:
+        remaining = config.SSE_READ_DEADLINE - (loop.time() - start)
+        if remaining <= 0:
+            break
+        try:
+            chunk = await asyncio.wait_for(aiter.__anext__(), timeout=remaining)
+        except (asyncio.TimeoutError, StopAsyncIteration):
+            break
+        parts.append(chunk)
+        total += len(chunk)
+        if not is_sse:
+            continue
+        if not chunk.startswith("data:"):
+            continue
+        data = chunk[len("data:"):].strip()
+        if not data:
+            continue  # SSE primer/keepalive event: no payload to parse
+        try:
+            candidate = json.loads(data)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if expect_id is None or (isinstance(candidate, dict)
+                                  and candidate.get("id") == expect_id):
+            payload = candidate
+            break
+
+    text = "\n".join(parts) if is_sse else b"".join(parts).decode("utf-8", errors="ignore")
+    return headers_dict, resp.status_code, text[:config.SSE_BYTE_BUDGET], payload
+
+
+async def _with_stream(client, insecure_client, method, url, headers, json_body,
+                       handle, extensions=None):
+    """Open a streamed request and run `handle(resp)` inside the `async with`
+    block, retrying once with the non-verifying client on a TLS-cert error
+    (a cert failure means the host is up, just untrusted). Returns
+    (handle_result, cert_valid, exc, cert_seen); handle_result is None on a
+    hard failure.
+    """
+    kw = {"headers": headers}
+    if json_body is not None:
+        kw["json"] = json_body
+    if extensions:
+        kw["extensions"] = extensions
     try:
-        return await send(client), True, None, False
+        async with client.stream(method, url, **kw) as resp:
+            return await handle(resp), True, None, False
     except Exception as exc:
         if insecure_client is not None and _is_cert_error(exc):
             try:
-                return await send(insecure_client), False, None, True
+                async with insecure_client.stream(method, url, **kw) as resp:
+                    return await handle(resp), False, None, True
             except Exception as exc2:
                 return None, False, exc2, True
         return None, True, exc, _is_cert_error(exc)
@@ -243,32 +325,37 @@ def _capture_record(ip, port, host, path, method, layer_reached, dns_result,
     }
 
 
-async def _probe_get(client, url, user_agent, mcp_scanner, host_header=None,
+async def _probe_get(client, url, user_agent, mcp_scanner, host, host_header=None,
                      sni=None, insecure_client=None):
-    """Bare GET with the Streamable HTTP Accept header - the highest-yield
-    single request there is (MCP-Scanner's check_mcp_get). Grades against
-    the body already capped at 2048 bytes, matching MCP-Scanner's own read
-    cap, instead of issuing a second full-body request.
+    """Bare GET with the Streamable HTTP Accept header. Under the T14 ladder
+    this only runs as the fallback on a POST that answered {400,404,405} at
+    the same URL (the spec's own inverse-order fallback), or on the legacy
+    SSE GET transport for a target that already showed some MCP signal.
     """
     headers = {
         "Accept": mcp_scanner.MCP_ACCEPT,
         "Cache-Control": "no-cache",
         "User-Agent": user_agent,
+        "Origin": _origin_for(host_header, host),
+        "MCP-Protocol-Version": mcp_scanner.MCP_PROTOCOL_VERSION,
     }
     kw = _req_kwargs(headers, host_header, sni)
-    resp, cert_valid, exc, cert_seen = await _send(
-        client, insecure_client, lambda c: c.get(url, **kw))
-    if resp is None:
+
+    async def handle(resp):
+        return await _read_reply(resp)
+
+    result, cert_valid, exc, cert_seen = await _with_stream(
+        client, insecure_client, "GET", url, kw["headers"], None, handle,
+        extensions=kw.get("extensions"))
+    if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
             "error": type(exc).__name__, "cert_valid": cert_valid,
         }
 
-    headers_dict = dict(resp.headers)
+    headers_dict, status, text, _ = result
     lowered = {k.lower(): v for k, v in headers_dict.items()}
-    body = bytes(resp.content or b"")[:config.BODY_SNIPPET_MAX]
-    text = body.decode("utf-8", errors="ignore")
 
     signals = mcp_scanner.fingerprint_headers(headers_dict)
     payload = None
@@ -283,16 +370,19 @@ async def _probe_get(client, url, user_agent, mcp_scanner, host_header=None,
         signals.append(("high", "json-rpc 2.0 envelope"))
 
     return {
-        "layer_reached": "http", "http_status": resp.status_code,
-        "headers": headers_dict, "body_snippet": text,
+        "layer_reached": "http", "http_status": status,
+        "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": mcp_scanner.best_tier(signals), "error": None,
         "cert_valid": cert_valid,
     }
 
 
-async def _probe_post(client, url, user_agent, mcp_scanner, host_header=None,
+async def _probe_post(client, url, user_agent, mcp_scanner, host, host_header=None,
                       sni=None, insecure_client=None):
-    """POST initialize and read the (possibly SSE) reply."""
+    """POST initialize first, per the spec's transport-detection ladder, and
+    read the (possibly SSE) reply via a bounded stream read so a reply held
+    open past the deadline still yields whatever was read.
+    """
     init_request = {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {
@@ -305,36 +395,40 @@ async def _probe_post(client, url, user_agent, mcp_scanner, host_header=None,
         "Content-Type": "application/json",
         "Accept": mcp_scanner.MCP_ACCEPT,
         "User-Agent": user_agent,
+        "Origin": _origin_for(host_header, host),
+        "MCP-Protocol-Version": mcp_scanner.MCP_PROTOCOL_VERSION,
     }
     kw = _req_kwargs(headers, host_header, sni)
-    resp, cert_valid, exc, cert_seen = await _send(
-        client, insecure_client,
-        lambda c: c.post(url, json=init_request, **kw))
-    if resp is None:
+
+    async def handle(resp):
+        return await _read_reply(resp, expect_id=init_request["id"])
+
+    result, cert_valid, exc, cert_seen = await _with_stream(
+        client, insecure_client, "POST", url, kw["headers"], init_request, handle,
+        extensions=kw.get("extensions"))
+    if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
             "error": type(exc).__name__, "cert_valid": cert_valid,
         }
 
-    headers_dict = dict(resp.headers)
-    body = bytes(resp.content or b"")[:config.BODY_SNIPPET_MAX]
-    text = body.decode("utf-8", errors="ignore")
-
+    headers_dict, status, text, payload = result
     signals = mcp_scanner.fingerprint_headers(headers_dict)
-    data = mcp_scanner.parse_sse_json(text)
-    if data is None:
+    if payload is None:
+        # Not an SSE match (or a plain application/json reply): parse the
+        # whole read body as one JSON document.
         try:
-            data = json.loads(text)
+            payload = json.loads(text)
         except (json.JSONDecodeError, ValueError):
-            data = None
-    if isinstance(data, dict) and data.get("jsonrpc") == "2.0":
-        signals.append(("high", "initialize result" if "result" in data
+            payload = None
+    if isinstance(payload, dict) and payload.get("jsonrpc") == "2.0":
+        signals.append(("high", "initialize result" if "result" in payload
                          else "json-rpc 2.0 error to initialize"))
 
     return {
-        "layer_reached": "http", "http_status": resp.status_code,
-        "headers": headers_dict, "body_snippet": text,
+        "layer_reached": "http", "http_status": status,
+        "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": mcp_scanner.best_tier(signals), "error": None,
         "cert_valid": cert_valid,
     }
@@ -345,6 +439,13 @@ async def _probe_post(client, url, user_agent, mcp_scanner, host_header=None,
 def _capture_key(record):
     return (record["ip"], record["port"], record.get("host"),
             record.get("path"), record.get("method"))
+
+
+# The MCP spec's own backwards-compatibility section prescribes POST-first,
+# with a GET fallback ONLY on one of these three statuses - the inverse of
+# the old GET-first ladder. A POST that succeeds, or fails for any other
+# reason, needs no GET at all.
+_HTTP_FALLBACK_STATUSES = (400, 404, 405)
 
 
 async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
@@ -380,42 +481,11 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
         for path in mcp_scanner.MCP_PATHS:
             url = f"{scheme}://{ip}:{port}{path}"  # pinned to the seed IP
 
-            get_key = (ip, port, host, path, "GET")
-            cached = existing_by_key.get(get_key)
-            if cached is None:
-                if made_request:
-                    await sleep_fn(config.PER_HOST_DELAY)
-                async with bucket:
-                    get_result = await _probe_get(client, url, user_agent, mcp_scanner,
-                                                  host_header, sni, insecure_client)
-                made_request = True
-                record = _capture_record(ip, port, host, path, "GET",
-                                          get_result["layer_reached"], dns_result,
-                                          get_result["http_status"], get_result["headers"],
-                                          get_result["body_snippet"], get_result["tier"],
-                                          get_result["error"], get_result["cert_valid"])
-                append_jsonl(output_path, record)
-                existing_by_key[get_key] = record
-            else:
-                get_result = cached
-
-            if get_result["tier"] == "high":
-                found_high = True
-                break
-
-            # A hard connection failure is path-independent: the seed IP:port is
-            # unreachable, so the remaining paths would fail identically. Stop the
-            # walk for this host instead of burning 8 more dead connects.
-            # ponytail: only tcp-level failures short-circuit; a tls/http miss
-            # still tries the next path (a vhost may serve /sse but not /mcp).
-            if get_result["layer_reached"] == "tcp" and get_result["error"]:
-                break
-
-            # A connection that never reached HTTP won't behave differently
-            # on a second request to the same dead endpoint - skip the POST.
-            if get_result["layer_reached"] != "http":
-                continue
-
+            # POST initialize first, per the spec's transport-detection ladder
+            # (the inverse of the old GET-first order) - it is the request that
+            # actually proves a handshake, so it must never be skipped just
+            # because an earlier run (or an earlier path) already saw a
+            # high-tier GET.
             post_key = (ip, port, host, path, "POST")
             cached = existing_by_key.get(post_key)
             if cached is None:
@@ -423,7 +493,7 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
                     await sleep_fn(config.PER_HOST_DELAY)
                 async with bucket:
                     post_result = await _probe_post(client, url, user_agent, mcp_scanner,
-                                                    host_header, sni, insecure_client)
+                                                    host, host_header, sni, insecure_client)
                 made_request = True
                 record = _capture_record(ip, port, host, path, "POST",
                                           post_result["layer_reached"], dns_result,
@@ -436,6 +506,43 @@ async def _probe_target(seed, scanner, mcp_scanner, resolver, client, bucket,
                 post_result = cached
 
             if post_result["tier"] == "high":
+                found_high = True
+                break
+
+            # A hard connection failure is path-independent: the seed IP:port is
+            # unreachable, so the remaining paths would fail identically. Stop the
+            # walk for this host instead of burning 8 more dead connects.
+            # ponytail: only tcp-level failures short-circuit; a tls/http miss
+            # still tries the next path (a vhost may serve /sse but not /mcp).
+            if post_result["layer_reached"] == "tcp" and post_result["error"]:
+                break
+
+            # GET fallback ONLY on the three statuses the spec's ladder names -
+            # a POST that never reached HTTP won't behave differently on GET
+            # either, and a POST that succeeded or failed some other way needs
+            # no GET at all.
+            if (post_result["layer_reached"] != "http"
+                    or post_result["http_status"] not in _HTTP_FALLBACK_STATUSES):
+                continue
+
+            get_key = (ip, port, host, path, "GET")
+            cached = existing_by_key.get(get_key)
+            if cached is None:
+                await sleep_fn(config.PER_HOST_DELAY)
+                async with bucket:
+                    get_result = await _probe_get(client, url, user_agent, mcp_scanner,
+                                                  host, host_header, sni, insecure_client)
+                record = _capture_record(ip, port, host, path, "GET",
+                                          get_result["layer_reached"], dns_result,
+                                          get_result["http_status"], get_result["headers"],
+                                          get_result["body_snippet"], get_result["tier"],
+                                          get_result["error"], get_result["cert_valid"])
+                append_jsonl(output_path, record)
+                existing_by_key[get_key] = record
+            else:
+                get_result = cached
+
+            if get_result["tier"] == "high":
                 found_high = True
                 break
 

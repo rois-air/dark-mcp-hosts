@@ -131,28 +131,41 @@ class _DryRunResponse:
         self.headers = headers or {}
         self.content = content
 
+    async def aiter_bytes(self):
+        yield self.content
+
+    async def aiter_lines(self):
+        for line in self.content.decode("utf-8", errors="ignore").splitlines():
+            yield line
+
+
+class _DryRunStreamCtx:
+    def __init__(self, resp):
+        self._resp = resp
+
+    async def __aenter__(self):
+        return self._resp
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
 
 class _DryRunProbeClient:
-    """Stage 2's GET/POST client. Unplanned calls raise ConnectError - a dead
-    endpoint - so an unanticipated candidate reads as a real dark miss, not a
-    live HTTP 404. (Stage 2 now probes every candidate against the seed IP,
-    including dark names, so an unplanned 404 would wrongly mark them alive.)
+    """Stage 2's streamed request client. Unplanned calls raise ConnectError -
+    a dead endpoint - so an unanticipated candidate reads as a real dark miss,
+    not a live HTTP 404. (Stage 2 now probes every candidate against the seed
+    IP, including dark names, so an unplanned 404 would wrongly mark them alive.)
     """
 
     def __init__(self, plan):
         self._plan = plan
 
-    def _resp(self, key):
+    def stream(self, method, url, headers=None, json=None, extensions=None):
         try:
-            return self._plan[key]
+            resp = self._plan[(method, url)]
         except KeyError:
             raise httpx.ConnectError("connection refused")
-
-    async def get(self, url, headers=None, extensions=None):
-        return self._resp(("GET", url))
-
-    async def post(self, url, headers=None, json=None, extensions=None):
-        return self._resp(("POST", url))
+        return _DryRunStreamCtx(resp)
 
 
 class _DryRunTakeoverClient:
@@ -197,9 +210,11 @@ def _dry_run_seams(seed_path):
     })
 
     # Probes are pinned to the seed IP now (the name rides in Host + SNI), so
-    # the plan is keyed by the seed IP URL, not the hostname URL.
+    # the plan is keyed by the seed IP URL, not the hostname URL. POST initialize
+    # is issued first under the T14 ladder, and this fixture's headers alone
+    # grade high, so no GET fallback is ever needed.
     probe_client = _DryRunProbeClient({
-        ("GET", "https://203.0.113.10:443/mcp"): _DryRunResponse(
+        ("POST", "https://203.0.113.10:443/mcp"): _DryRunResponse(
             406,
             {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2", "content-type": "application/json"},
             b'{"jsonrpc": "2.0"}',

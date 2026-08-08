@@ -53,6 +53,7 @@ _ALLOWED = {
     "httpx.AsyncClient(": {"s2_probe.py", "s4_takeover.py"},
     "client.get(": {"s2_probe.py", "s4_takeover.py", "rdap.py"},
     "client.post(": {"s2_probe.py"},
+    "client.stream(": {"s2_probe.py"},
     "resolver.resolve(": {"s2_probe.py", "rdap.py"},
     "subprocess.run": {"s5_llm.py"},
 }

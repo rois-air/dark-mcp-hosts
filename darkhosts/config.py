@@ -49,4 +49,12 @@ RETRY_MAX = 5
 # far. Single source of truth so the two never silently disagree (a longer
 # snippet from T14's streaming SSE read would otherwise be scanned only to 2048).
 BODY_SNIPPET_MAX = 2048
+# T14: a streamed reply (SSE or plain) is read up to this many bytes and for at
+# most this long before the connection is closed - bounds a server that holds a
+# stream open indefinitely to a fixed evidence-gathering cost instead of a raised
+# ReadTimeout that discards everything already read. body_snippet above still
+# caps at BODY_SNIPPET_MAX; this budget only bounds how far the probe reads on
+# the wire to find (or give up on) a matching reply.
+SSE_READ_DEADLINE = 5.0  # seconds
+SSE_BYTE_BUDGET = 65536  # 64 KiB
 MCP_SCANNER_PATH = os.environ.get("MCP_SCANNER_PATH", "/data/dev/MCP-Scanner")

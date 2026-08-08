@@ -1,8 +1,12 @@
+import asyncio
+import json
+
 import dns.resolver
 import httpx
 
+from darkhosts import config
 from darkhosts.stages import s2_probe
-from darkhosts.util_io import read_jsonl, write_stage
+from darkhosts.util_io import append_jsonl, read_jsonl, write_stage
 
 CONTACT = "you@example.org"
 
@@ -27,37 +31,69 @@ class FakeResolver:
         return outcome
 
 
-class FakeResponse:
-    def __init__(self, status_code, headers, content):
+class FakeStreamResponse:
+    """status_code/headers plus either `body` (bytes, read via aiter_bytes)
+    or `sse_lines` (raw SSE lines, read via aiter_lines). `hang` makes
+    aiter_lines block forever once the fixed lines are exhausted, to
+    exercise the read deadline. `lines_read` records how many lines were
+    actually pulled, so a test can assert the reader stopped at the match
+    instead of draining the rest of the stream."""
+
+    def __init__(self, status_code, headers, body=b"", sse_lines=None, hang=False):
         self.status_code = status_code
         self.headers = headers
-        self.content = content
+        self._body = body
+        self._sse_lines = sse_lines or []
+        self._hang = hang
+        self.lines_read = 0
+
+    async def aiter_bytes(self):
+        yield self._body
+
+    async def aiter_lines(self):
+        for line in self._sse_lines:
+            self.lines_read += 1
+            yield line
+        if self._hang:
+            await asyncio.Event().wait()
+
+
+class _StreamCtx:
+    def __init__(self, resp=None, exc=None):
+        self._resp = resp
+        self._exc = exc
+
+    async def __aenter__(self):
+        if self._exc is not None:
+            raise self._exc
+        return self._resp
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
 
 
 class FakeClient:
-    """plan: {(method, url): FakeResponse}. Records (method, url, host, sni) for
-    every call so tests can assert the connection was pinned to the seed IP while
-    the recorded hostname rode in via Host header + SNI. An unplanned url raises
+    """plan: {(method, url): FakeStreamResponse}. Records (method, url, host, sni)
+    for every call so tests can assert the connection was pinned to the seed IP
+    while the recorded hostname rode in via Host header + SNI, plus the full sent
+    headers separately so Origin/MCP-Protocol-Version can be checked without
+    disturbing the tuple-shaped `.calls` assertions. An unplanned url raises
     ConnectError (a dead seed IP), never KeyError."""
 
     def __init__(self, plan):
         self._plan = plan
         self.calls = []
+        self.sent_headers = []
 
-    def _resp(self, method, url, headers, extensions):
+    def stream(self, method, url, headers=None, json=None, extensions=None):
         host = (headers or {}).get("Host")
         sni = (extensions or {}).get("sni_hostname")
         self.calls.append((method, url, host, sni))
-        try:
-            return self._plan[(method, url)]
-        except KeyError:
-            raise httpx.ConnectError("connection refused")
-
-    async def get(self, url, headers=None, extensions=None):
-        return self._resp("GET", url, headers, extensions)
-
-    async def post(self, url, headers=None, json=None, extensions=None):
-        return self._resp("POST", url, headers, extensions)
+        self.sent_headers.append((method, url, dict(headers or {})))
+        resp = self._plan.get((method, url))
+        if resp is None:
+            return _StreamCtx(exc=httpx.ConnectError("connection refused"))
+        return _StreamCtx(resp=resp)
 
 
 # The connection is pinned to the seed IP (1.2.3.4); the name rides in Host+SNI.
@@ -75,15 +111,21 @@ def _alive_resolver():
     })
 
 
-def _alive_client():
+def _alive_response():
+    # FastMCP-style fixture: headers alone grade high, regardless of body
+    # content - so a big body still exercises the 2048-byte cap.
     big_body = b"x" * 3000
-    return FakeClient({
-        ("GET", ALIVE_URL): FakeResponse(
-            406,
-            {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2", "content-type": "application/json"},
-            big_body,
-        ),
-    })
+    return FakeStreamResponse(
+        406,
+        {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2", "content-type": "application/json"},
+        body=big_body,
+    )
+
+
+def _alive_client():
+    # Under the T14 POST-first ladder, the first (and only, since it grades
+    # high) request to an alive target is the POST initialize.
+    return FakeClient({("POST", ALIVE_URL): _alive_response()})
 
 
 def _seed_records():
@@ -114,15 +156,15 @@ def test_alive_probes_seed_ip_with_host_and_sni(tmp_path):
     alive = next(c for c in captures if c["ip"] == "1.2.3.4")
     assert alive["host"] == "mcp.example.com"
     assert alive["path"] == "/mcp"
-    assert alive["method"] == "GET"
+    assert alive["method"] == "POST"
 
     # The connection was pinned to the seed IP, not the name's own resolution;
     # the name rode in via Host header + TLS SNI (reverse-proxy vhost routing).
     call = next(c for c in client.calls if c[1] == ALIVE_URL)
-    assert call == ("GET", "https://1.2.3.4:443/mcp", "mcp.example.com", "mcp.example.com")
+    assert call == ("POST", "https://1.2.3.4:443/mcp", "mcp.example.com", "mcp.example.com")
 
 
-def test_high_tier_fixture_grades_high_and_stops_the_walk(tmp_path):
+def test_high_tier_post_fixture_grades_high_and_stops_the_walk(tmp_path):
     resolver = _alive_resolver()
     client = _alive_client()
 
@@ -132,10 +174,10 @@ def test_high_tier_fixture_grades_high_and_stops_the_walk(tmp_path):
 
     assert alive["tier"] == "high"
     assert alive["layer_reached"] == "http"
-    # early-exit: a high hit on the first path stops the walk - only one request
-    # to the alive seed IP
+    # early-exit: a high hit on the first path's POST stops the walk - only one
+    # request to the alive seed IP, and no GET fallback (POST didn't need one)
     alive_calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
-    assert alive_calls == [("GET", ALIVE_URL, "mcp.example.com", "mcp.example.com")]
+    assert alive_calls == [("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com")]
 
 
 def test_nxdomain_host_is_still_probed_at_seed_ip_and_dns_flagged(tmp_path):
@@ -151,11 +193,12 @@ def test_nxdomain_host_is_still_probed_at_seed_ip_and_dns_flagged(tmp_path):
 
     assert dark["dns"]["status"] == "NXDOMAIN"  # forward-resolve: the name is dark
     assert dark["path"] == "/mcp"               # but it WAS probed at the seed IP
+    assert dark["method"] == "POST"             # POST is issued first now
     assert dark["layer_reached"] == "tcp"       # seed IP refused the connection
     assert dark["tier"] is None
     # a hard TCP failure short-circuits the path walk - only one attempt made
     dark_calls = [c for c in client.calls if c[1].startswith("https://5.6.7.8:")]
-    assert dark_calls == [("GET", "https://5.6.7.8:443/mcp", "dead.example.com", "dead.example.com")]
+    assert dark_calls == [("POST", "https://5.6.7.8:443/mcp", "dead.example.com", "dead.example.com")]
 
 
 def test_body_snippet_capped_at_2048_bytes(tmp_path):
@@ -183,6 +226,138 @@ def test_headers_carried_verbatim(tmp_path):
     }
 
 
+def test_every_request_carries_origin_and_protocol_version(tmp_path):
+    resolver = _alive_resolver()
+    client = _alive_client()
+    _run(tmp_path, resolver, client)
+
+    method, url, headers = next(h for h in client.sent_headers if h[1] == ALIVE_URL)
+    assert method == "POST"
+    assert headers["Origin"] == "https://mcp.example.com"
+    assert headers["MCP-Protocol-Version"] == "2025-03-26"
+
+
+def test_bare_ip_origin_uses_the_ip_itself(tmp_path):
+    resolver = _alive_resolver()
+    ip_url = "https://9.9.9.9:443/mcp"
+    client = FakeClient({("POST", ip_url): _alive_response()})
+    seed = [{"ip": "9.9.9.9", "port": 443, "hostnames": [], "ssl": {},
+             "baseline_evidence": "medium: banner session-id leak"}]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    _, _, headers = next(h for h in client.sent_headers if h[1] == ip_url)
+    assert headers["Origin"] == "https://9.9.9.9"
+
+
+def test_post_returning_404_falls_back_to_get_at_the_same_url(tmp_path):
+    resolver = _alive_resolver()
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            404, {"content-type": "text/plain"}, body=b"not found"),
+        ("GET", ALIVE_URL): _alive_response(),
+    })
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    at_url = [c for c in captures if c["ip"] == "1.2.3.4" and c["path"] == "/mcp"]
+
+    post_cap = next(c for c in at_url if c["method"] == "POST")
+    get_cap = next(c for c in at_url if c["method"] == "GET")
+    assert post_cap["http_status"] == 404
+    assert get_cap["tier"] == "high"
+
+    # both captures persisted, POST issued before the GET fallback, and the
+    # high-tier GET stops the walk (no further paths tried)
+    alive_calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
+    assert alive_calls == [
+        ("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com"),
+        ("GET", ALIVE_URL, "mcp.example.com", "mcp.example.com"),
+    ]
+
+
+def test_post_returning_405_falls_back_to_get_at_the_same_url(tmp_path):
+    resolver = _alive_resolver()
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            405, {"content-type": "text/plain"}, body=b"method not allowed"),
+        ("GET", ALIVE_URL): _alive_response(),
+    })
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    at_url = [c for c in captures if c["ip"] == "1.2.3.4" and c["path"] == "/mcp"]
+
+    post_cap = next(c for c in at_url if c["method"] == "POST")
+    get_cap = next(c for c in at_url if c["method"] == "GET")
+    assert post_cap["http_status"] == 405
+    assert get_cap["tier"] == "high"
+
+    # the fallback GET carries the same Origin/MCP-Protocol-Version headers
+    _, _, get_headers = next(h for h in client.sent_headers if h[0] == "GET" and h[1] == ALIVE_URL)
+    assert get_headers["Origin"] == "https://mcp.example.com"
+    assert get_headers["MCP-Protocol-Version"] == "2025-03-26"
+
+
+def test_post_200_issues_no_get_fallback(tmp_path):
+    resolver = _alive_resolver()
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            200, {"content-type": "application/json"}, body=b'{"ok":true}'),
+    })
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    at_url = [c for c in captures if c["ip"] == "1.2.3.4" and c["path"] == "/mcp"]
+
+    assert [c["method"] for c in at_url] == ["POST"]
+    assert not any(c[0] == "GET" for c in client.calls)
+
+
+def test_sse_primer_skipped_and_stream_closed_without_draining(tmp_path):
+    result_line = "data: " + json.dumps(
+        {"jsonrpc": "2.0", "id": 1,
+         "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "x"}}})
+    resp = FakeStreamResponse(
+        200, {"content-type": "text/event-stream"},
+        sse_lines=[
+            "event: message", "data:", "",          # primer/keepalive: empty data
+            "event: message", result_line, "",
+            "data: SHOULD_NOT_BE_READ",              # sentinel past the match
+        ])
+    resolver = _alive_resolver()
+    client = FakeClient({("POST", ALIVE_URL): resp})
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    cap = next(c for c in captures if c["ip"] == "1.2.3.4" and c["method"] == "POST")
+
+    assert cap["tier"] == "high"
+    # stopped right at the matching data: line - the sentinel was never read
+    assert resp.lines_read == 5
+
+
+def test_sse_reply_held_open_past_deadline_returns_partial_evidence(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "SSE_READ_DEADLINE", 0.05)
+    resp = FakeStreamResponse(
+        200, {"content-type": "text/event-stream"},
+        sse_lines=["event: message", "data:", ""], hang=True)
+    resolver = _alive_resolver()
+    client = FakeClient({("POST", ALIVE_URL): resp})
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    cap = next(c for c in captures if c["ip"] == "1.2.3.4" and c["method"] == "POST")
+
+    # no matching JSON-RPC reply ever arrived, but the probe returns a real
+    # capture instead of hanging or raising ReadTimeout with zero evidence
+    assert cap["layer_reached"] == "http"
+    assert cap["tier"] is None
+
+
 def test_rerun_does_not_reissue_already_captured_probes(tmp_path):
     resolver = _alive_resolver()
     client = _alive_client()
@@ -208,6 +383,51 @@ def test_rerun_does_not_reissue_already_captured_probes(tmp_path):
     assert len(captures) == 2  # unchanged - no duplicate lines added
 
 
+def test_rerun_issues_missing_post_without_losing_prior_get_proof(tmp_path):
+    # Simulate a capture file written by the pre-T14 probe: only a GET-high
+    # capture exists for this host/path (the old ladder never POSTed a target
+    # it already proved alive via GET). The new ladder must still issue - and
+    # persist - the POST at that same URL, without disturbing the old proof.
+    resolver = _alive_resolver()
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    seed = [{"ip": "1.2.3.4", "port": 443, "hostnames": ["mcp.example.com"], "ssl": {},
+             "baseline_evidence": "medium: banner session-id leak"}]
+    write_stage(str(in_path), seed)
+
+    prior_get = {
+        "ip": "1.2.3.4", "port": 443, "host": "mcp.example.com", "path": "/mcp",
+        "method": "GET", "layer_reached": "http",
+        "dns": {"status": "OK", "a": ["1.2.3.4"], "aaaa": [], "cname_chain": []},
+        "http_status": 406,
+        "headers": {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2"},
+        "body_snippet": "x", "tier": "high", "error": None, "cert_valid": True,
+        "observed_at": "2026-01-01T00:00:00+00:00",
+    }
+    append_jsonl(str(out_path), prior_get)
+
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            200, {"content-type": "application/json"},
+            body=b'{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"x"}}}'),
+    })
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    captures = read_jsonl(str(out_path))
+    at_url = [c for c in captures if c["ip"] == "1.2.3.4" and c["path"] == "/mcp"]
+    methods = {c["method"] for c in at_url}
+    assert methods == {"GET", "POST"}   # the old proof survives, the missing POST filled in
+
+    post_cap = next(c for c in at_url if c["method"] == "POST")
+    get_cap = next(c for c in at_url if c["method"] == "GET")
+    assert post_cap["tier"] == "high"   # new evidence: a real handshake
+    assert get_cap["tier"] == "high"    # prior proof untouched
+
+    # only the missing POST triggered a network call - the GET wasn't reissued
+    assert client.calls == [("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com")]
+
+
 class RaisingClient:
     """Every request raises the given exception (simulates a verifying client
     rejecting a bad cert)."""
@@ -216,13 +436,9 @@ class RaisingClient:
         self._exc = exc
         self.calls = []
 
-    async def get(self, url, headers=None, extensions=None):
-        self.calls.append(("GET", url))
-        raise self._exc
-
-    async def post(self, url, headers=None, json=None, extensions=None):
-        self.calls.append(("POST", url))
-        raise self._exc
+    def stream(self, method, url, headers=None, json=None, extensions=None):
+        self.calls.append((method, url))
+        return _StreamCtx(exc=self._exc)
 
 
 def test_is_cert_error_detects_wrapped_ssl_error():
@@ -252,7 +468,7 @@ def test_cert_error_retries_insecure_and_captures_alive_bad_cert(tmp_path):
     alive = next(c for c in read_jsonl(str(out_path)) if c["ip"] == "1.2.3.4")
     assert alive["layer_reached"] == "http"
     assert alive["cert_valid"] is False
-    assert secure.calls == [("GET", ALIVE_URL)]  # verifying client was tried first
+    assert secure.calls == [("POST", ALIVE_URL)]  # verifying client was tried first
 
 
 def test_bare_ip_seed_probed_directly_without_resolving(tmp_path):
@@ -261,10 +477,7 @@ def test_bare_ip_seed_probed_directly_without_resolving(tmp_path):
     # the IP-as-name and drop it) and carry no Host/SNI override.
     resolver = _alive_resolver()
     ip_url = "https://9.9.9.9:443/mcp"
-    client = FakeClient({
-        ("GET", ip_url): FakeResponse(
-            406, {"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2"}, b"x"),
-    })
+    client = FakeClient({("POST", ip_url): _alive_response()})
     seed = [{"ip": "9.9.9.9", "port": 443, "hostnames": [], "ssl": {},
              "baseline_evidence": "medium: banner session-id leak"}]
     in_path = tmp_path / "01_seed.json"
@@ -279,7 +492,7 @@ def test_bare_ip_seed_probed_directly_without_resolving(tmp_path):
     assert cap["dns"]["status"] == "LITERAL"        # never forward-resolved
     assert ("9.9.9.9", "A") not in resolver.calls   # the IP was not looked up
     # probed directly at the IP, with no Host/SNI (nothing to vhost-route)
-    assert client.calls == [("GET", ip_url, None, None)]
+    assert client.calls == [("POST", ip_url, None, None)]
 
 
 def test_missing_contact_raises_before_any_probe(tmp_path):
