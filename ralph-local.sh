@@ -66,20 +66,35 @@ You are the IMPLEMENTER. Work on exactly ONE story per run.
 
 1. Pick the highest-priority story where passes:false whose depends_on all pass.
 2. Before coding, write one sentence per acceptance criterion on how you will verify it.
-3. Implement ONLY that story, fully — no stubs, no TODOs. Match existing code style.
-4. Run pytest. ALL tests must pass before you finish. A test that hangs, makes a live
+3. REFERENCE-FIRST: if the story names or implies a reference artifact — a generating
+   script, a golden fixture (e.g. under tests/fixtures/), measured/expected counts, a
+   frozen expected output — PORT it faithfully and assert per-target / expected-output
+   equality against it. Do NOT re-derive the logic from the story prose when a reference
+   exists: an aggregate count can match while individual rows are wrong (this is exactly
+   how T12 drifted 24 targets). If the criterion states exact counts over the frozen
+   58,448-line baseline, the hard contract is the per-target/expected-output golden;
+   the counts are a derived tripwire.
+4. DO-NOT-BUILD stories exist: some stories record a dead end and FORBID building a
+   thing (its acceptance criterion is phrased so that building it FAILS review).
+   Satisfy such a story by documenting the recorded result + honoring its constraint,
+   never by constructing the forbidden pipeline. Read the story intent, do not pattern-match
+   the title into a build task.
+5. Implement ONLY that story, fully — no stubs, no TODOs. Match existing code style.
+6. Run pytest. ALL tests must pass before you finish. A test that hangs, makes a live
    network call, spawns claude, or sleeps on real time is a DEFECT — use fixtures/mock
    transport and injected clocks.
-5. HARD RULES (never violate to make a test pass): detection-only footprint — never
+7. HARD RULES (never violate to make a test pass): detection-only footprint — never
    register/claim/purchase/provision any resource; never weaken the throttle or the
    contact User-Agent; never re-probe/re-resolve/re-call the LLM when a cached
    intermediate covers the record; the LLM stage may only ADD fields, never change a
-   deterministic one.
+   deterministic one. NEVER copy an external/scratchpad document (anything under /tmp or
+   a scratchpad path) into the repo — deliverables like FINDINGS.md are written FRESH in
+   the tree; read external source material in place, never git-add it.
 
 IMPORTANT GIT RULE: Do NOT run git at all (commit/checkout/branch/reset/add). The
 orchestrator handles ALL git. git commit is denied for you anyway; do not attempt it.
 
-6. Append to progress.txt:
+8. Append to progress.txt:
    ## [ID] - [Title]
    ### What was implemented / Files changed / Learnings
    READY_FOR_VERIFICATION: [ID]
@@ -97,6 +112,13 @@ You are the VERIFIER. Be adversarial. You did NOT write the implementation.
    Verify against the ACTUAL code and by running pytest yourself, not the implementer'"'"'s
    claims. A hanging/live-network/claude-spawning test is an automatic FAIL. Confirm the
    detection-only hard rules still hold.
+   - If the story has a reference/golden fixture, re-derive the output YOURSELF and check
+     per-target/expected-output equality — do not accept a matching aggregate count as
+     proof (compensating errors hide behind equal totals).
+   - If the story is DO-NOT-BUILD, an implementation that built the forbidden thing FAILS,
+     even with green tests.
+   - If any external/scratchpad document (a /tmp or scratchpad path) was copied into the
+     repo, FAIL — those are written fresh, never vendored.
 3. If ALL criteria pass AND the suite is green:
    - Set passes:true for this story in prd.json (edit the file).
    - Append to progress.txt: VERIFIED_PASS: [ID] — [what was checked]
