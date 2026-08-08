@@ -1,8 +1,14 @@
 import gzip
 import json
+import pathlib
 
+from darkhosts import adapters
 from darkhosts.stages import s1_seed
 from darkhosts.util_io import read_stage
+
+T16_REGISTRY_FIXTURE = str(
+    pathlib.Path(__file__).parent / "fixtures" / "t16_reference" / "registry_page.json"
+)
 
 LINES = [
     json.dumps({
@@ -340,3 +346,43 @@ def test_registry_flags_ephemeral_tunnel_hostnames(tmp_path):
     records = s1_seed.run(output_path=str(out_path), registry_path=str(registry_path))
 
     assert records[0]["meta"]["ephemeral_tunnel"] is True
+
+
+def test_registry_frozen_page_scale_and_paas_classification(tmp_path):
+    # tests/fixtures/t16_reference/: a synthetic frozen registry page (see
+    # its README for why synthetic) exercising the parser properties
+    # prd.json's T16 acceptance criteria mark as hard assertions - hostname
+    # dedup, PaaS classification, template-brace filtering - at the
+    # story-cited 1,311-URL-row scale for one gateway, not the 20-row scale
+    # the other registry tests above use.
+    out_path = tmp_path / "01_seed.json"
+
+    records = s1_seed.run(output_path=str(out_path), registry_path=T16_REGISTRY_FIXTURE)
+    by_id = {r["target_id"]: r for r in records}
+
+    assert len(records) == 22
+    assert not any("{" in target_id for target_id in by_id)
+
+    assert len(by_id["gateway.pipeworx.io:443"]["paths"]) == 1311
+    assert len(by_id["server.smithery.ai:443"]["paths"]) == 216
+
+    expected_paas_ids = {
+        f"tenant{n}{suffix}:443" for n, suffix in enumerate(adapters.PAAS_SUFFIXES)
+    }
+    paas_ids = {tid for tid, r in by_id.items() if r["meta"]["paas_suffix"]}
+    assert paas_ids == expected_paas_ids
+    for tid in expected_paas_ids:
+        suffix = tid.split(":")[0].split(".", 1)[1]
+        assert by_id[tid]["meta"]["paas_suffix"] == suffix
+
+    custom_ids = {
+        "custom0.example.org:443", "custom1.example.net:443",
+        "custom2.example.com:443", "custom3.acme.io:443", "custom4.foobar.dev:443",
+    }
+    assert custom_ids <= set(by_id)
+    for tid in custom_ids:
+        assert by_id[tid]["meta"]["paas_suffix"] is None
+
+    assert set(by_id) == expected_paas_ids | custom_ids | {
+        "gateway.pipeworx.io:443", "server.smithery.ai:443",
+    }

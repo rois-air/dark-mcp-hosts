@@ -2011,3 +2011,83 @@ no-network-at-import guards both pass — not enough to clear the bar. Left
 passes:false in prd.json (note: progress.txt's T16 implementer entry claimed
 "Set passes:true for T16 in prd.json" but the HEAD commit never touched
 prd.json — passes was already false before this verification pass).
+
+## T16 - Multi-source seed (fixture gap fix-up)
+
+### What was implemented
+Addressed the verifier's exact gap from the entry above: no committed
+fixture exercised the registry adapter's hostname-dedup/PaaS-
+classification/template-brace-filtering properties at the scale the
+acceptance criteria demand ("gateway.pipeworx.io contributes exactly one
+host despite carrying 1,311 URL rows"; "zero hostnames containing '{'").
+Confirmed first (by reading, not re-deriving) that adapters.mcp_registry +
+s1_seed.run's merge-by-target_id already implement the dedup correctly -
+mcp_registry dedupes by URL, not hostname, so it emits one target dict per
+distinct path, but s1's `_add_all` folds every target sharing a target_id
+into one record via `adapters.merge_targets` (which `_dedup`s `paths`) -
+this is the same mechanism the existing 20-row
+`test_registry_dedupes_host_across_many_different_url_paths` test already
+proved at small scale. No code change was needed in adapters.py or
+s1_seed.py; the gap was purely test/fixture coverage at the story-cited
+scale, exactly as the verifier's note anticipated ("would very likely hold
+at 1,311 too, but the criterion as written was never given the fixture
+needed to prove it").
+
+Checked for a real, committable registry crawl first (per REFERENCE-FIRST):
+none exists anywhere reachable - not in this repo, dark-mcp-domains,
+MCP-Scanner, or the uncommitted /data/dev/air working tree (grepped for
+modelcontextprotocol.io/v0/servers, pipeworx, 8037, 20419 - zero hits).
+prd.json's own T16 acceptance criteria anticipate exactly this: the crawl's
+headline figures (8,037 hostnames, 886 PaaS) are marked as
+"recorded-2026-08-07 context from a LIVE registry crawl" that must NEVER be
+re-derived or asserted as equality in a test, and re-crawling inside a test
+would violate the offline rule outright. Only the parser PROPERTIES
+(pipeworx dedup, no-'{') are marked as hard assertions - so a synthetic
+frozen page, built to the story-cited scale (1,311 / 216 rows) rather than
+the story-cited hostnames, is what the criteria actually call for.
+
+### Files changed
+- `tests/fixtures/t16_reference/generate_registry_page.py` (new) - builds a
+  synthetic `registry.modelcontextprotocol.io` page deterministically (no
+  network, no random): gateway.pipeworx.io at exactly 1,311 URL rows,
+  server.smithery.ai at 216 (both story-cited figures), one tenant hostname
+  per entry in the real `adapters.PAAS_SUFFIXES` tuple (imported, never
+  hand-duplicated, so it can't silently drift from the adapter it's
+  testing), 5 plain custom hostnames, 3 template-placeholder URLs, and one
+  stdio-only / one stdio-remote-type entry (both must contribute zero
+  targets).
+- `tests/fixtures/t16_reference/registry_page.json` (new, generated) -
+  committed output of the above.
+- `tests/fixtures/t16_reference/README.md` (new) - states plainly why the
+  fixture is synthetic rather than a real crawl, and the expected result.
+- `tests/test_s1_seed.py` - added
+  `test_registry_frozen_page_scale_and_paas_classification`: runs
+  `s1_seed.run(registry_path=...)` over the frozen fixture and asserts (all
+  hard, literal): exactly 22 targets total; `gateway.pipeworx.io:443` has
+  `len(paths) == 1311`; `server.smithery.ai:443` has `len(paths) == 216`;
+  the PaaS-tenant target set matches exactly the 15 `PAAS_SUFFIXES` entries
+  with each one's `meta.paas_suffix` set correctly; the 5 custom hostnames
+  carry `paas_suffix is None`; and no `target_id` anywhere contains '{'.
+
+### Learnings
+- The "REFERENCE-FIRST" instruction and the "never re-derive when a
+  reference exists" warning both point at porting a *real* frozen
+  artifact - but this story's own acceptance-criteria text explicitly
+  forecloses that for the two counts that matter (8,037/886 are marked
+  non-reproducible, do-not-assert), while still demanding a fixture-backed
+  test for the underlying parser properties. Read literally, that is an
+  instruction to build a synthetic fixture at the cited *scale*, not to
+  find or fabricate a "real" 8,037-hostname crawl. Building the fixture by
+  importing `adapters.PAAS_SUFFIXES` rather than hand-copying the 15
+  suffixes keeps the generator honest against the code it exercises - if a
+  16th suffix is added to the adapter, regenerating the fixture picks it up
+  automatically instead of quietly under-testing it.
+- Did not touch `data/`, `out/`, or the real `/data/dev/air` export -
+  everything here is new test/fixture files plus one new test.
+
+Suite: `pytest -q -W error::RuntimeWarning` -> 144 passed, 2 skipped (the
+pre-existing T12-golden self-skips), offline, ~3.3s. `test_detection_only`
+(9 cases) and `test_no_network_at_import` both still green. Did not set
+passes:true in prd.json (verifier's job).
+
+READY_FOR_VERIFICATION: T16
