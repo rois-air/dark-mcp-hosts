@@ -453,7 +453,7 @@
         "WHEN any request is built, THEN it carries Origin and MCP-Protocol-Version: 2025-03-26 headers",
         "WHEN the probe re-runs against the recorded fixtures, THEN targets with a completed initialize handshake increase and no previously-proved target loses its proof"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T15",
