@@ -657,7 +657,7 @@
         "WHEN the doc makes any claim about how long a host has been dark, THEN it states the Shodan observation window that bounds it",
         "WHEN the doc cites the Censys figures, THEN they are marked as secondhand pending a direct read of the source"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T22",
