@@ -2569,3 +2569,25 @@ tests/fixtures/t20_reference/README.md, tests/test_query_hardening.py.
   outbound primitive was added anywhere.
 
 READY_FOR_VERIFICATION: T20
+
+VERIFIED_PASS: T20 — Re-derived tests/fixtures/t20_reference/query_hardening.json
+myself from the raw exports (/data/dev/air/mcp-hits-tls.json.gz,
+/data/dev/air/mcp-hits.json.gz) via measure_query_hardening.py; every field
+matched the committed fixture byte-for-byte (67 literal Mcp-Session-Id headers,
+1970/934 CORS-token counts, 0/0/152 for html-leak/product/jsonrpc, 738/1359
+server/headers_hash populated, 43 honeypot-tagged in the TLS export, 987/1000
+in the non-TLS sample). AC1 (count-before-download) is satisfied as
+documentation only (README.md "Obtaining a seed export") since this repo has
+no Shodan API client anywhere and adding one would be new outbound scope
+outside detection-only bounds — verified no new outbound primitive was added
+(test_detection_only, test_no_network_at_import both green). AC2 verified in
+code: adapters.shodan_export's new stats out-param + s1_seed's
+01_seed_stats.json sidecar + s6_output's funnel.honeypots_dropped, confirmed
+end-to-end with a clean `--dry-run` run (fresh data/out) showing
+"honeypots_dropped": 0 in the run header. AC3 verified: FINDINGS.md contains
+"CORS-header leak" and the 67-record figure in context. Full suite:
+`pytest -q`: 201 passed, 2 skipped (pre-existing, unrelated), ~17s, offline.
+Note: an initial `--dry-run` against stale leftover data/out from an
+unrelated earlier run crashed with KeyError('target_id') in s6_output —
+confirmed this is a pre-existing stage-cache artifact, not a T20 regression,
+by reproducing success on both HEAD~1 and HEAD with data/out removed first.

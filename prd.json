@@ -629,7 +629,7 @@
         "WHEN a seed export is ingested, THEN honeypot-tagged records are counted and excluded, and the count appears in the run header",
         "WHEN FINDINGS.md describes the population, THEN it says the signal is a CORS-header leak and gives the 67-record figure for actual session-header leaks"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T21",
