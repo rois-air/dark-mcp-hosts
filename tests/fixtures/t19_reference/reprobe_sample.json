@@ -1,0 +1,1037 @@
+{
+  "synthetic-cdn-awselb-071": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "awselb/2.0"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-awselb-072": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "awselb/2.0"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-awselb-073": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "awselb/2.0"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-awselb-074": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "awselb/2.0"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-awselb-075": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "awselb/2.0"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-awselb-076": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "awselb/2.0"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-awselb-077": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "awselb/2.0"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-cloudfront-078": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "CloudFront"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-cloudfront-079": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "CloudFront"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-cloudfront-080": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "CloudFront"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-cloudfront-081": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "CloudFront"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-cloudfront-082": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "CloudFront"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-cloudfront-083": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "CloudFront"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-cloudfront-084": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "CloudFront"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-vercel-085": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "Vercel"
+    },
+    "http_status": 429,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-vercel-086": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "Vercel"
+    },
+    "http_status": 429,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-vercel-087": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "Vercel"
+    },
+    "http_status": 429,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-vercel-088": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "Vercel"
+    },
+    "http_status": 429,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-vercel-089": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "Vercel"
+    },
+    "http_status": 429,
+    "layer_reached": "http"
+  },
+  "synthetic-cdn-vercel-090": {
+    "body_snippet": "",
+    "error": null,
+    "headers": {
+      "Server": "Vercel"
+    },
+    "http_status": 429,
+    "layer_reached": "http"
+  },
+  "synthetic-net-connecterror-106": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-107": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-108": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-109": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-110": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-111": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-112": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-113": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-114": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-115": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-116": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-117": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-118": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-119": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-connecterror-120": {
+    "body_snippet": null,
+    "error": "ConnectError",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-091": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-092": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-093": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-094": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-095": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-096": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-097": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-098": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-099": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-100": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-101": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-102": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-103": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-104": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-net-timeout-105": {
+    "body_snippet": null,
+    "error": "ConnectTimeout",
+    "headers": {},
+    "http_status": null,
+    "layer_reached": "tcp"
+  },
+  "synthetic-recovered-001": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-002": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-003": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-004": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-005": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-006": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-007": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-008": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-009": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-010": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-011": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-012": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-013": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-014": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-015": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-016": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-017": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-018": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-019": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-020": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-021": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-022": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-023": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-024": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-025": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-026": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-027": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-028": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-029": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-030": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-031": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-032": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-033": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-034": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-035": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-036": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-037": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-038": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-039": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-recovered-040": {
+    "body_snippet": "ok",
+    "error": null,
+    "headers": {
+      "Server": "nginx"
+    },
+    "http_status": 200,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-041": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000029-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-042": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "000000000000002a-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-043": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "000000000000002b-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-044": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "000000000000002c-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-045": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "000000000000002d-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-046": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "000000000000002e-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-047": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "000000000000002f-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-048": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000030-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-049": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000031-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-050": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000032-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-051": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000033-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-052": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000034-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-053": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000035-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-054": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000036-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-cfray-055": {
+    "body_snippet": "Attention Required! | Cloudflare",
+    "error": null,
+    "headers": {
+      "CF-RAY": "0000000000000037-LAX",
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-056": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-057": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-058": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-059": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-060": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-061": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-062": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-063": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-064": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-065": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-066": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-067": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-068": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-069": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  },
+  "synthetic-waf-challenge-070": {
+    "body_snippet": "Just a moment...please wait while we verify your browser",
+    "error": null,
+    "headers": {
+      "Server": "cloudflare"
+    },
+    "http_status": 403,
+    "layer_reached": "http"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "attribution_queue": [
+    "synthetic-cdn-awselb-071",
+    "synthetic-cdn-awselb-072",
+    "synthetic-cdn-awselb-073",
+    "synthetic-cdn-awselb-074",
+    "synthetic-cdn-awselb-075",
+    "synthetic-cdn-awselb-076",
+    "synthetic-cdn-awselb-077",
+    "synthetic-cdn-cloudfront-078",
+    "synthetic-cdn-cloudfront-079",
+    "synthetic-cdn-cloudfront-080",
+    "synthetic-cdn-cloudfront-081",
+    "synthetic-cdn-cloudfront-082",
+    "synthetic-cdn-cloudfront-083",
+    "synthetic-cdn-cloudfront-084",
+    "synthetic-cdn-vercel-085",
+    "synthetic-cdn-vercel-086",
+    "synthetic-cdn-vercel-087",
+    "synthetic-cdn-vercel-088",
+    "synthetic-cdn-vercel-089",
+    "synthetic-cdn-vercel-090"
+  ],
+  "cdn_routing_403": 20,
+  "indeterminate_waf": 30,
+  "network_unreachable": 30,
+  "recovered": 40,
+  "recovery_rate": 0.3333333333333333,
+  "sample_size": 120
+}

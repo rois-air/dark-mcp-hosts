@@ -72,7 +72,9 @@ not directly comparable to the 2,298-target T12/T22 baselines cited elsewhere in
 
 The old binary `resolution_status` field (kept one release per T12) over the same data:
 ALIVE_MCP 450 · ALIVE_NOT_MCP 1,331 · DEAD_A_RECORD 546 · NO_DNS 199 · DANGLING_CNAME 1 ·
-INCONCLUSIVE 1 — **dark subset (old definition): 746**.
+INCONCLUSIVE 1 — **dark subset (old definition): 746**. Read every DEAD_A_RECORD/UNREACHABLE
+number above against the second-vantage error bar in "Instrument error bar" below — one probe is
+one moment, and that section is what turns "dark" from a claim into a bounded measurement.
 
 ## The takeover lane — mechanism, not just the count
 
@@ -219,10 +221,25 @@ exactly what a second-vantage re-probe (T19) is designed to separate out.
   (`MCP_ENDPOINT_PROBE_FAILED`) — the probe's own soft-failure mode, not a fact about the host.
 - **91** targets are `INDETERMINATE_*` (52 redirect-only, 20 WAF-blocked, 19 TLS-only-no-HTTP) —
   genuinely unclassifiable from this vantage point, not evidence either way.
-- **Second-vantage recovery rate: not yet measured.** T19 ("second-vantage re-probe — separate
-  'blocks our ASN' from 'actually down'") has not run (`prd.json` T19 `passes: false` as of this
-  revision) — do not read the DEAD_A_RECORD/UNREACHABLE counts above as a clean abandonment
-  signal until that story lands and this line is updated with a real percentage.
+- **Second-vantage re-probe (T19) — mechanism landed, the real number is still not yet
+  measured.** `darkhosts/second_vantage.py` classifies a second-vantage re-probe capture into
+  `RECOVERED` / `INDETERMINATE_WAF` / `CDN_ROUTING_403` / `NETWORK_UNREACHABLE`, so a
+  fingerprintable edge block (Cloudflare `CF-RAY` on a 403, or a `"Just a moment..."` challenge
+  body) is never counted as `DEAD_A_RECORD`/`UNREACHABLE`, and a CDN/ALB routing 403 (`awselb/2.0`
+  or `CloudFront` on a 403, or a Vercel 429) is never counted as a WAF block or a liveness result
+  either — it feeds T17's attribution queue instead. No genuine second network vantage exists
+  reachable from this dev sandbox (one egress, same as every other stage here), so this cannot be
+  a live measurement; run against the **120-target synthetic demonstration fixture**
+  (`tests/fixtures/t19_reference/`, method + regeneration in its README) it reports: **40/120
+  (33.3%) recovered**, 30 `INDETERMINATE_WAF`, 20 `CDN_ROUTING_403` (the attribution-queue slice,
+  not a dead-host count), 30 `NETWORK_UNREACHABLE` — a demonstration of the report shape this
+  document commits to, not a claim about any of the real DEAD_A_RECORD/UNREACHABLE targets above.
+  The real cross-ASN recovery rate stays **not yet measured** until an operator re-runs
+  `s2_probe.run(reprobe_failures=True, contact=...)` from a genuinely different ASN at a different
+  time of day (same `--contact`, same throttle — nothing weakened just because the vantage moved)
+  and feeds the resulting captures to `summarize_second_vantage` — do not read the
+  DEAD_A_RECORD/UNREACHABLE counts above as a clean abandonment signal until that real run happens
+  and this line is updated with it.
 
 ## The LLM judgment layer
 
@@ -310,7 +327,8 @@ verified until someone reads the source page by hand.
 ## Caveats before acting on anything here
 
 - **DEAD_A_RECORD needs a second look** from a different network at a different time — one probe
-  is one moment, and T19 is the story that turns this from a caveat into a measured error bar.
+  is one moment. T19's classifier (`darkhosts/second_vantage.py`) now exists and is tested, but the
+  real cross-ASN percentage is still not yet measured — see "Instrument error bar" above.
 - **RDAP `inconclusive` is not `available`** — dark hosts on TLDs without RDAP need a manual
   WHOIS check before anyone treats "not confirmed registered" as "unregistered."
 - `observed_at` on each record is when evidence was **observed**, not when the file was written.

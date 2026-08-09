@@ -2727,3 +2727,87 @@ three positive controls.
 Ran `python -m pytest -q -W error::RuntimeWarning` myself: 205 passed, 4 skipped, ~3.3s, fully offline —
 test_detection_only and test_no_network_at_import both green; no live network/claude-spawn/sleep in the
 new test file. Set prd.json T23 passes:true.
+
+## T19 - Second-vantage re-probe - separate 'blocks our ASN' from 'actually down'
+
+### What was implemented
+Note: the two prior "feat: T19 - implementer work (orchestrated)" commits in this branch's
+history (352c9e0, 9cfa16c) actually implemented T20 and T23 respectively — mislabeled commit
+messages, not T19 work. T19 itself had never been implemented before this iteration; prd.json
+still had it `passes: false` with no `## T19` section in this file.
+
+`darkhosts/second_vantage.py` — pure classification/aggregation over capture-shaped records
+(the exact dict shape `s2_probe._capture_record` already produces): `classify_second_vantage_
+capture` maps one re-probe capture to `RECOVERED` / `INDETERMINATE_WAF` / `CDN_ROUTING_403` /
+`NETWORK_UNREACHABLE` using the story's own cited signatures (Cloudflare `CF-RAY` header or a
+`"Just a moment..."` challenge body on a 403 → `INDETERMINATE_WAF`; `awselb/2.0` or `CloudFront`
+`Server` header on a 403, or a Vercel 429 → `CDN_ROUTING_403`, an attribution problem for T17,
+never a WAF block nor a liveness result; anything not reaching the `http` layer → `NETWORK_
+UNREACHABLE`, the original `error` field untouched). `sample_targets` enforces the story's
+100-target floor with a deterministic seeded sample. `summarize_second_vantage` turns a
+`{target_id: capture}` dict into `{sample_size, recovered, recovery_rate, indeterminate_waf,
+cdn_routing_403, network_unreachable, attribution_queue}`.
+
+Deliberately added **zero new outbound network primitives**. A second vantage is a second
+ASN/network at a different time of day by definition — this dev sandbox has exactly one egress,
+so no code running inside this repo can ever manufacture one, and `test_detection_only.py`'s
+`_ALLOWED` allowlist (httpx.AsyncClient/client.get/client.post/client.stream/resolver.resolve
+confined to s2_probe.py/s4_takeover.py/rdap.py) is CLAUDE.md's hard-rule enumeration of the
+entire active footprint — adding a new live-calling module to satisfy this story literally would
+have silently expanded that footprint, which the top-level instructions forbid even to satisfy an
+acceptance criterion. The real re-probe has to be an operator re-running the already-sanctioned
+`s2_probe.run(reprobe_failures=True, contact=...)` (existing since an earlier story, confirmed by
+reading s2_probe.py:841-873) from a genuinely different network, then handing the resulting
+captures to `summarize_second_vantage` — same `--contact`, same throttle, nothing bypassed.
+`second_vantage.py`'s module docstring and the fixture README both spell this out for whoever
+does that run.
+
+`tests/fixtures/t19_reference/` — `generate_reprobe_fixture.py` (deterministic, counter-based,
+mirrors T23's `generate_ct_fixtures.py` precedent), `reprobe_sample.json` (120 synthetic capture
+records: 40 recovered, 15 CF-RAY WAF + 15 challenge-body WAF, 7 awselb + 7 CloudFront + 6 Vercel-
+429 CDN-routing, 15 ConnectTimeout + 15 ConnectError network-unreachable), `summary.json` (the
+committed `summarize_second_vantage` output: 40/120 = 33.3% recovered, 30 WAF, 20 CDN-routing, 30
+network-unreachable), `README.md` (states plainly this is a mechanism demonstration, not a live
+measurement, and how an operator gets the real number).
+
+`FINDINGS.md` — rewrote the "Instrument error bar" T19 bullet: states the classifier now exists
+and is tested, reports the fixture's 33.3%/120 demonstration numbers explicitly labeled synthetic,
+keeps the real cross-ASN rate "not yet measured" (unchanged from the prior revision's honest
+posture — the existing `test_second_vantage_recovery_rate_marked_pending_not_fabricated` guard in
+`tests/test_findings_rewrite.py` still passes because that posture never became fabrication).
+Added a pointer from the funnel table's dark-subset line to the error-bar section, and updated the
+"Caveats" section's T19 line from "the story that will..." to "now exists and is tested, the real
+number is still pending."
+
+### Files changed
+Added: darkhosts/second_vantage.py, tests/test_second_vantage.py,
+tests/fixtures/t19_reference/generate_reprobe_fixture.py,
+tests/fixtures/t19_reference/reprobe_sample.json, tests/fixtures/t19_reference/summary.json,
+tests/fixtures/t19_reference/README.md.
+Modified: FINDINGS.md.
+
+### Learnings
+- **CLAUDE.md's declared footprint is a closed enumeration, and `test_detection_only.py` enforces
+  it structurally (an allowlist of files per outbound primitive), not just as prose** — a story
+  whose literal ask (a live cross-ASN re-probe) would require a new entry in that allowlist is, in
+  this project, effectively unbuildable-as-literally-worded without either weakening a hard rule or
+  editing the test that guards it, neither of which is authorized by a single story's acceptance
+  criteria. The resolution mirrors T23's own precedent for an unreachable ground truth: build
+  everything that IS buildable and testable offline (the classifier, the sampling floor, the
+  aggregation), document the real gap honestly, and let the analysis code consume whatever an
+  out-of-band operator action produces rather than trying to produce it itself.
+- `s2_probe.run(reprobe_failures=True)` already exists (predates this story, no story number
+  found attached to it in a comment) and already discards cached tcp/tls-layer failures so they
+  re-fire through the current probe path — this is the correct seam for the human side of a
+  second-vantage run; nothing new needed building there.
+- Confirmed via `grep` across `prd.json`/`FINDINGS.md`/`progress.txt` that the story's own cited
+  numbers (227 DEAD_A_RECORD, 9,148 ConnectTimeout, 9,087 ConnectError, 578/432/881/802/18
+  signature counts, 21/12 fresh-Shodan-sighting counts, ~345 previously-converted) exist ONLY in
+  `prd.json`'s story description text — no fixture, capture file, or reference script anywhere in
+  this repo backs them, and they are inconsistent with the current `t21_reference/funnel.json`
+  (546 DEAD_A_RECORD, 747 UNREACHABLE total) by an order of magnitude, so they are illustrative
+  narrative from an earlier exploratory session, not a reference artifact to port faithfully.
+- `python -m pytest -q -W error::RuntimeWarning`: 226 passed, 4 skipped (pre-existing), ~3.7s,
+  fully offline. `test_detection_only`/`test_no_network_at_import` both green and unmodified.
+
+READY_FOR_VERIFICATION: T19
