@@ -2463,3 +2463,15 @@ direct `s3_classify.run()` smoke-test against the real capture file writing
 only to /tmp). Did not set passes:true in prd.json (verifier's job).
 
 READY_FOR_VERIFICATION: T18
+
+VERIFIED_PASS: T18 — all 5 acceptance criteria checked against actual code
+(darkhosts/stages/s2_probe.py _probe_modern/_modern_error/_probe_path,
+darkhosts/stages/s3_classify.py MODERN_ERROR_CODES_BY_STATUS/capture_evidence/
+extract_modern_supported_versions, darkhosts/config.py MODERN_PROBE_ENABLED
+default False). Full suite green: 185 passed, 2 skipped (pre-existing T12
+golden line-count drift, unrelated). test_detection_only (9) and
+test_no_network_at_import pass independently; new T18 tests use FakeClient/
+monkeypatch only, no live network/subprocess/sleep. Confirmed legacy POST
+captures with the same status/code are NOT reinterpreted as modern evidence
+(guards the T12 golden baseline). Working tree clean, nothing vendored from
+scratch paths.

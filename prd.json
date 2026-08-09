@@ -580,7 +580,7 @@
         "WHEN the modern probe runs, THEN no tools/call, resources/read or prompts/get is ever issued and no tool is listed",
         "WHEN the lab test has not been recorded as passing, THEN the modern probe is disabled by default"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T19",
