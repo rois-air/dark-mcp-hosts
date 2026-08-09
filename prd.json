@@ -604,7 +604,7 @@
         "WHEN a target fails with ConnectTimeout or ConnectError at the tcp layer, THEN it is reported as network-layer unreachable with the specific error preserved, and not attributed to a WAF",
         "WHEN any re-probe runs, THEN the contact User-Agent is unchanged and the throttle is not weakened"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T20",

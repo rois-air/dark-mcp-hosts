@@ -2811,3 +2811,28 @@ Modified: FINDINGS.md.
   fully offline. `test_detection_only`/`test_no_network_at_import` both green and unmodified.
 
 READY_FOR_VERIFICATION: T19
+
+VERIFIED_PASS: T19 — All 4 acceptance criteria checked against actual code, not implementer
+claims. (1) darkhosts/second_vantage.py classifies/samples/summarizes second-vantage captures;
+independently re-derived summarize_second_vantage over the committed reprobe_sample.json by hand
+(not via the test suite) and it matched summary.json exactly (40 RECOVERED/30 INDETERMINATE_WAF/
+20 CDN_ROUTING_403/30 NETWORK_UNREACHABLE, sample_size 120) — no compensating errors. FINDINGS.md
+"Instrument error bar" section reports 40/120 (33.3%) with sample size, pointed to from the dark-
+count table, explicitly and repeatedly labeled synthetic/demonstration with the real cross-ASN
+number stated as "not yet measured" — a live second vantage is categorically impossible from this
+repo's single-egress, tests-must-be-offline sandbox (structurally enforced by
+test_detection_only.py's outbound-primitive allowlist), so this is the same class of resolution
+T23 already established precedent for, not a fabricated finding. (2) cf-ray/"Just a moment" ->
+INDETERMINATE_WAF verified in code and tests, never equal to DEAD_A_RECORD/UNREACHABLE. (3)
+tcp-layer failures short-circuit to NETWORK_UNREACHABLE before any WAF check, and
+classify_second_vantage_capture never mutates its input (asserted by test), so the original
+error string is preserved for downstream readers. (4) second_vantage.py adds zero outbound
+primitives (confirmed by grep + the passing allowlist scan), so it cannot touch UA/throttle;
+the documented real re-probe path reuses the pre-existing, unmodified s2_probe.run(reprobe_failures=True,
+contact=...). `git diff --stat` against the prior commit shows only FINDINGS.md/prd.json/
+progress.txt plus the new second_vantage.py/test/fixture files changed — s2_probe.py/config.py
+untouched. Ran `python -m pytest -q -W error::RuntimeWarning` myself: 226 passed, 4 skipped,
+3.56s, fully offline — no live network, no `claude` spawn (the one subprocess.run in the new
+test invokes the local fixture-generator script via sys.executable). test_detection_only and
+test_no_network_at_import both green and unmodified. No scratchpad/tmp content vendored — the
+fixture is generated fresh by a committed, byte-reproducible script.
