@@ -196,7 +196,7 @@ def _source_coverage(candidates):
 
 def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
         captures_path=None, output_path=None, csv_path=None, contact=None,
-        stage_timings=None, now_fn=None):
+        stage_timings=None, now_fn=None, seed_stats_path=None):
     state_path = state_path or config.STAGE_FILES["03"]
     verdicts_path = verdicts_path or config.STAGE_FILES["04"]
     llm_path = llm_path or config.STAGE_FILES["05"]
@@ -204,11 +204,13 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
     captures_path = captures_path or config.STAGE_FILES["02"]
     output_path = output_path or config.STAGE_FILES["06"]
     csv_path = csv_path or os.path.splitext(output_path)[0] + ".csv"
+    seed_stats_path = seed_stats_path or config.SEED_STATS_FILE
 
     state = _read_stage_or_empty(state_path)
     seed = _read_stage_or_empty(seed_path)
     verdicts = _read_stage_or_empty(verdicts_path)
     llm_records = _read_stage_or_empty(llm_path)
+    seed_stats = read_stage(seed_stats_path) if os.path.exists(seed_stats_path) else {}
 
     verdicts_by_target = defaultdict(list)
     for r in verdicts:
@@ -245,6 +247,10 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
         "source_coverage": _source_coverage(candidates),
         "funnel": {
             "seed_targets": len(seed),
+            # T20: counted and excluded during stage 1, surfaced here so a
+            # reader can see the population was cleaned rather than trusting
+            # a log line that scrolled by during ingestion.
+            "honeypots_dropped": seed_stats.get("dropped_honeypots", 0),
             "captures": len(read_jsonl(captures_path)),
             "targets_classified": len(state),
             "dark_candidates": len(verdicts),

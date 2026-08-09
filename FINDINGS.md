@@ -195,6 +195,38 @@ stage-2 captures (not a banner-only read), so this section's own numbers are not
 folded into "The funnel" — read it as context for how much *more* exposure exists beyond what
 even this active-probe funnel captures the moment the underlying stacks/CORS behavior shift.
 
+## Shodan query hardening and pre-purchase sizing (T20)
+
+**The signal is a CORS-header leak, not "the host issued an MCP session."** The seed
+query selects on `Access-Control-Expose-Headers`/`Access-Control-Allow-Headers` naming
+`mcp-session-id` — of the 2,298 seed records, only **67 carry a literal `Mcp-Session-Id`
+response header** themselves (re-derived exactly against the raw export; method and
+full numbers: `tests/fixtures/t20_reference/README.md`). Treating this as "hosts that
+issued a session" overstates what the query actually found by roughly 30x.
+
+- `-http.html:"mcp-session-id"` is kept, but it is a no-op on this export (0 of 2,298
+  records carry the string in `http.html`) — cheap insurance against a header-scoped
+  filter Shodan doesn't actually have (`http.header`/`http.response_headers` don't
+  exist as query fields), not the source of the seed's cleanliness.
+- `product`, `http.server`, and `http.headers_hash` must never anchor a query: null for
+  100%, ~68%, and ~41% of the seed respectively — each would silently drop most of the
+  population.
+- A `jsonrpc` keyword search is not even a superset of the CORS signal: only 152 of
+  2,298 records mention it anywhere in the record.
+- Honeypots are free to filter offline (the `tags` field already carries the label —
+  see T13's `drop_honeypots`) rather than a reason to buy a paid Shodan plan for the
+  `filter:` operator. Stage 1 already drops them by default and now surfaces the count
+  in the run header's `funnel.honeypots_dropped` field (previously only a log line).
+  43 of the 2,298 raw TLS-export (`port:443`) records are honeypot-tagged — so even
+  this export is not honeypot-free — and a 1,000-record sample of the non-TLS `port:80`
+  sibling export is 987 honeypot-tagged: dropping `port:443` from any future query
+  would import that fleet wholesale.
+- Before running any new query: get the count first (`shodan count` / `GET
+  /shodan/host/count`) and pass `--limit`. `shodan download` bills
+  `ceil(results/100)` query credits (`config.shodan_download_credit_cost`) — this
+  seed's 2,298 records cost ~23 of a Membership's 100/month; an 80,000-result pull
+  would cost ~800.
+
 ## Censys — secondhand context, not independently verified
 
 Censys has independently published an MCP census (reported figures: 12,520 services / 8,758 IPs

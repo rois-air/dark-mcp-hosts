@@ -9,6 +9,7 @@ here is what collapses a name seen by two sources - or fanned out from
 several raw Shodan lines - into one record with a unioned sources list.
 """
 import logging
+import os
 
 from .. import adapters, config
 from ..util_io import write_stage
@@ -17,10 +18,15 @@ logger = logging.getLogger(__name__)
 
 
 def run(input_path=None, output_path=None, drop_honeypots=True,
-        crtsh_path=None, registry_path=None):
+        crtsh_path=None, registry_path=None, stats_path=None):
     output_path = output_path or config.STAGE_FILES["01"]
+    # Sibling of output_path by default (not unconditionally config.SEED_STATS_FILE):
+    # an explicit output_path (as every test passes) must not silently also write
+    # into the real data/ directory.
+    stats_path = stats_path or os.path.join(os.path.dirname(output_path), "01_seed_stats.json")
 
     merged = {}
+    stats = {"dropped_honeypots": 0}
 
     def _add_all(raw_targets):
         for target in raw_targets:
@@ -31,7 +37,7 @@ def run(input_path=None, output_path=None, drop_honeypots=True,
 
     sources_run = []
     if input_path:
-        _add_all(adapters.shodan_export(input_path, drop_honeypots=drop_honeypots))
+        _add_all(adapters.shodan_export(input_path, drop_honeypots=drop_honeypots, stats=stats))
         sources_run.append("shodan")
     if crtsh_path:
         _add_all(adapters.crtsh_domains(crtsh_path))
@@ -53,4 +59,5 @@ def run(input_path=None, output_path=None, drop_honeypots=True,
         )
 
     write_stage(output_path, records)
+    write_stage(stats_path, stats)
     return records

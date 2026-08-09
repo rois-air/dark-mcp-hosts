@@ -2475,3 +2475,97 @@ monkeypatch only, no live network/subprocess/sleep. Confirmed legacy POST
 captures with the same status/code are NOT reinterpreted as modern evidence
 (guards the T12 golden baseline). Working tree clean, nothing vendored from
 scratch paths.
+
+---
+
+## T20 - Shodan query hardening and pre-purchase sizing
+
+### Verification plan (one sentence per acceptance criterion)
+- Count-before-download: documented as an explicit README workflow step, and
+  `config.shodan_download_credit_cost(n)` (ceil(n/100)) is unit-tested against
+  the real seed size (2,298 -> 23 credits) and an 80,000-result hypothetical (800).
+- Honeypot count in the run header: a fixture seed export with one honeypot-tagged
+  record asserts `data/01_seed_stats.json`'s `dropped_honeypots` count, and a
+  stage-6 fixture test asserts that count reaches `header["funnel"]["honeypots_dropped"]`
+  (defaulting to 0 when the stats file is absent, so an isolated/partial run never errors).
+- FINDINGS.md population claim: a text-content test asserts "CORS-header leak"
+  appears and that the literal-header count "67" appears with `mcp-session-id`
+  and "literal"/"actual" nearby, mirroring T21/T22's own content-assertion style.
+
+### What was implemented
+- `darkhosts/adapters.shodan_export` gained an optional `stats` out-param dict;
+  when given, it's filled with `dropped_honeypots` (previously only reached a
+  log line, per T13). `darkhosts/stages/s1_seed.run` now builds this dict,
+  passes it through, and writes it to a small sidecar JSON (`config.SEED_STATS_FILE`,
+  defaulting to a sibling of whatever `output_path` resolves to - so tests that
+  already override `output_path` stay isolated from the real `data/` dir with
+  no new param to thread through every call site).
+- `darkhosts/stages/s6_output.run` reads that sidecar (tolerant of it being
+  absent - `{}` default, `honeypots_dropped` -> 0) and adds
+  `funnel.honeypots_dropped` to the run header, alongside the existing funnel
+  counts.
+- `darkhosts/config.shodan_download_credit_cost(result_count)` — `ceil(n/100)`,
+  the credit-cost formula the README's new "Obtaining a seed export" section
+  cites for sizing a query with `--limit` before ever running `shodan download`.
+- `tests/fixtures/t20_reference/` (new, mirrors T21/T22's reference-script
+  precedent): `measure_query_hardening.py` reads the raw
+  `/data/dev/air/mcp-hits-tls.json.gz` (2,298 records) and its non-TLS sibling
+  directly - not this repo's `data/01_seed.json`, which a prior `--dry-run`
+  has overwritten with a 2-record fixture seed (the same contamination
+  FINDINGS.md's "data hygiene" note already flags) - and its committed output
+  `query_hardening.json` is the frozen reference `tests/test_query_hardening.py`
+  asserts against.
+- FINDINGS.md: new "Shodan query hardening and pre-purchase sizing (T20)"
+  section stating the population is a CORS-header leak (only 67/2,298 carry a
+  literal `Mcp-Session-Id` header themselves), the `product`/`http.server`/
+  `http.headers_hash` null rates, the `jsonrpc`-keyword non-superset finding,
+  the honeypot-drop mechanism, and the count-before-download credit-cost rule.
+  README.md: new "Obtaining a seed export" section with the same rules as an
+  operational checklist.
+
+### Files changed
+Modified: darkhosts/adapters.py, darkhosts/config.py, darkhosts/stages/s1_seed.py,
+darkhosts/stages/s6_output.py, FINDINGS.md, README.md, tests/test_config.py,
+tests/test_s1_seed.py, tests/test_s6_output.py.
+Added: tests/fixtures/t20_reference/measure_query_hardening.py,
+tests/fixtures/t20_reference/query_hardening.json,
+tests/fixtures/t20_reference/README.md, tests/test_query_hardening.py.
+
+### Learnings
+- Independently re-derived every number in the story's own prose against the
+  raw export before citing any of them (REFERENCE-FIRST): `product` null 100%
+  (0/2,298 populated), `http.server` null ~68% (738/2,298 populated),
+  `http.headers_hash` null ~41% (1,359/2,298 populated), `jsonrpc` mentions
+  152/2,298, `http.html` leaking the string 0/2,298, non-TLS sibling honeypot
+  rate 987/1,000 - all reproduced exactly. The literal `Mcp-Session-Id`
+  response-header count (67) also reproduced exactly. The two CORS-token
+  counts (`Access-Control-Expose-Headers`/`-Allow-Headers` naming
+  `mcp-session-id`) landed at 1,970/934 against the story's cited 1,972/935 -
+  within 2, not byte-identical; documented as the same kind of measured-not-
+  fabricated drift T21/T22's own reference READMEs already tolerate (a
+  different parse of the raw `data` HTTP-response text vs. the two named
+  header fields, not a different population), rather than silently rounding
+  my numbers to match the prose.
+- Chose NOT to make Shodan's own `count`/`download` calls part of this repo's
+  code at all: this pipeline only ever ingests an already-downloaded export
+  file (s1_seed's own docstring: "fetch it yourself, hand s1 the file") and
+  has no Shodan API client anywhere in `darkhosts/` - adding one just to
+  satisfy AC1 would be new scope/a new outward-facing API surface for a
+  human, operational, one-time-per-seed step that isn't part of the
+  automated pipeline. AC1 is satisfied by the documented workflow (README)
+  plus the one piece that IS a pure function worth having in code either way
+  (the credit-cost formula), consistent with `test_detection_only.py`'s
+  existing allowlist (no new outbound primitive anywhere).
+- `data/01_seed.json` in this checkout is currently the 2-record `--dry-run`
+  fixture (contamination FINDINGS.md already flags under "data hygiene") -
+  confirmed this directly (`ip_str: 203.0.113.10`/`.20`, the exact dry-run
+  fixture hosts from `cli.py`) before deciding to read the raw export instead
+  of trusting `data/`, matching instruction #3's reference-first / don't-
+  trust-drifted-intermediates guidance.
+- `python -m pytest -q -W error::RuntimeWarning`: 201 passed, 2 skipped (the
+  pre-existing T12 golden baseline skip, `02_captures.jsonl` at 58,450 lines
+  vs. the frozen 58,448 baseline - unrelated to this story), offline, ~16s.
+  `test_detection_only` and `test_no_network_at_import` both green - no new
+  outbound primitive was added anywhere.
+
+READY_FOR_VERIFICATION: T20

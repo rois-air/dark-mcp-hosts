@@ -60,6 +60,35 @@ Useful flags:
   python -m darkhosts --contact you@example.org --dry-run
   ```
 
+## Obtaining a seed export
+
+The seed export itself (a `shodan download`) happens outside this tool — this repo
+only ingests the file it produces. Before running one:
+
+1. **Always `shodan count` (or `GET /shodan/host/count`) the query first**, and record
+   the total. `shodan download` bills `ceil(results / 100)` query credits
+   (`config.shodan_download_credit_cost`) — the current seed query
+   (`port:443 "mcp-session-id" -http.html:"mcp-session-id"`) returns 2,298 results,
+   costing ~23 of a Membership's 100 monthly credits; an unbounded 80,000-result query
+   would cost ~800. Pass `--limit` sized to what the count call reported.
+2. **Keep `port:443`.** Shodan exposes no header-scoped filter (`http.header`/
+   `http.response_headers` don't exist), so a query without `port:443` pulls in the
+   non-TLS honeypot fleet wholesale (measured: 987 of a 1,000-record sample of the
+   `port:80` sibling export are honeypot-tagged — see
+   `tests/fixtures/t20_reference/README.md`).
+3. **Don't anchor a query on `product:`, `http.server:`, or `http.headers_hash:`** —
+   null for 100%/~68%/~41% of this population respectively — or on a `jsonrpc`
+   keyword (only 152 of 2,298 records mention it anywhere, not even a superset of the
+   CORS signal). Filter honeypot-tagged records offline instead (`--drop-honeypots`,
+   on by default) rather than paying for a plan tier just for Shodan's `filter:`
+   operator — the `tags` field is already in every download.
+
+See FINDINGS.md's "Shodan query hardening and pre-purchase sizing" section for the
+full measurement behind these rules, including why the population is a **CORS-header
+leak** (`Access-Control-Expose-Headers`/`Access-Control-Allow-Headers` naming
+`mcp-session-id`) and not "hosts that issued an MCP session" — only 67 of 2,298 seed
+records carry a literal `Mcp-Session-Id` response header themselves.
+
 ## Stages
 
 | Stage | File | Input → Output |

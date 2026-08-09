@@ -200,13 +200,19 @@ def _usable_names(shodan_like):
     return names
 
 
-def shodan_export(path, drop_honeypots=True):
+def shodan_export(path, drop_honeypots=True, stats=None):
     """Fan a Shodan record with N usable names into N name-targets, each
     carrying that record's IP in connect_ips; a record with no usable name
     becomes one ip-target. Duplicate (ip, port) lines dedupe to the first
     occurrence (tracking the latest timestamp seen) before fan-out, same as
     T02's original dedup - multiple raw sightings of one target must not
     multiply into duplicate name-targets before s1's merge even runs.
+
+    T20: honeypot-tagged records are free to filter (the tag is already in
+    the download - no reason to pay for a Membership plan just for it) but
+    the drop was previously silent past this function's own log line. `stats`
+    is an optional out-param dict this fills in with `dropped_honeypots` so a
+    caller (s1_seed) can carry the count into the run header.
     """
     seen = {}
     order = []
@@ -280,6 +286,8 @@ def shodan_export(path, drop_honeypots=True):
         "targets (%d malformed skipped, %d honeypot-tagged dropped)",
         lines_read, len(order), len(targets), malformed, dropped_honeypots,
     )
+    if stats is not None:
+        stats["dropped_honeypots"] = dropped_honeypots
     return targets
 
 

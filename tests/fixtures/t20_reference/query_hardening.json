@@ -1,0 +1,14 @@
+{
+  "num_targets": 2298,
+  "literal_mcp_session_id_response_header": 67,
+  "access_control_expose_headers_naming_session_id": 1970,
+  "access_control_allow_headers_naming_session_id": 934,
+  "product_field_present": 0,
+  "server_field_present": 738,
+  "headers_hash_field_present": 1359,
+  "jsonrpc_mentions_anywhere": 152,
+  "http_html_leaks_session_id": 0,
+  "honeypot_tagged_in_tls_export": 43,
+  "non_tls_sibling_sample_size": 1000,
+  "non_tls_sibling_honeypot_tagged": 987
+}

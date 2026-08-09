@@ -1,4 +1,5 @@
 """Static configuration for the recon pipeline. No network calls here."""
+import math
 import os
 import pathlib
 
@@ -15,6 +16,12 @@ STAGE_FILES = {
     "06": os.path.join(OUT_DIR, "candidates.json"),
 }
 
+# T20: a sidecar next to 01_seed.json - stage 1 has already dropped
+# honeypot-tagged records by the time its own output is written, so the
+# dropped count has nowhere to live in the (list-shaped) seed file itself.
+# Optional input: stage 6 reads it if present, defaults to 0 otherwise.
+SEED_STATS_FILE = os.path.join(DATA_DIR, "01_seed_stats.json")
+
 USER_AGENT_TEMPLATE = (
     "dark-mcp-hosts/1.0 (+security research; contact: {contact})"
 )
@@ -28,6 +35,13 @@ def user_agent_for(contact: str) -> str:
     if not contact or "@" not in contact:
         raise ValueError(f"contact must be a reachable address, got {contact!r}")
     return USER_AGENT_TEMPLATE.format(contact=contact)
+
+
+def shodan_download_credit_cost(result_count: int) -> int:
+    """T20: `shodan download` bills ceil(results/100) query credits - always
+    run `shodan count` (or GET /shodan/host/count) and size the request with
+    --limit against this BEFORE downloading, never after."""
+    return math.ceil(result_count / 100) if result_count > 0 else 0
 
 
 # Global egress cap. Politeness to any single victim is enforced by PER_HOST_DELAY

@@ -196,6 +196,21 @@ def test_drop_honeypots_excludes_honeypot_tagged_records_by_default(tmp_path):
     records = s1_seed.run(str(seed_path), output_path=str(out_path))
 
     assert {r["target_id"] for r in records} == {"a.example.com:443", "5.6.7.8:8443"}
+    # T20: the drop is counted, not just logged, so a later stage's run header
+    # can report it.
+    stats = json.loads((tmp_path / "01_seed_stats.json").read_text())
+    assert stats["dropped_honeypots"] == 1
+
+
+def test_drop_honeypots_count_is_zero_when_none_are_tagged(tmp_path):
+    seed_path = tmp_path / "export.json.gz"
+    out_path = tmp_path / "01_seed.json"
+    _write_gz(seed_path, LINES)
+
+    s1_seed.run(str(seed_path), output_path=str(out_path))
+
+    stats = json.loads((tmp_path / "01_seed_stats.json").read_text())
+    assert stats["dropped_honeypots"] == 0
 
 
 def test_drop_honeypots_false_keeps_them(tmp_path):

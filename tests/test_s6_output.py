@@ -58,12 +58,13 @@ def _seed(host, port, observed_at, connect_ips=None, source="shodan"):
     }
 
 
-def _setup(tmp_path, state, captures=(), verdicts=(), llm_records=(), seed=()):
+def _setup(tmp_path, state, captures=(), verdicts=(), llm_records=(), seed=(), seed_stats=None):
     state_path = tmp_path / "03_state.json"
     captures_path = tmp_path / "02_captures.jsonl"
     verdicts_path = tmp_path / "04_verdicts.json"
     llm_path = tmp_path / "05_llm.json"
     seed_path = tmp_path / "01_seed.json"
+    seed_stats_path = tmp_path / "01_seed_stats.json"
 
     write_stage(str(state_path), state)
     for c in captures:
@@ -71,12 +72,14 @@ def _setup(tmp_path, state, captures=(), verdicts=(), llm_records=(), seed=()):
     write_stage(str(verdicts_path), list(verdicts))
     write_stage(str(llm_path), list(llm_records))
     write_stage(str(seed_path), list(seed))
+    if seed_stats is not None:
+        write_stage(str(seed_stats_path), seed_stats)
 
-    return state_path, captures_path, verdicts_path, llm_path, seed_path
+    return state_path, captures_path, verdicts_path, llm_path, seed_path, seed_stats_path
 
 
 def _run(tmp_path, state_path, captures_path, verdicts_path, llm_path, seed_path,
-          now_fn=None):
+          seed_stats_path, now_fn=None):
     output_path = tmp_path / "candidates.json"
     csv_path = tmp_path / "candidates.csv"
     result = s6_output.run(
@@ -84,6 +87,7 @@ def _run(tmp_path, state_path, captures_path, verdicts_path, llm_path, seed_path
         llm_path=str(llm_path), seed_path=str(seed_path),
         captures_path=str(captures_path), output_path=str(output_path),
         csv_path=str(csv_path), contact="you@example.org", now_fn=now_fn,
+        seed_stats_path=str(seed_stats_path),
     )
     return output_path, csv_path, result
 
@@ -111,6 +115,24 @@ def test_output_has_run_header_with_funnel_and_one_record_per_target(tmp_path):
     assert header["funnel"]["dark_candidates"] == 1
     assert header["funnel"]["takeoverable"] == 1
     assert len(on_disk["candidates"]) == 2
+
+
+def test_funnel_reports_honeypots_dropped_from_seed_stats(tmp_path):
+    state = [_state("up.example.com", 443, "ALIVE_MCP")]
+    paths = _setup(tmp_path, state, seed_stats={"dropped_honeypots": 7})
+    output_path, _csv_path, _result = _run(tmp_path, *paths)
+
+    header = read_stage(str(output_path))["header"]
+    assert header["funnel"]["honeypots_dropped"] == 7
+
+
+def test_funnel_honeypots_dropped_defaults_to_zero_when_stats_file_missing(tmp_path):
+    state = [_state("up.example.com", 443, "ALIVE_MCP")]
+    paths = _setup(tmp_path, state)  # no seed_stats -> no 01_seed_stats.json written
+    output_path, _csv_path, _result = _run(tmp_path, *paths)
+
+    header = read_stage(str(output_path))["header"]
+    assert header["funnel"]["honeypots_dropped"] == 0
 
 
 def test_alive_mcp_target_is_tracked_not_dropped(tmp_path):

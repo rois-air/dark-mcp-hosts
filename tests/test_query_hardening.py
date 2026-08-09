@@ -1,0 +1,77 @@
+"""T20 acceptance criteria: Shodan query hardening and pre-purchase sizing.
+
+query_hardening.json is a committed, reproducible measurement (see
+tests/fixtures/t20_reference/README.md for provenance and how to regenerate
+it) of what the seed's leak signal actually is and why several tempting
+query fields would each silently drop most of the population.
+"""
+import json
+import pathlib
+
+from darkhosts import config
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+_T20_REFERENCE_DIR = REPO / "tests" / "fixtures" / "t20_reference"
+
+
+def _measurement():
+    return json.load(open(_T20_REFERENCE_DIR / "query_hardening.json"))
+
+
+def test_signal_is_a_cors_header_leak_not_a_literal_session_header():
+    m = _measurement()
+    # Only a small minority carry the header itself; the population is
+    # selected by the CORS banner naming it, which is the whole point of
+    # AC3's "CORS-header leak, not 'issued a session'" framing.
+    assert m["literal_mcp_session_id_response_header"] == 67
+    assert m["access_control_expose_headers_naming_session_id"] > m["literal_mcp_session_id_response_header"]
+    assert m["access_control_allow_headers_naming_session_id"] > m["literal_mcp_session_id_response_header"]
+
+
+def test_http_html_filter_is_a_no_op_on_this_export():
+    # -http.html:"mcp-session-id" is cheap insurance, not the source of the
+    # seed's cleanliness (Shodan has no header-scoped filter to exploit).
+    m = _measurement()
+    assert m["http_html_leaks_session_id"] == 0
+
+
+def test_product_server_and_headers_hash_are_mostly_null():
+    # These fields must never anchor a query - each silently drops most of
+    # the population if used as a filter.
+    m = _measurement()
+    n = m["num_targets"]
+    assert m["product_field_present"] / n == 0.0
+    assert m["server_field_present"] / n < 0.35   # ~68% null
+    assert m["headers_hash_field_present"] / n < 0.60   # ~41% null
+
+
+def test_jsonrpc_keyword_is_not_even_a_superset_of_the_cors_signal():
+    m = _measurement()
+    assert m["jsonrpc_mentions_anywhere"] == 152
+    # Not even a superset of the CORS-token population, let alone the whole seed.
+    assert m["jsonrpc_mentions_anywhere"] < m["access_control_expose_headers_naming_session_id"]
+
+
+def test_dropping_port_443_imports_the_honeypot_fleet():
+    m = _measurement()
+    # The TLS export itself already carries some honeypot-tagged records
+    # (why drop_honeypots defaults on even here) - the non-TLS sibling is
+    # overwhelmingly honeypots, which is what a query without port:443 would
+    # import wholesale.
+    assert m["honeypot_tagged_in_tls_export"] > 0
+    rate = m["non_tls_sibling_honeypot_tagged"] / m["non_tls_sibling_sample_size"]
+    assert rate > 0.9
+
+
+def test_shodan_download_credit_cost_matches_the_real_seed_size():
+    m = _measurement()
+    assert config.shodan_download_credit_cost(m["num_targets"]) == 23
+
+
+def test_findings_md_states_cors_header_leak_and_the_67_figure():
+    findings = (REPO / "FINDINGS.md").read_text()
+    assert "CORS-header leak" in findings or "CORS header leak" in findings
+    idx = findings.find("67")
+    assert idx != -1, "FINDINGS.md must give the 67-record literal session-header figure"
+    window = findings[max(0, idx - 300): idx + 300].lower()
+    assert "mcp-session-id" in window and ("literal" in window or "actual" in window)

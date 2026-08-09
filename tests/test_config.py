@@ -27,3 +27,11 @@ def test_stage_files_map_covers_all_six_stages():
     assert set(config.STAGE_FILES) == {"01", "02", "03", "04", "05", "06"}
     assert config.STAGE_FILES["02"].endswith("02_captures.jsonl")
     assert config.STAGE_FILES["06"].endswith("candidates.json")
+
+
+@pytest.mark.parametrize("count,credits", [(0, 0), (1, 1), (100, 1), (101, 2), (2298, 23), (80000, 800)])
+def test_shodan_download_credit_cost_is_ceil_results_over_100(count, credits):
+    # T20: a new query must be sized against this BEFORE `shodan download`
+    # runs - the 2,298-record seed cost ~23 credits, an 80,000-result pull
+    # would cost ~800 of a Membership's 100/month.
+    assert config.shodan_download_credit_cost(count) == credits
