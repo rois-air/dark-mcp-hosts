@@ -2703,3 +2703,27 @@ Modified: darkhosts/adapters.py, FINDINGS.md.
   replacement for those.
 
 READY_FOR_VERIFICATION: T23
+
+VERIFIED_PASS: T23 — All 4 acceptance criteria checked against actual code, not implementer claims.
+(1) adapters.py defines exactly the 3 permitted CT query constants (CRTSH_QUERY historical/unused +
+FLYDEV_CLUSTER_QUERY + PAGES_DEV_QUERY) and 2 permitted functions (flydev_mcp_cluster, pages_dev_mcp);
+test_only_the_two_permitted_ct_queries_exist_beyond_the_historical_one source-scans adapters.py to
+enforce no fourth query is ever added. Neither function is wired into s1_seed.run/cli.py (no CLI flag,
+no ADAPTERS auto-invocation from a live source) — no CT pipeline was built, matching the DO-NOT-BUILD
+constraint literally, and s1_seed.py sources_run confirms only shodan/crtsh/registry are runtime-callable.
+(2) flydev_mcp_cluster on the synthetic fixture returns 266 svc.mcp-<uuid>.fly.dev names, filters both
+decoys (unrelated-app.fly.dev, svc.other-...), and stamps meta.ct_sample_bound ==
+FLYDEV_CLUSTER_SAMPLE_NOTE containing "60,000-cert sample of >=200,000" — re-derived the fixture myself
+via generate_ct_fixtures.py and diffed against the committed JSON (byte-identical, per-row, not just a
+matching count).
+(3) grepped darkhosts/*.py for "certificate_identity" (zero hits outside the test file's own docstring)
+and for infix %mcp% patterns tied to any PAAS_SUFFIXES suffix other than pages.dev (zero hits); the one
+CRTSH_QUERY infix constant is historical provenance only, never re-issued, and carries no suffix so it
+doesn't trip the per-suffix check. PAGES_DEV_QUERY's *mcp*.pages.dev infix is explicitly the
+PRD-permitted second query, not a violation.
+(4) FINDINGS.md's "Certificate Transparency dead end for PaaS (T23)" section states 52-of-56 and 7%
+recall with method (exact-name lookup on crt.sh's Postgres replica, never the web frontend) and the
+three positive controls.
+Ran `python -m pytest -q -W error::RuntimeWarning` myself: 205 passed, 4 skipped, ~3.3s, fully offline —
+test_detection_only and test_no_network_at_import both green; no live network/claude-spawn/sleep in the
+new test file. Set prd.json T23 passes:true.

@@ -714,7 +714,7 @@
         "WHEN any crt.sh SQL is committed, THEN it does not reference certificate_identity and does not attempt an infix %mcp% match",
         "WHEN the CT findings are documented, THEN the 52-of-56 ground truth and the 7% recall figure are stated with their method"
       ],
-      "passes": false
+      "passes": true
     }
   ]
 }
