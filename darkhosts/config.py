@@ -58,6 +58,16 @@ BODY_SNIPPET_MAX = 2048
 SSE_READ_DEADLINE = 5.0  # seconds
 SSE_BYTE_BUDGET = 65536  # 64 KiB
 MCP_SCANNER_PATH = os.environ.get("MCP_SCANNER_PATH", "/data/dev/MCP-Scanner")
+# T18: the modern probe (era-aware ladder for the 2026-07-28 protocol revision)
+# was derived from spec text alone and has never been validated against a live
+# implementation of that revision - keep it OFF until a lab test against a
+# reference SDK is actually run and this flag is hand-flipped true. Gates both
+# whether s2_probe ever sends it and whether s3_classify's fixtures matter.
+MODERN_PROBE_ENABLED = False
+# Deliberately outside any real MCP-Protocol-Version calendar value, so a
+# compliant modern-era server MUST reject with 400 + UnsupportedProtocolVersionError
+# before it ever dispatches the method - a pure existence probe.
+MODERN_PROBE_IMPOSSIBLE_VERSION = "2099-12-31"
 # T15: 85 (target, host) pairs in the census answer only redirects, 70 of them
 # pointing at a hostname never probed - httpx defaults to NOT following, which
 # silently drops that evidence. Bounded low: a probe is not a browser.

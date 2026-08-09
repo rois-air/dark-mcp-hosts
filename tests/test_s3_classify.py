@@ -258,6 +258,52 @@ def test_ephemeral_tunnel_hostname_still_classifies_normally(tmp_path):
     assert rec["resolution_status"] == "NO_DNS"
 
 
+def test_modern_400_unsupported_protocol_version_is_mcp_positive(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    modern = _capture("1.2.3.40", 443, "modern.example.com", "/mcp", "MODERN",
+                       layer_reached="http", http_status=400,
+                       headers={"content-type": "application/json"},
+                       body_snippet='{"jsonrpc":"2.0","id":1,"error":{"code":-32022,'
+                                    '"message":"Unsupported protocol version",'
+                                    '"data":{"supported":["2025-11-25"]}}}')
+    # s2_probe stashes the server's supported-version list on the capture at
+    # probe time (parsed once from the same payload) - mirror that here.
+    modern["supported_versions"] = ["2025-11-25"]
+    _write_captures(in_path, [modern])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "modern.example.com")
+    assert rec["mcp_state"] in s3_classify.MCP_POSITIVE_STATES
+    assert rec["modern_supported_versions"] == ["2025-11-25"]
+
+
+def test_modern_404_unimplemented_method_is_mcp_positive_not_a_path_miss(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("1.2.3.41", 443, "modern2.example.com", "/mcp", "MODERN",
+                  layer_reached="http", http_status=404,
+                  headers={"content-type": "application/json"},
+                  body_snippet='{"jsonrpc":"2.0","id":1,"error":{"code":-32601,'
+                               '"message":"Method not found"}}'),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "modern2.example.com")
+    assert rec["mcp_state"] in s3_classify.MCP_POSITIVE_STATES
+
+
+def test_legacy_post_with_same_error_code_is_not_reinterpreted():
+    # The SAME code/status pair on a legacy POST (method != MODERN) predates
+    # the 2026-07-28 revision and must not be reinterpreted as modern-era
+    # evidence - that would silently redefine existing golden-fixture targets.
+    legacy = _capture("1.2.3.42", 443, "legacy.example.com", "/mcp", "POST",
+                       layer_reached="http", http_status=404,
+                       headers={"content-type": "application/json"},
+                       body_snippet='{"jsonrpc":"2.0","id":1,"error":{"code":-32601,'
+                                    '"message":"Method not found"}}')
+    assert "MODERN_ERROR" not in s3_classify.capture_evidence(legacy)
+
+
 def test_rerun_on_same_captures_yields_identical_output(tmp_path):
     in_path = tmp_path / "02_captures.jsonl"
     _write_captures(in_path, [

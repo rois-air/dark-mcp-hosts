@@ -97,6 +97,7 @@ class FakeClient:
         self._default = default
         self.calls = []
         self.sent_headers = []
+        self.sent_json = []
 
     def build_request(self, method, url, headers=None, json=None, extensions=None):
         return _FakeRequest(method, url, headers=headers, json=json, extensions=extensions)
@@ -107,6 +108,7 @@ class FakeClient:
         sni = (request.extensions or {}).get("sni_hostname")
         self.calls.append((method, url, host, sni))
         self.sent_headers.append((method, url, dict(request.headers or {})))
+        self.sent_json.append((method, url, request.json))
         resp = self._plan.get((method, url), self._default)
         if resp is None:
             raise httpx.ConnectError("connection refused")
@@ -741,6 +743,68 @@ def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
     assert requested == ["https://1.2.3.4/mcp", "https://mcp-moved.example.com/mcp"]
     assert cap["http_status"] == 406       # the final response, not the 301
     assert cap["tier"] == "high"
+
+
+# ---- T18: modern-era probe ----------------------------------------------
+
+def test_modern_probe_disabled_by_default():
+    assert config.MODERN_PROBE_ENABLED is False
+
+
+def test_modern_probe_not_issued_when_disabled(tmp_path):
+    resolver = _alive_resolver()
+    client = _alive_client()
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    assert not any(c["method"] == "MODERN" for c in captures)
+
+
+def test_modern_probe_recognises_mandated_error_and_stops_the_walk(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
+    resolver = _alive_resolver()
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 1,
+        "error": {"code": -32022, "message": "Unsupported protocol version",
+                  "data": {"supported": ["2025-11-25", "2025-03-26"]}},
+    }).encode()
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            400, {"content-type": "application/json"}, body=body),
+    })
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    modern = next(c for c in captures if c["ip"] == "1.2.3.4" and c["method"] == "MODERN")
+
+    assert modern["tier"] == "high"
+    assert modern["supported_versions"] == ["2025-11-25", "2025-03-26"]
+    # proven by the modern probe alone: the legacy ladder never runs, and no
+    # further path is tried
+    assert [c["method"] for c in captures if c["ip"] == "1.2.3.4"] == ["MODERN"]
+
+    _, _, sent_json = next(j for j in client.sent_json if j[1] == ALIVE_URL)
+    assert sent_json["method"] == "ping"  # never tools/call, resources/read, prompts/get
+    assert sent_json["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == (
+        config.MODERN_PROBE_IMPOSSIBLE_VERSION)
+
+
+def test_modern_probe_plain_404_falls_back_to_legacy_initialize(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
+    resolver = _alive_resolver()
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            404, {"content-type": "text/plain"}, body=b"not found"),
+    })
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    at_url = [c for c in captures if c["ip"] == "1.2.3.4" and c["path"] == "/mcp"]
+    methods = [c["method"] for c in at_url]
+
+    assert methods[0] == "MODERN"           # modern probe ran first
+    modern_cap = next(c for c in at_url if c["method"] == "MODERN")
+    assert modern_cap["tier"] is None        # no JSON-RPC body -> no evidence
+    assert "POST" in methods                 # legacy initialize still attempted
 
 
 def test_trimmed_path_list_cuts_projected_request_volume_by_30_percent():

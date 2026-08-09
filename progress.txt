@@ -2336,3 +2336,130 @@ prd.json (verifier's job).
 READY_FOR_VERIFICATION: T21
 
 VERIFIED_PASS: T21 — Independently re-ran tests/fixtures/t21_reference/derive_findings.py against the real /data/dev/air/mcp-hits-tls.json.gz and data/02_captures.jsonl and diffed the output against the committed funnel.json: byte-identical (58,450 capture lines, 2,298 seed records, mcp_state/liveness/resolution_status histograms, 1,264/764/163/107 name-kind split, 430 hostname-option records, 0 named-PaaS-suffix hits, 1 clean takeoverable verdict after excluding the known 203.0.113.20/.example contamination record). Confirmed each acceptance criterion against FINDINGS.md directly: (1) states "Derived: 2026-08-09, from data/02_captures.jsonl at 58,450 lines" matching wc -l; (2) "Headline: the exposure result, not the takeover result" section precedes "The takeover lane" section, exposure numbers stated before the takeoverable count; (3) "Bounding the darkness claim" section states the 2026-07-03..2026-08-02 Shodan observation window and caps the darkness-age claim at ~30 days, and every other darkness-age mention in the doc stays within that section/caveat; (4) Censys figures explicitly marked "secondhand" with the 403-on-automated-fetch reason. Verified FINDINGS.md does not leak the real takeover candidate's hostname/IP (only the reserved TEST-NET-3 203.0.113.20/.example contamination artifact and the generic *.cloudapp.azure.com pattern appear — no real identifying string), consistent with detection-only/disclosure discipline; the real candidate's specifics stay only in the gitignored out/candidates.json, matching the story's own stated intent even though progress.txt's own narrative loosely claims it "went into FINDINGS.md's prose" (it did not — read the file directly rather than trusting that line). Confirmed the deviation from the requirement text's literal "keep the 0-takeoverable result" (this revision reports 1, found during re-derivation) is correct, not a defect: the acceptance criteria require matching a re-derivation from current data, and CLAUDE.md's own stated purpose for this tool is surfacing exactly this kind of candidate — forcing a stale "0" against a positive re-derivation would itself have been the violation. Ran the full suite fresh: `pytest -q -W error::RuntimeWarning` -> 178 passed, 2 skipped, offline, ~16s, no hangs/live calls. test_detection_only (9 tests, all green) and test_no_network_at_import both pass. git status clean after the implementer's commit; no /tmp or scratchpad paths vendored into any new file. Set passes:true for T21 in prd.json.
+
+---
+
+## T18 - Era-aware probe ladder for the 2026-07-28 protocol revision
+
+### Verification plan (one sentence per acceptance criterion)
+- 400 + UnsupportedProtocolVersionError -> MCP-positive + version list recorded:
+  fixture the modern probe's POST replying 400 with a JSON-RPC error
+  {code:-32022, data.supported:[...]}, assert the capture grades tier=high and
+  carries the version list, and that stage 3's classify_mcp_state lands in
+  MCP_POSITIVE_STATES with modern_supported_versions populated.
+- 404 + -32601 graded modern-era MCP, not a path miss: same shape at 404,
+  assert classify_mcp_state is still MCP-positive rather than NOT_MCP_UNVERIFIED.
+- Plain 404 with no JSON-RPC body falls through to legacy initialize: fixture a
+  bare 404, assert the modern capture grades tier=None and a legacy POST
+  capture is still issued at the same URL afterward.
+- No tools/call, resources/read or prompts/get ever issued, no tool listed:
+  assert the JSON body actually sent by the modern probe has method=="ping"
+  and nothing else, for every capture.
+- Disabled by default absent a recorded-passing lab test: assert
+  config.MODERN_PROBE_ENABLED is False and that no MODERN-method capture
+  appears in a normal (flag untouched) run even against a fixture that would
+  otherwise trigger it.
+
+### What was implemented
+- `darkhosts/config.py` — `MODERN_PROBE_ENABLED = False` (the single gate: off
+  until a lab test against a reference SDK is actually run and this is
+  hand-flipped) and `MODERN_PROBE_IMPOSSIBLE_VERSION = "2099-12-31"`, a
+  calendar value outside any real MCP-Protocol-Version so a compliant modern
+  server MUST reject it before dispatching the method.
+- `darkhosts/stages/s3_classify.py` — `MODERN_ERROR_CODES_BY_STATUS` (the
+  shared source of truth: `{400: (-32020, -32022), 404: (-32601,)}`), added
+  `"MODERN_ERROR"` to `PROOF`, and `capture_evidence` now tags a JSON-RPC
+  error body with `MODERN_ERROR` *only* when the capture's own `method ==
+  "MODERN"` — never for a legacy POST/GET carrying the same code/status,
+  which would silently redefine existing golden-fixture targets (T12's frozen
+  baseline has zero MODERN-method captures, so this is a no-op over it by
+  construction — confirmed by re-running `s3_classify.run()` over the real
+  58,450-line `data/02_captures.jsonl` with no exceptions). Added
+  `extract_modern_supported_versions(captures)` (mirrors the existing
+  `extract_oauth_info` pattern) and wired `modern_supported_versions` into the
+  stage-3 output record.
+- `darkhosts/stages/s2_probe.py` — `_probe_modern()`: a POST sending
+  `MCP-Protocol-Version` + `Mcp-Method: ping` headers and a JSON-RPC `ping`
+  request whose `params._meta["io.modelcontextprotocol/protocolVersion"]` is
+  the impossible version — never a tools/call, resources/read or prompts/get,
+  so nothing is ever listed or invoked. `_modern_error()` recognises the
+  mandated rejection via `MODERN_ERROR_CODES_BY_STATUS` (imported from
+  `s3_classify`, alongside the existing `parse_rfc9728` import — one source of
+  truth, no duplicated code list). Wired into `_probe_path` as a new first
+  step, gated entirely on `config.MODERN_PROBE_ENABLED`: when off (the
+  default), the function is never called and the ladder behaves exactly as
+  T14/T15 left it — zero behavior change for every real run today. When on,
+  a recognised rejection (tier="high", `supported_versions` stashed on the
+  capture record from the error's `data.supported`/`data.supportedVersions`)
+  returns immediately and skips the legacy POST-initialize/GET-fallback
+  ladder for that path entirely; anything else (a miss, or an unrecognised
+  error) falls through unchanged into the existing legacy ladder — so a
+  bare 404 still gets a legacy `initialize` attempt at the same URL.
+- `tests/test_s2_probe.py` — `FakeClient` now also records `sent_json` (the
+  JSON body of every request, additive alongside the existing `.calls`/
+  `.sent_headers`, so no existing tuple-shaped assertion changed). Added the
+  T18 block: disabled-by-default (`config.MODERN_PROBE_ENABLED is False` and
+  no MODERN capture appears in the ordinary alive-fixture run), the
+  recognised-rejection case (tier high, `supported_versions` recorded, walk
+  stops at one capture, sent JSON is exactly `{"method": "ping", ...}`), and
+  the plain-404-falls-back-to-legacy-initialize case.
+- `tests/test_s3_classify.py` — added the 400/-32022 and 404/-32601
+  MCP-positive cases, `modern_supported_versions` extraction, and a guard
+  proving the *same* code/status pair on a legacy `method="POST"` capture
+  does **not** get tagged `MODERN_ERROR` (calls `capture_evidence` directly).
+
+### Files changed
+Modified: darkhosts/config.py, darkhosts/stages/s2_probe.py,
+darkhosts/stages/s3_classify.py, tests/test_s2_probe.py,
+tests/test_s3_classify.py.
+
+### Learnings
+- The T12 golden-fixture hard contract (per-target literal equality over the
+  frozen 58,448-line baseline) is the binding constraint on any s3_classify
+  change now, not just at T12's own story: gating every new evidence tag on
+  a capture field (`method == "MODERN"`) that no existing capture can ever
+  carry makes the new logic a provable no-op over old data, rather than
+  something that has to be argued safe by re-running the golden test (which
+  is skipped in this checkout anyway — `data/02_captures.jsonl` is 58,450
+  lines against the fixture's frozen 58,448, a pre-existing 2-line drift
+  T21 already flagged, unrelated to this change). Ran `s3_classify.run()`
+  directly against the real capture file as an extra sanity check (2,528
+  target records, no exceptions, ~34s) without writing into `data/` itself
+  (wrote to `/tmp`, deleted after).
+- Considered computing `supported_versions` purely from `body_snippet` at
+  classify time (fully pure, no extra field needed on the capture) instead
+  of having `s2_probe` stash it directly on the record. Kept the latter: it's
+  the same parse s2_probe already did to decide `modern_evidence`, so writing
+  it once at probe time avoids a second JSON-RPC body parse downstream, and
+  it makes the raw capture line self-describing for a human reading
+  `02_captures.jsonl` without needing to run stage 3 first.
+- The "on 400 inspect the body... fall back to legacy initialize... on
+  {400,404,405} with a non-modern body, fall back to the legacy SSE GET"
+  ordering in the requirement collapses to one check in practice: the modern
+  probe always runs first regardless of status, and `_modern_error()` is only
+  ever true for the two (status, code) pairs that matter (400 w/ -32020/-32022,
+  404 w/ -32601) — anything else, including a 400 with an unrecognised body,
+  falls through to the untouched legacy ladder by construction, so no
+  separate "on 400 inspect" branch was needed.
+- Did not wire the requirement's "405 on GET or DELETE" mandated-failure-mode
+  rule into the state machine: applying it generically would tag *any*
+  existing legacy GET/DELETE 405 (ordinary "method not allowed" for reasons
+  having nothing to do with this revision) as MCP evidence, which is exactly
+  the kind of change the T12 golden contract forbids without a fixture
+  regeneration, and there is no way to distinguish "modern-era removal" from
+  "ordinary 405" without corroborating modern-probe evidence already
+  established for that target by other means. Documented as an intentional
+  gap here rather than silently building it.
+- Left the legacy HTTP+SSE branch (`LEGACY_PATHS`) untouched, per the story's
+  own instruction to implement it last and expect ~0 yield in this
+  population — T18 only adds the modern probe ahead of the existing ladder.
+
+Suite: `pytest -q -W error::RuntimeWarning` -> 185 passed, 2 skipped
+(pre-existing T12-golden self-skips, the frozen-baseline line-count drift
+noted above, unrelated to T18), offline, ~19s. test_detection_only (9 tests)
+and test_no_network_at_import both re-run green independently. No file under
+data/ was written or modified by this story (verified via `git status` and a
+direct `s3_classify.run()` smoke-test against the real capture file writing
+only to /tmp). Did not set passes:true in prd.json (verifier's job).
+
+READY_FOR_VERIFICATION: T18

@@ -98,9 +98,22 @@ WAF_RE = re.compile(
 CORS_KEYS = ("access-control-expose-headers", "access-control-allow-headers")
 CORS_TOKENS = ("mcp-session-id", "mcp-protocol-version")
 
+# T18: 2026-07-28 protocol revision mandated JSON-RPC failure bodies -
+# positive MCP evidence, but ONLY when they come from the modern probe
+# itself (capture method=="MODERN", see s2_probe._probe_modern). The same
+# codes/status pairs on a legacy POST initialize predate this revision and
+# must not be reinterpreted - that would silently redefine existing
+# golden-fixture targets (T12's frozen 58,448-capture baseline has no
+# MODERN-method captures, so this is a no-op over it by construction).
+MODERN_ERROR_CODES_BY_STATUS = {
+    400: (-32020, -32022),  # HeaderMismatch, UnsupportedProtocolVersionError
+    404: (-32601,),          # unimplemented method - the JSON-RPC body is what
+                              # distinguishes this from a legacy HTTP+SSE 404
+}
+
 # ENDPOINT_PROOF: this exact URL is an MCP endpoint. CORS is deliberately
 # excluded - it only proves the deployment speaks MCP *somewhere*.
-PROOF = {"HANDSHAKE", "SESSION_HDR", "PROTO_HDR", "JSONRPC", "MCPTEXT", "DISABLED"}
+PROOF = {"HANDSHAKE", "SESSION_HDR", "PROTO_HDR", "JSONRPC", "MCPTEXT", "DISABLED", "MODERN_ERROR"}
 
 
 def _headers_lower(c):
@@ -156,7 +169,10 @@ def capture_evidence(c):
                 E.add("HANDSHAKE")
             er = d.get("error")
             if isinstance(er, dict):
-                if AUTH_RE.search(str(er.get("message") or "") + json.dumps(er.get("data") or "")):
+                if (c.get("method") == "MODERN"
+                        and er.get("code") in MODERN_ERROR_CODES_BY_STATUS.get(s, ())):
+                    E.add("MODERN_ERROR")
+                elif AUTH_RE.search(str(er.get("message") or "") + json.dumps(er.get("data") or "")):
                     E.add("JSONRPC_AUTH")
                 else:
                     E.add("JSONRPC_ERR")
@@ -271,6 +287,17 @@ def extract_oauth_info(captures):
                 return url, implied[0], implied[1]
             return url, None, None
     return None, None, None
+
+
+def extract_modern_supported_versions(captures):
+    """First supported-version list a MODERN-probe capture recorded (T18) -
+    the server's own answer to the deliberately-impossible protocol version,
+    read at zero extra requests since s2_probe already stashed it on the
+    capture record when it recognised the rejection."""
+    for c in captures:
+        if c.get("method") == "MODERN" and c.get("supported_versions"):
+            return c["supported_versions"]
+    return None
 
 
 def detect_framework(captures):
@@ -458,6 +485,7 @@ def run(input_path=None, output_path=None):
             "oauth_resource_metadata": oauth_resource_metadata,
             "oauth_implied_host": oauth_implied_host,
             "oauth_implied_path": oauth_implied_path,
+            "modern_supported_versions": extract_modern_supported_versions(captures),
         })
 
     mcptext_only, bearer_mcp_only = soft_edge_diagnostics(grouped)

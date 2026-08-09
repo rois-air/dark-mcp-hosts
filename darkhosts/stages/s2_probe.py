@@ -24,6 +24,17 @@ probed for that target only. Redirects are chased ourselves, hop by hop
 through the rate bucket (see _send_with_redirects) rather than via httpx's
 own follow_redirects.
 
+Modern-era probe (T18): the 2026-07-28 protocol revision removed the
+initialize handshake, protocol-level sessions and the GET/SSE stream, so the
+legacy ladder above is structurally blind to a compliant modern server. Gated
+OFF by default (config.MODERN_PROBE_ENABLED) - derived from spec text alone
+and never lab-tested against a live implementation - _probe_modern sends a
+deliberately impossible MCP-Protocol-Version so a compliant server MUST
+reject it with a mandated JSON-RPC error BEFORE dispatching the method; that
+rejection is definitive MCP evidence and skips the legacy ladder for the
+path entirely. Anything else (a plain miss, or evidence not recognised as a
+modern-era mandated failure) falls through to the legacy ladder unchanged.
+
 Target identity (T16): a "target" is one authority (a name, or a bare IP
 when no usable name exists) at one port - see darkhosts.adapters. Host
 header and TLS SNI are the authority; connect_ips is a FALLBACK list of
@@ -53,7 +64,7 @@ from .. import config
 from ..mcp_scanner_bridge import load as _load_mcp_scanner
 from ..util_io import append_jsonl, read_jsonl, read_stage
 from ..util_net import TokenBucket
-from .s3_classify import parse_rfc9728
+from .s3_classify import MODERN_ERROR_CODES_BY_STATUS, parse_rfc9728
 
 logger = logging.getLogger(__name__)
 
@@ -505,6 +516,85 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
     }
 
 
+_MODERN_METHOD = "MODERN"
+
+
+def _modern_error(status, payload):
+    """True iff (status, payload) is one of the modern-era (T18) mandated
+    JSON-RPC failure bodies - positive MCP evidence, never a path miss. Codes
+    live in s3_classify.MODERN_ERROR_CODES_BY_STATUS, the single source of
+    truth shared with the classifier."""
+    if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
+        return False
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return False
+    return error.get("code") in MODERN_ERROR_CODES_BY_STATUS.get(status, ())
+
+
+async def _probe_modern(client, url, user_agent, authority, bucket, host_header=None,
+                        sni=None, insecure_client=None):
+    """T18 existence probe for the 2026-07-28 revision, which removed
+    initialize/sessions/GET+SSE. Sends a deliberately impossible
+    MCP-Protocol-Version (config.MODERN_PROBE_IMPOSSIBLE_VERSION) so a
+    compliant server MUST reject with a mandated JSON-RPC error BEFORE it
+    ever dispatches the method 'ping' - never lists or calls a real tool.
+    NEVER SENT TO A REAL HOST while config.MODERN_PROBE_ENABLED is False:
+    derived from spec text alone, never validated against a live
+    implementation of the revision.
+    """
+    version = config.MODERN_PROBE_IMPOSSIBLE_VERSION
+    request = {
+        "jsonrpc": "2.0", "id": 1, "method": "ping",
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": version}},
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": user_agent,
+        "Origin": _origin_for(host_header, authority),
+        "MCP-Protocol-Version": version,
+        "Mcp-Method": "ping",
+    }
+    kw = _req_kwargs(headers, host_header, sni)
+
+    async def handle(resp):
+        return await _read_reply(resp, expect_id=request["id"])
+
+    result, cert_valid, exc, cert_seen = await _with_stream(
+        client, insecure_client, bucket, "POST", url, kw["headers"], request, handle,
+        extensions=kw.get("extensions"))
+    if result is None:
+        return {
+            "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
+            "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
+            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "modern_evidence": False, "supported_versions": None,
+        }
+
+    headers_dict, status, text, payload = result
+    if payload is None:
+        try:
+            payload = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            payload = None
+
+    modern_evidence = _modern_error(status, payload)
+    supported_versions = None
+    if modern_evidence:
+        data = payload.get("error", {}).get("data")
+        if isinstance(data, dict):
+            supported_versions = data.get("supported") or data.get("supportedVersions")
+
+    return {
+        "layer_reached": "http", "http_status": status,
+        "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
+        "tier": "high" if modern_evidence else None, "error": None,
+        "cert_valid": cert_valid, "modern_evidence": modern_evidence,
+        "supported_versions": supported_versions,
+    }
+
+
 # ---- orchestration -------------------------------------------------------
 
 def _capture_key(record):
@@ -548,10 +638,39 @@ def _harvest_oauth_path(headers, authority):
 async def _probe_path(target_id, connect, authority, port, host_header, sni, path, scheme,
                        dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
                        output_path, existing_by_key, made_request, insecure_client):
-    """POST-first, GET-fallback-on-{400,404,405} ladder for one path (T14).
+    """POST-first, GET-fallback-on-{400,404,405} ladder for one path (T14),
+    preceded by the modern-era existence probe when enabled (T18).
     Returns (post_result, get_result_or_None, made_request)."""
     address = connect if connect is not None else authority
     url = f"{scheme}://{address}:{port}{path}"
+
+    # T18: modern probe first, gated OFF by default (config.MODERN_PROBE_ENABLED,
+    # see its definition). A recognised modern JSON-RPC error is definitive proof
+    # and skips the legacy ladder below entirely for this path; anything else -
+    # including a plain miss - falls through to the unchanged legacy ladder.
+    if config.MODERN_PROBE_ENABLED:
+        modern_key = (target_id, connect, path, _MODERN_METHOD)
+        cached = existing_by_key.get(modern_key)
+        if cached is None:
+            if made_request:
+                await sleep_fn(config.PER_HOST_DELAY)
+            modern_result = await _probe_modern(client, url, user_agent, authority, bucket,
+                                                host_header, sni, insecure_client)
+            made_request = True
+            record = _capture_record(target_id, connect, port, authority, path, _MODERN_METHOD,
+                                      modern_result["layer_reached"], dns_result,
+                                      modern_result["http_status"], modern_result["headers"],
+                                      modern_result["body_snippet"], modern_result["tier"],
+                                      modern_result["error"], modern_result["cert_valid"])
+            if modern_result["supported_versions"] is not None:
+                record["supported_versions"] = modern_result["supported_versions"]
+            append_jsonl(output_path, record)
+            existing_by_key[modern_key] = record
+        else:
+            modern_result = cached
+
+        if modern_result.get("tier") == "high":
+            return modern_result, None, made_request
 
     # POST initialize first, per the spec's transport-detection ladder - it is
     # the request that actually proves a handshake, so it must never be
