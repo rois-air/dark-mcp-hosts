@@ -24,6 +24,7 @@ import gzip
 import ipaddress
 import json
 import logging
+import re
 from urllib.parse import urlsplit
 
 from . import mcp_scanner_bridge
@@ -35,8 +36,30 @@ EOL_TAG = "eol-product"
 
 # crt.sh has no header-scoped filter either; this is the sibling project's own
 # query, recorded here only as source provenance for T16's merged sources list.
+# T23: this exact %mcp% infix pattern is now a documented dead end for the
+# PaaS tier (see FINDINGS.md) - crt.sh's current backend indexes a hostname
+# as one whole FTS lexeme, so an infix match like this can't even run against
+# it anymore. Kept here unmodified as historical provenance only; this
+# project never re-issues it and never builds on it. The only crt.sh queries
+# this project's own code runs are the two narrow, EXACT-cluster ones below.
 CRTSH_QUERY = "https://crt.sh/?identity=%25mcp%25&output=json"
 REGISTRY_QUERY = "https://registry.modelcontextprotocol.io/v0/servers?version=latest"
+
+# T23: the only two CT queries that pay for the PaaS tier - both a fixed
+# prefix/suffix cluster, never a general infix scan. 52 of 56 real PaaS MCP
+# hostnames from the registry have zero CT certs at all (a shared wildcard
+# cert never puts the tenant name in a public log), so there is no PaaS CT
+# pipeline to build; these two clusters are the freebies that remain. Like
+# crtsh_domains, neither is fetched live from here - "fetch it yourself, hand
+# s1 the file".
+FLYDEV_CLUSTER_QUERY = "https://crt.sh/?q=svc.mcp-%25.fly.dev&output=json"
+FLYDEV_CLUSTER_SAMPLE_NOTE = (
+    "266 names found in a 60,000-cert sample of >=200,000 certificates (2026-08 measurement)"
+)
+PAGES_DEV_QUERY = "https://crt.sh/?q=%25mcp%25.pages.dev&output=json"
+
+_FLYDEV_CLUSTER_RE = re.compile(r"^svc\.mcp-[0-9a-f-]+\.fly\.dev$", re.I)
+_PAGES_DEV_RE = re.compile(r"^[a-z0-9.-]*mcp[a-z0-9.-]*\.pages\.dev$", re.I)
 
 # Measured 2026-08-07 (see prd.json T16): 886 of the registry's 8,037 distinct
 # remote hostnames sit on one of these platform-subdomain suffixes, versus
@@ -319,6 +342,61 @@ def crtsh_domains(path):
     return targets
 
 
+def _ct_names(path):
+    """Every distinct hostname in a locally-saved crt.sh JSON result - crt.sh's
+    own output shape is a list of {"name_value": "...", ...} cert rows (one
+    row per certificate, so a name can repeat across renewals; name_value can
+    also carry several SANs newline-separated)."""
+    with open(path) as f:
+        data = json.load(f)
+    names = set()
+    for row in data or []:
+        raw = row.get("name_value", "") if isinstance(row, dict) else (row or "")
+        for name in raw.split("\n"):
+            name = name.strip().lower().rstrip(".")
+            if name:
+                names.add(name)
+    return names
+
+
+def flydev_mcp_cluster(path):
+    """T23's first permitted CT query: the svc.mcp-<uuid>.fly.dev cluster -
+    an exact prefix/suffix cluster, never an infix scan. Report the count
+    alongside FLYDEV_CLUSTER_SAMPLE_NOTE wherever this is surfaced (FINDINGS.md,
+    a run header) - it is a sample, never presented as a full census."""
+    names = sorted(n for n in _ct_names(path) if _FLYDEV_CLUSTER_RE.match(n))
+    logger.info("flydev_mcp_cluster: %d names (%s)", len(names), FLYDEV_CLUSTER_SAMPLE_NOTE)
+    return [
+        make_target(
+            authority=name, port=443, kind="name",
+            source="crtsh_flydev_cluster", observed_at=None,
+            evidence="certificate transparency: fly.dev mcp cluster",
+            query=FLYDEV_CLUSTER_QUERY,
+            meta={"paas_suffix": "fly.dev", "ct_sample_bound": FLYDEV_CLUSTER_SAMPLE_NOTE},
+        )
+        for name in names
+    ]
+
+
+def pages_dev_mcp(path):
+    """T23's second and last permitted CT query: *mcp*.pages.dev. Cloudflare
+    Pages is the one PaaS tier that CT can actually see (a per-project
+    Let's Encrypt/Sectigo cert, project name in the SAN) - still a low-yield
+    freebie (6 real registry endpoints), never a strategy to build on."""
+    names = sorted(n for n in _ct_names(path) if _PAGES_DEV_RE.match(n))
+    logger.info("pages_dev_mcp: %d names", len(names))
+    return [
+        make_target(
+            authority=name, port=443, kind="name",
+            source="crtsh_pages_dev", observed_at=None,
+            evidence="certificate transparency: pages.dev mcp match",
+            query=PAGES_DEV_QUERY,
+            meta={"paas_suffix": "pages.dev"},
+        )
+        for name in names
+    ]
+
+
 # ---- Official MCP registry --------------------------------------------
 
 _REMOTE_TYPES = {"streamable-http", "sse"}
@@ -375,4 +453,6 @@ ADAPTERS = {
     "shodan_export": shodan_export,
     "crtsh_domains": crtsh_domains,
     "mcp_registry": mcp_registry,
+    "flydev_mcp_cluster": flydev_mcp_cluster,
+    "pages_dev_mcp": pages_dev_mcp,
 }

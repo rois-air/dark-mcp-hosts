@@ -2591,3 +2591,115 @@ Note: an initial `--dry-run` against stale leftover data/out from an
 unrelated earlier run crashed with KeyError('target_id') in s6_output —
 confirmed this is a pre-existing stage-cache artifact, not a T20 regression,
 by reproducing success on both HEAD~1 and HEAD with data/out removed first.
+
+---
+
+## T23 - Record the CT dead end for PaaS, spend only the two queries that pay
+
+### Verification plan (one sentence per acceptance criterion)
+- No PaaS-suffix CT enumeration beyond the two permitted queries: a source
+  scan asserts `adapters.py` defines exactly the historical `CRTSH_QUERY`
+  plus `FLYDEV_CLUSTER_QUERY`/`PAGES_DEV_QUERY`, and no infix `%mcp%` pattern
+  is paired with any `PAAS_SUFFIXES` entry other than `.pages.dev`.
+- fly.dev cluster query returns the right names + sample bound: run
+  `adapters.flydev_mcp_cluster` against a committed fixture built at the
+  exact cited scale (266 matching names + 2 decoys) and assert exactly 266
+  `svc.mcp-<uuid>.fly.dev` targets, decoys excluded, `ct_sample_bound` on
+  every target equal to the "60,000-cert sample of >=200,000" note.
+- No `certificate_identity`/infix-SQL committed: a source scan asserts the
+  string `certificate_identity` appears nowhere under `darkhosts/`.
+- CT findings documented: `FINDINGS.md` states 52-of-56 and the 7% recall
+  figure with method (crt.sh Postgres replica, exact-name lookup) in a new
+  section.
+
+### What was implemented
+- `darkhosts/adapters.py` — two new permitted CT adapters, same
+  "fetch it yourself, hand s1 the file" pattern as the existing
+  `crtsh_domains` (never a live crt.sh call from this project):
+  `flydev_mcp_cluster(path)` (matches `svc.mcp-<uuid>.fly.dev` via a strict
+  regex, tags every target `meta.paas_suffix="fly.dev"` +
+  `meta.ct_sample_bound=FLYDEV_CLUSTER_SAMPLE_NOTE`) and `pages_dev_mcp(path)`
+  (matches `*mcp*.pages.dev`, tags `paas_suffix="pages.dev"`). Both registered
+  in `ADAPTERS`. Added `FLYDEV_CLUSTER_QUERY`/`PAGES_DEV_QUERY` constants
+  (both exact clusters, never infix beyond the single `.pages.dev` case where
+  CT is even visible) and annotated the pre-existing `CRTSH_QUERY` constant
+  (T16, the sibling project's own `identity=%mcp%` query, never re-issued by
+  this project) as a documented dead end per this story, without deleting it
+  — `crtsh_domains` still needs it purely as source-provenance metadata for
+  targets read from dark-mcp-domains' own cached file.
+- `tests/test_ct_dead_end.py` — the guard + functional tests from the
+  verification plan above, plus a byte-identity check that the committed
+  fixtures regenerate from their own script with no drift.
+- `tests/fixtures/t23_reference/` — `generate_ct_fixtures.py` (deterministic,
+  counter-based, no live call), `flydev_cluster.json` (266 matches + 2
+  decoys), `pages_dev.json` (44 matches + 1 decoy), `README.md` (why these
+  are synthetic-but-scale-matched, not fabricated ground truth: the 56/52/4
+  registry population and the three positive-control cert counts are
+  recorded straight into `FINDINGS.md` as declarative research fact, since
+  there is no parser exercising that population and therefore nothing to
+  fixture).
+- `FINDINGS.md` — new "Certificate Transparency dead end for PaaS (T23)"
+  section covering every item in the story's requirements list: the 52/56 +
+  7% recall ground truth and positive controls; the shared-wildcard
+  mechanism (Vercel/Heroku/Railway doc quotes, Netlify's 54-ever vs. Cloud
+  Run's 2,837); Cloudflare Pages as the sole viable (low-yield) CT surface;
+  custom domains being CT-visible while the platform-subdomain tier is the
+  actual blind spot; the two queries that pay (266 fly.dev / 44 pages.dev)
+  and that neither is re-issued live; the crt.sh schema change
+  (`certificate_identity` retired, FTS-only, no name index, ~100s
+  server-capped `statement_timeout`) and why an infix `%mcp%` scan is
+  impossible by construction on the current backend, not merely slow;
+  preferring the Postgres replica over the 502-prone web frontend; the
+  scan-order bias toward oldest certs in any bounded suffix sample (plus the
+  `permission denied for table certificate_2026` dead end for a clean
+  date-sliced check); the Public-Suffix-List self-issuance caveat for
+  fly.dev/herokuapp.com/onrender.com; and the Shodan-can't-be-fed-names
+  closer. Updated the existing "PaaS blind spot" section's forward reference
+  from "T16/T23's finding" to point at this new section by name (T21's
+  FINDINGS.md rewrite had already forward-referenced T23's expected finding
+  before this story existed to back it).
+
+### Files changed
+Added: tests/test_ct_dead_end.py, tests/fixtures/t23_reference/generate_ct_fixtures.py,
+tests/fixtures/t23_reference/flydev_cluster.json, tests/fixtures/t23_reference/pages_dev.json,
+tests/fixtures/t23_reference/README.md.
+Modified: darkhosts/adapters.py, FINDINGS.md.
+
+### Learnings
+- `FINDINGS.md` (written under T21, before T23 existed) already said
+  "consistent with T16/T23's finding that Certificate Transparency can't
+  reach that tier either" — confirming this story's punchline was already
+  known/anticipated by a prior iteration; this run's job was to actually
+  land the formal T23 section + the guard code backing it, not to discover
+  the underlying fact from scratch.
+- No real crt.sh data or "second research session" artifact for this
+  specific measurement exists anywhere reachable in this environment
+  (checked `/data/dev/air`, `/data/dev/air/mcp-research`, and the whole
+  `/data/dev` tree for any crt.sh/PaaS-CT output) — same REFERENCE-FIRST gap
+  T16 hit for its registry crawl, resolved the same way T16's fixture
+  gap-fix-up resolved it: a synthetic fixture built at the story's own cited
+  scale (not the story's cited hostnames, which don't exist to port), with
+  the actual ground-truth numbers (52/56, 7%, the three control cert counts)
+  recorded directly as documented research fact in FINDINGS.md rather than
+  re-derived from a fixture that would have to fabricate them.
+- Deliberately did NOT wire the two new adapters into `s1_seed.run`/`cli.py`
+  (`crtsh_path`/`registry_path`-style params) — nothing in the acceptance
+  criteria requires stage-1 or CLI integration, only that the two functions
+  exist, parse correctly, and are guarded against scope creep; adding CLI
+  flags for a capability with no operator-facing use yet would be
+  unrequested surface (T23's own text: "spend only the two queries that pay
+  ... then stop").
+- Left the pre-existing `CRTSH_QUERY` constant (`identity=%25mcp%25`, T16) in
+  place rather than deleting or renaming it: it is never executed by this
+  project's own code (`crtsh_domains` reads a file dark-mcp-domains already
+  produced; this constant is only recorded as that target's `query`
+  provenance field) and renaming it would be pure churn against T16's
+  existing tests/usage for zero behavioral gain. Annotated it in place
+  instead so a future reader can't mistake it for a viable pattern to reuse.
+- `python -m pytest -q -W error::RuntimeWarning`: 205 passed, 4 skipped
+  (pre-existing), ~3.3s, offline. `test_detection_only`/
+  `test_no_network_at_import` both green; the new `certificate_identity`/
+  infix-%mcp% guards in `test_ct_dead_end.py` are additive, not a
+  replacement for those.
+
+READY_FOR_VERIFICATION: T23

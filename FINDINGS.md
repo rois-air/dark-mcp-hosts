@@ -124,9 +124,80 @@ blind to vhosts — **430 of 2,298 records were crawled with an explicit `_shoda
 option** (verified directly against the raw export, exact match), and the current capture file
 already contains 10 `*.azurecontainerapps.io` hostnames (a *first-party* PaaS extension, distinct
 from the *tenant-URL* tier above). The gap is specifically the shared-wildcard tenant-subdomain
-tier those seven suffixes represent, not vhost-awareness in general — consistent with T16/T23's
-finding that Certificate Transparency can't reach that tier either (a platform's tenant hostnames
-never appear in any public CT log because only the wildcard cert gets logged).
+tier those seven suffixes represent, not vhost-awareness in general — consistent with T23's
+finding (next section) that Certificate Transparency can't reach that tier either (a platform's
+tenant hostnames never appear in any public CT log because only the wildcard cert gets logged).
+
+## Certificate Transparency dead end for PaaS (T23) — measured, not assumed
+
+**Do not build a CT enumeration pipeline for the PaaS tier.** This is a measured dead end, not an
+unsolved problem: 56 real PaaS-hosted MCP endpoint hostnames from the official MCP registry were
+looked up by exact name on crt.sh's Postgres replica (never the web frontend — see below) and
+**52 of 56 have zero certificates in Certificate Transparency, ever. CT recall on this population
+is 7%.** The 4 exceptions are all Cloudflare Pages. Positive controls confirm the method itself
+works fine when a name *is* in CT: `server.smithery.ai` (40 certs), `mcp.pipeboard.co` (38),
+`mcp.senzing.com` (12).
+
+**Mechanism:** a platform serving `tenant.platform.tld` under one shared wildcard certificate
+submits only `*.platform.tld` to a CT log — the tenant name itself is never written to any public
+log, so enumerating it from CT is information-theoretically impossible, not merely hard. Vercel
+documents this directly ("Vercel uses a wildcard certificate issued for `.vercel.app` to handle
+all deployment URLs"); Heroku and Railway document theirs too. Netlify has **54 certificates in
+all of CT ever**; Google Cloud Run has **2,837** and hosts millions of services — both numbers
+that only make sense under a shared-wildcard model.
+
+**Cloudflare Pages is the one viable CT surface** for this tier — a per-project Let's Encrypt/
+Sectigo certificate with the project name in the SAN — but low-yield (only 6 Pages-hosted MCP
+endpoints in the registry). Take it as a freebie; it is not a strategy. **Custom domains pointed
+at a PaaS DO get per-hostname certs and are CT-visible** (6 of 8 controls present) — a production
+MCP server on Vercel with a custom domain is already discoverable and already indistinguishable
+from a self-hosted one. What the census misses is specifically the platform-subdomain tier:
+hobby, preview, demo, abandoned deployments.
+
+**The two CT queries that pay** — spent once, then stopped, per this story's own constraint:
+
+- The `svc.mcp-<uuid>.fly.dev` cluster: **266 names** in a 60,000-cert sample of >=200,000
+  (plausibly several times 133 deployments). Parsed by `adapters.flydev_mcp_cluster`
+  (`tests/fixtures/t23_reference/`).
+- `*mcp*.pages.dev`: **44 names**. Parsed by `adapters.pages_dev_mcp`.
+
+Neither query is re-issued live from this codebase (same "fetch it yourself, hand s1 the file"
+pattern as every other adapter) — no crt.sh SQL or HTTP call lives in this repo.
+
+**crt.sh's schema changed underneath this whole approach**: the `certificate_identity` table is
+retired ("superseded by a Full Text Search index on the `certificate` table"). Any SQL against it
+now fails outright. The replacement is `certificate_and_identities`, or FTS on the base table plus
+`LATERAL x509_altnames(certificate)`. There is no name index, so there is no suffix btree to
+exploit, and `statement_timeout` is server-capped at ~100s regardless of what a client sets.
+**An infix `%mcp%` search is impossible on this backend, not merely slow**: certwatch's FTS
+indexes a hostname as one whole lexeme, so there is no `'mcp'` token to match —
+`to_tsquery('certwatch', 'vercel.app & mcp')` returns 0 rows by construction. Any plan that
+assumed a `%mcp%` CT slice (including this project's own pre-T23 `CRTSH_QUERY` constant, kept
+only as historical provenance — see `adapters.py`) is void on the current backend. Prefer the
+Postgres replica over the JSON endpoint: crt.sh's web frontend returned HTTP 502 for every
+request during measurement, including its own homepage, from two independent clients.
+
+**Bounded crt.sh suffix samples are biased toward the *oldest* certificates** — `LIMIT N` over a
+GIN index scan takes the first N in insertion order, not a random or recency-ordered sample.
+Apparent "platform migrated to wildcards in year X" patterns are scan-order artefacts (a
+`pages.dev` sample showed nothing after 2021 in one pull, yet the platform has modern LE E8 /
+Sectigo DV E36 certs today). The clean date-sliced check is unavailable to a guest account
+(`permission denied for table certificate_2026`). Practical consequence: enumerating
+`%.herokuapp.com` or `%.onrender.com` today returns thousands of names dominated by 6–13-year-old
+deployments — near-pure noise for software that didn't exist before late 2024.
+
+**Concrete tenant names under `fly.dev` / `herokuapp.com` / `onrender.com` do NOT imply
+enumerability**: those suffixes are on the Public Suffix List, so a tenant controlling HTTP on the
+hostname can satisfy an HTTP-01 challenge and self-issue their own certificate. Any name visible
+this way is a self-selected minority who bothered with their own TLS — roughly the opposite of the
+abandoned-server population this tool exists to find. All 12 real Fly/Heroku/Render MCP endpoints
+from the registry returned 0 CT certs.
+
+Finally: this project cannot outsource PaaS enumeration to Shodan either. Shodan will not add a
+name to its DNS database on request ("If I monitor a specific hostname that isn't yet in DNS DB
+will it get added? No"), and `POST /shodan/scan` accepts IPs/CIDRs only. "Supply the names
+ourselves" can only ever mean *this* project probes them (stage 2, throttled, identified) — never
+that Shodan probes them on our behalf.
 
 ## Bounding the darkness claim
 
