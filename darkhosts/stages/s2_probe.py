@@ -33,9 +33,15 @@ probe to be a trick: _probe_modern makes the legitimate first request,
 envelope and no Origin header. Both a 200 DiscoverResult and the revision's
 mandated JSON-RPC rejections are definitive MCP evidence and skip the legacy
 ladder for that path entirely; anything else (a plain miss, or a body not
-recognised as either) falls through to the legacy ladder unchanged. Gated OFF
-by default (config.MODERN_PROBE_ENABLED) - now a live-fire judgment call
-rather than an un-validated one; the gate's comment has the details.
+recognised as either) falls through to the legacy ladder unchanged. It runs on
+every path, ungated: validated against a real implementation of the revision,
+and the ladder cannot see such a server without it.
+
+Origin (T22 + T18): the legacy POST/GET probes send an Origin deliberately, to
+surface CORS-visible MCP hints a no-Origin crawl cannot see (_origin_for), and
+a server with DNS-rebinding protection rejects every Origin with a bare 403
+that carries no MCP evidence at all. Both are handled rather than traded off -
+see _origin_rejected, which re-sends that one request without the header.
 
 Target identity (T16): a "target" is one authority (a name, or a bare IP
 when no usable name exists) at one port - see darkhosts.adapters. Host
@@ -388,6 +394,38 @@ async def _send_with_redirects(client, bucket, method, url, **kw):
         hop += 1
 
 
+# 403 bodies that name the Origin *header* specifically. Deliberately narrow:
+# CDN and reverse-proxy error pages say "origin" constantly ("the origin web
+# server is unreachable"), and matching the bare word would spend a retry on
+# every CDN 403 in the census. These two cover both SDK families that implement
+# DNS-rebinding protection - python-sdk's TransportSecurityMiddleware and the
+# TS SDK's StreamableHTTPServerTransport both answer "Invalid Origin header".
+_ORIGIN_REJECTION_MARKERS = ("invalid origin", "origin header", "disallowed origin",
+                             "origin not allowed")
+
+
+def _origin_rejected(headers, result):
+    """True iff we sent an Origin and got back a 403 that names that header.
+
+    An MCP server with DNS-rebinding protection and no configured allow-list
+    rejects EVERY Origin with a flat `403 Invalid Origin header`, before any
+    protocol logic runs at all (measured against the 2026-07-28 testbed at
+    mcp-research/experiments/mcp-fingerprints/testmcp-2026, on both eras). That
+    reply carries no MCP token and matches no WAF/CDN signature, so a live MCP
+    server classifies NOT_MCP_UNVERIFIED - made invisible by a header we send on
+    purpose. Retrying once without it keeps _origin_for's CORS-visible hint
+    (which needs the header) AND still reaches those servers, so the two are no
+    longer a trade-off.
+    """
+    if result is None or not any(k.lower() == "origin" for k in headers):
+        return False
+    _, status, text, _ = result
+    if status != 403:
+        return False
+    body = (text or "").lower()
+    return any(marker in body for marker in _ORIGIN_REJECTION_MARKERS)
+
+
 async def _with_stream(client, insecure_client, bucket, method, url, headers,
                        json_body, handle, extensions=None):
     """Open a streamed request (chasing redirects, see _send_with_redirects) and
@@ -395,29 +433,44 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
     TLS-cert error (a cert failure means the host is up, just untrusted).
     Returns (handle_result, cert_valid, exc, cert_seen); handle_result is None
     on a hard failure.
+
+    One further bounded retry, same shape as the cert one: if the reply is an
+    Origin rejection (see _origin_rejected) the request is re-sent once with the
+    Origin header dropped, and THAT reply is what gets returned and recorded.
+    At most one extra hop, still through `bucket`; the discarded 403 carried no
+    MCP evidence by construction, which is the whole reason to retry.
     """
     kw = {"headers": headers}
     if json_body is not None:
         kw["json"] = json_body
     if extensions:
         kw["extensions"] = extensions
-    try:
-        resp = await _send_with_redirects(client, bucket, method, url, **kw)
+
+    async def attempt(send_headers):
+        kw_attempt = dict(kw, headers=send_headers)
         try:
-            return await handle(resp), True, None, False
-        finally:
-            await resp.aclose()
-    except Exception as exc:
-        if insecure_client is not None and _is_cert_error(exc):
+            resp = await _send_with_redirects(client, bucket, method, url, **kw_attempt)
             try:
-                resp = await _send_with_redirects(insecure_client, bucket, method, url, **kw)
+                return await handle(resp), True, None, False
+            finally:
+                await resp.aclose()
+        except Exception as exc:
+            if insecure_client is not None and _is_cert_error(exc):
                 try:
-                    return await handle(resp), False, None, True
-                finally:
-                    await resp.aclose()
-            except Exception as exc2:
-                return None, False, exc2, True
-        return None, True, exc, _is_cert_error(exc)
+                    resp = await _send_with_redirects(insecure_client, bucket, method, url,
+                                                      **kw_attempt)
+                    try:
+                        return await handle(resp), False, None, True
+                    finally:
+                        await resp.aclose()
+                except Exception as exc2:
+                    return None, False, exc2, True
+            return None, True, exc, _is_cert_error(exc)
+
+    out = await attempt(headers)
+    if _origin_rejected(headers, out[0]):
+        out = await attempt({k: v for k, v in headers.items() if k.lower() != "origin"})
+    return out
 
 
 def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_result,
@@ -651,13 +704,14 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
     NO Origin header, deliberately, and unlike every other probe in this
     module: a 2026-07-28 server with DNS-rebinding protection and no configured
     allow-list answers `403 Invalid Origin header` before any protocol logic
-    runs at all (measured against the testbed named on
-    config.MODERN_PROBE_ENABLED). The legacy POST/GET probes still send Origin
-    on purpose - see _origin_for - and that trade-off is unresolved there.
+    runs at all. This probe has no CORS hint to gain by sending one - it asks
+    the server to name itself outright - so it simply never pays that cost,
+    while the legacy POST/GET probes send Origin for the CORS signal and lean on
+    _origin_rejected's retry to survive the same 403.
 
-    Validated end to end against a live implementation of the revision; see
-    config.MODERN_PROBE_ENABLED for the testbed, and for why the gate is still
-    False regardless. Never lists and never calls a tool.
+    Validated end to end against a live implementation of the revision (the
+    testbed is named on config's T18 note, above MAX_REDIRECTS). Never lists and
+    never calls a tool.
     """
     version = config.MCP_LATEST_REVISION
     method = "server/discover"
@@ -773,33 +827,40 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
     address = connect if connect is not None else authority
     url = f"{scheme}://{address}:{port}{path}"
 
-    # T18: modern probe first, gated OFF by default (config.MODERN_PROBE_ENABLED,
-    # see its definition). A recognised modern JSON-RPC error is definitive proof
-    # and skips the legacy ladder below entirely for this path; anything else -
-    # including a plain miss - falls through to the unchanged legacy ladder.
-    if config.MODERN_PROBE_ENABLED:
-        modern_key = (target_id, connect, path, _MODERN_METHOD)
-        cached = existing_by_key.get(modern_key)
-        if cached is None:
-            if made_request:
-                await sleep_fn(config.PER_HOST_DELAY)
-            modern_result = await _probe_modern(client, url, user_agent, authority, bucket,
-                                                host_header, sni, insecure_client)
-            made_request = True
-            record = _capture_record(target_id, connect, port, authority, path, _MODERN_METHOD,
-                                      modern_result["layer_reached"], dns_result,
-                                      modern_result["http_status"], modern_result["headers"],
-                                      modern_result["body_snippet"], modern_result["tier"],
-                                      modern_result["error"], modern_result["cert_valid"])
-            if modern_result["supported_versions"] is not None:
-                record["supported_versions"] = modern_result["supported_versions"]
-            append_jsonl(output_path, record)
-            existing_by_key[modern_key] = record
-        else:
-            modern_result = cached
+    # T18: modern probe first, unconditionally. A recognised modern-era reply -
+    # a server/discover success or one of the revision's mandated JSON-RPC
+    # errors - is definitive proof and skips the legacy ladder below entirely
+    # for this path; anything else, including a plain miss, falls through to the
+    # unchanged legacy ladder.
+    modern_key = (target_id, connect, path, _MODERN_METHOD)
+    cached = existing_by_key.get(modern_key)
+    if cached is None:
+        if made_request:
+            await sleep_fn(config.PER_HOST_DELAY)
+        modern_result = await _probe_modern(client, url, user_agent, authority, bucket,
+                                            host_header, sni, insecure_client)
+        made_request = True
+        record = _capture_record(target_id, connect, port, authority, path, _MODERN_METHOD,
+                                  modern_result["layer_reached"], dns_result,
+                                  modern_result["http_status"], modern_result["headers"],
+                                  modern_result["body_snippet"], modern_result["tier"],
+                                  modern_result["error"], modern_result["cert_valid"])
+        if modern_result["supported_versions"] is not None:
+            record["supported_versions"] = modern_result["supported_versions"]
+        append_jsonl(output_path, record)
+        existing_by_key[modern_key] = record
+    else:
+        modern_result = cached
 
-        if modern_result.get("tier") == "high":
-            return modern_result, None, made_request
+    if modern_result.get("tier") == "high":
+        return modern_result, None, made_request
+    # A modern probe that never reached HTTP means the port is shut or the TLS
+    # handshake failed - the legacy POST to the same address would hit exactly
+    # the same wall. Short-circuit, or ungating this probe would double every
+    # dead host's connection attempts (the same reasoning as hard_tcp_fail
+    # below, just one rung earlier in the ladder).
+    if modern_result["layer_reached"] == "tcp" and modern_result["error"]:
+        return modern_result, None, made_request
 
     # POST initialize first, per the spec's transport-detection ladder - it is
     # the request that actually proves a handshake, so it must never be

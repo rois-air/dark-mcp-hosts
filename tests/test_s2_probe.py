@@ -104,11 +104,30 @@ class FakeClient:
 
     async def send(self, request, stream=True, follow_redirects=False):
         method, url = request.method, request.url
-        host = (request.headers or {}).get("Host")
+        headers = dict(request.headers or {})
+        host = headers.get("Host")
         sni = (request.extensions or {}).get("sni_hostname")
         self.calls.append((method, url, host, sni))
-        self.sent_headers.append((method, url, dict(request.headers or {})))
+        self.sent_headers.append((method, url, headers))
         self.sent_json.append((method, url, request.json))
+
+        # T18: the modern-era probe is a POST at the SAME url as initialize, so
+        # it needs a plan key of its own - keyed on ("MODERN", url) - or it
+        # silently eats the response a test wrote for initialize. Unplanned but
+        # reachable url => a plain 404 miss, which is what the overwhelming
+        # majority of hosts answer and what makes the probe fall through to the
+        # legacy ladder. An url with no plan at all still raises ConnectError,
+        # so a dead seed IP stays dead on the modern probe too.
+        if headers.get("Mcp-Method") == "server/discover":
+            planned = self._plan.get(("MODERN", url))
+            if planned is not None:
+                return planned
+            reachable = self._default is not None or any(k[1] == url for k in self._plan)
+            if reachable:
+                return FakeStreamResponse(404, {"content-type": "text/plain"},
+                                          body=b"not found")
+            raise httpx.ConnectError("connection refused")
+
         resp = self._plan.get((method, url), self._default)
         if resp is None:
             raise httpx.ConnectError("connection refused")
@@ -117,6 +136,24 @@ class FakeClient:
 
 # The connection is pinned to the seed IP (1.2.3.4); the name rides in Host+SNI.
 ALIVE_URL = "https://1.2.3.4:443/mcp"
+
+
+def _legacy_calls(client, prefix=""):
+    """client.calls with the T18 modern-era probe filtered out, so a test can
+    still pin the legacy POST/GET ladder exactly. The modern probe is a POST
+    like any other on the wire - it is told apart by its Mcp-Method header, and
+    it is still recorded in client.calls, never hidden."""
+    return [call for call, (_, _, headers) in zip(client.calls, client.sent_headers)
+            if headers.get("Mcp-Method") != "server/discover" and call[1].startswith(prefix)]
+
+
+def _legacy_captures(captures, **match):
+    """Captures from the legacy ladder only (method POST/GET), optionally
+    filtered by exact field match - the modern probe now writes a MODERN capture
+    at every path, ahead of them."""
+    return [c for c in captures
+            if c["method"] in ("POST", "GET")
+            and all(c.get(k) == v for k, v in match.items())]
 
 
 def _alive_resolver():
@@ -185,7 +222,7 @@ def test_alive_probes_seed_ip_with_host_and_sni(tmp_path):
     out_path = _run(tmp_path, resolver, client)
     captures = read_jsonl(out_path)
 
-    alive = next(c for c in captures if c["ip"] == "1.2.3.4")
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
     assert alive["host"] == "mcp.example.com"
     assert alive["path"] == "/mcp"
     assert alive["method"] == "POST"
@@ -202,13 +239,13 @@ def test_high_tier_post_fixture_grades_high_and_stops_the_walk(tmp_path):
 
     out_path = _run(tmp_path, resolver, client)
     captures = read_jsonl(out_path)
-    alive = next(c for c in captures if c["ip"] == "1.2.3.4")
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
 
     assert alive["tier"] == "high"
     assert alive["layer_reached"] == "http"
     # early-exit: a high hit on the first path's POST stops the walk - only one
     # request to the alive seed IP, and no GET fallback (POST didn't need one)
-    alive_calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
+    alive_calls = _legacy_calls(client, "https://1.2.3.4:")
     assert alive_calls == [("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com")]
 
 
@@ -225,12 +262,15 @@ def test_nxdomain_host_is_still_probed_at_seed_ip_and_dns_flagged(tmp_path):
 
     assert dark["dns"]["status"] == "NXDOMAIN"  # forward-resolve: the name is dark
     assert dark["path"] == "/mcp"               # but it WAS probed at the seed IP
-    assert dark["method"] == "POST"             # POST is issued first now
+    assert dark["method"] == "MODERN"           # the modern-era probe leads now
     assert dark["layer_reached"] == "tcp"       # seed IP refused the connection
     assert dark["tier"] is None
-    # a hard TCP failure short-circuits the path walk - only one attempt made
+    # a hard TCP failure short-circuits the path walk - ONE attempt in total,
+    # so leading with the modern probe costs a dead host nothing: the legacy
+    # POST is never issued at a port already proven shut.
     dark_calls = [c for c in client.calls if c[1].startswith("https://5.6.7.8:")]
     assert dark_calls == [("POST", "https://5.6.7.8:443/mcp", "dead.example.com", "dead.example.com")]
+    assert _legacy_calls(client, "https://5.6.7.8:") == []
 
 
 def test_body_snippet_capped_at_2048_bytes(tmp_path):
@@ -239,7 +279,7 @@ def test_body_snippet_capped_at_2048_bytes(tmp_path):
 
     out_path = _run(tmp_path, resolver, client)
     captures = read_jsonl(out_path)
-    alive = next(c for c in captures if c["ip"] == "1.2.3.4")
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
 
     assert len(alive["body_snippet"]) == 2048
 
@@ -250,7 +290,7 @@ def test_headers_carried_verbatim(tmp_path):
 
     out_path = _run(tmp_path, resolver, client)
     captures = read_jsonl(out_path)
-    alive = next(c for c in captures if c["ip"] == "1.2.3.4")
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
 
     assert alive["headers"] == {
         "mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2",
@@ -263,7 +303,8 @@ def test_every_request_carries_origin_and_protocol_version(tmp_path):
     client = _alive_client()
     _run(tmp_path, resolver, client)
 
-    method, url, headers = next(h for h in client.sent_headers if h[1] == ALIVE_URL)
+    method, url, headers = next(h for h in client.sent_headers
+                                if h[1] == ALIVE_URL and "Mcp-Method" not in h[2])
     assert method == "POST"
     assert headers["Origin"] == "https://mcp.example.com"
     assert headers["MCP-Protocol-Version"] == config.MCP_OFFER_VERSION
@@ -279,7 +320,8 @@ def test_initialize_offers_the_newest_revision_that_has_a_handshake(tmp_path):
     client = _alive_client()
     _run(tmp_path, resolver, client)
 
-    body = next(b for m, u, b in client.sent_json if u == ALIVE_URL and m == "POST")
+    body = next(b for (m, u, b), (_, _, h) in zip(client.sent_json, client.sent_headers)
+                if u == ALIVE_URL and m == "POST" and "Mcp-Method" not in h)
     assert body["method"] == "initialize"
     assert body["params"]["protocolVersion"] == config.MCP_OFFER_VERSION
     # 2026-07-28 removed initialize outright, so it is not offerable here; the
@@ -298,7 +340,8 @@ def test_bare_ip_origin_uses_the_ip_itself(tmp_path):
     s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
                  resolver=resolver, client=client, sleep_fn=NO_SLEEP)
 
-    _, _, headers = next(h for h in client.sent_headers if h[1] == ip_url)
+    _, _, headers = next(h for h in client.sent_headers
+                         if h[1] == ip_url and "Mcp-Method" not in h[2])
     assert headers["Origin"] == "https://9.9.9.9"
 
 
@@ -321,7 +364,7 @@ def test_post_returning_404_falls_back_to_get_at_the_same_url(tmp_path):
 
     # both captures persisted, POST issued before the GET fallback, and the
     # high-tier GET stops the walk (no further paths tried)
-    alive_calls = [c for c in client.calls if c[1].startswith("https://1.2.3.4:")]
+    alive_calls = _legacy_calls(client, "https://1.2.3.4:")
     assert alive_calls == [
         ("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com"),
         ("GET", ALIVE_URL, "mcp.example.com", "mcp.example.com"),
@@ -362,7 +405,7 @@ def test_post_200_issues_no_get_fallback(tmp_path):
     captures = read_jsonl(out_path)
     at_url = [c for c in captures if c["ip"] == "1.2.3.4" and c["path"] == "/mcp"]
 
-    assert [c["method"] for c in at_url] == ["POST"]
+    assert [c["method"] for c in at_url] == ["MODERN", "POST"]
     assert not any(c[0] == "GET" for c in client.calls)
 
 
@@ -416,9 +459,11 @@ def test_rerun_does_not_reissue_already_captured_probes(tmp_path):
 
     s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
                  resolver=resolver, client=client, sleep_fn=NO_SLEEP)
-    # one request to the alive seed (high-tier early-exit) + one to the dead seed
-    # (tcp failure short-circuits its walk)
-    assert len(client.calls) == 2
+    # alive seed: the modern probe (a plain 404 miss) then the high-tier POST,
+    # which early-exits the walk. Dead seed: the modern probe alone - a
+    # tcp-layer failure short-circuits before the legacy POST retries the same
+    # shut port.
+    assert len(client.calls) == 3
 
     # Second run against the same captures file, fresh fakes that would fail
     # loudly if a probe were reissued.
@@ -429,7 +474,7 @@ def test_rerun_does_not_reissue_already_captured_probes(tmp_path):
 
     assert client2.calls == []
     captures = read_jsonl(str(out_path))
-    assert len(captures) == 2  # unchanged - no duplicate lines added
+    assert len(captures) == 3  # unchanged - no duplicate lines added
 
 
 def test_rerun_issues_missing_post_without_losing_prior_get_proof(tmp_path):
@@ -465,15 +510,19 @@ def test_rerun_issues_missing_post_without_losing_prior_get_proof(tmp_path):
     captures = read_jsonl(str(out_path))
     at_url = [c for c in captures if c["ip"] == "1.2.3.4" and c["path"] == "/mcp"]
     methods = {c["method"] for c in at_url}
-    assert methods == {"GET", "POST"}   # the old proof survives, the missing POST filled in
+    # the old proof survives, the missing POST is filled in, and the modern
+    # probe runs at that path too (it never ran when the file was written)
+    assert methods == {"GET", "POST", "MODERN"}
 
     post_cap = next(c for c in at_url if c["method"] == "POST")
     get_cap = next(c for c in at_url if c["method"] == "GET")
     assert post_cap["tier"] == "high"   # new evidence: a real handshake
     assert get_cap["tier"] == "high"    # prior proof untouched
 
-    # only the missing POST triggered a network call - the GET wasn't reissued
-    assert client.calls == [("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com")]
+    # the GET wasn't reissued: the only calls are the modern probe and the
+    # missing POST, both at that same url
+    assert client.calls == [("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com")] * 2
+    assert _legacy_calls(client) == [("POST", ALIVE_URL, "mcp.example.com", "mcp.example.com")]
 
 
 class RaisingClient:
@@ -518,7 +567,9 @@ def test_cert_error_retries_insecure_and_captures_alive_bad_cert(tmp_path):
     alive = next(c for c in read_jsonl(str(out_path)) if c["ip"] == "1.2.3.4")
     assert alive["layer_reached"] == "http"
     assert alive["cert_valid"] is False
-    assert secure.calls == [("POST", ALIVE_URL)]  # verifying client was tried first
+    # verifying client tried first on each of the two logical probes (the
+    # modern-era one, then initialize); both fell back to the insecure retry
+    assert secure.calls == [("POST", ALIVE_URL), ("POST", ALIVE_URL)]
 
 
 def test_bare_ip_seed_probed_directly_without_resolving(tmp_path):
@@ -535,13 +586,14 @@ def test_bare_ip_seed_probed_directly_without_resolving(tmp_path):
     s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
                  resolver=resolver, client=client, sleep_fn=NO_SLEEP)
 
-    cap = next(c for c in read_jsonl(str(out_path)) if c["ip"] == "9.9.9.9")
+    cap = _legacy_captures(read_jsonl(str(out_path)), ip="9.9.9.9")[0]
     assert cap["host"] == "9.9.9.9"
     assert cap["tier"] == "high"
     assert cap["dns"]["status"] == "LITERAL"        # never forward-resolved
     assert ("9.9.9.9", "A") not in resolver.calls   # the IP was not looked up
-    # probed directly at the IP, with no Host/SNI (nothing to vhost-route)
-    assert client.calls == [("POST", ip_url, None, None)]
+    # probed directly at the IP, with no Host/SNI (nothing to vhost-route) -
+    # twice: the modern probe, then initialize
+    assert client.calls == [("POST", ip_url, None, None)] * 2
 
 
 def test_missing_contact_raises_before_any_probe(tmp_path):
@@ -581,7 +633,12 @@ def test_connect_ips_tried_in_order_stopping_at_first_non_tcp_failure(tmp_path, 
                  resolver=resolver, client=client, sleep_fn=NO_SLEEP)
 
     calls = list(client.calls)
-    assert [c[1] for c in calls] == ["https://1.1.1.1:443/mcp", "https://2.2.2.2:443/mcp"]
+    # 1.1.1.1 hard-fails on the modern probe and is advanced past without a
+    # second attempt; 2.2.2.2 answers, so it sees the modern probe and then
+    # initialize.
+    assert [c[1] for c in calls] == ["https://1.1.1.1:443/mcp",
+                                     "https://2.2.2.2:443/mcp",
+                                     "https://2.2.2.2:443/mcp"]
     # both addresses carry the same Host/SNI - it's one target's name, not two
     assert calls[0][2] == calls[1][2] == "mcp.example.com"
 
@@ -661,7 +718,7 @@ def test_oauth_harvested_path_is_probed_for_this_target_only(tmp_path, monkeypat
     out_path = _run(tmp_path, resolver, client)
     captures = read_jsonl(out_path)
 
-    harvested = next(c for c in captures if c["path"] == "/api/other")
+    harvested = _legacy_captures(captures, path="/api/other")[0]
     assert harvested["tier"] == "high"
 
     # a second, unrelated seed never gets the harvested path probed for it
@@ -724,7 +781,9 @@ def test_redirect_hops_are_bounded_and_each_one_throttled(tmp_path, monkeypatch)
 
     # config.MAX_REDIRECTS hops past the first request, then stop - never an
     # unbounded chase even though the server never stops redirecting.
-    assert len(requested) == config.MAX_REDIRECTS + 1
+    # ...per logical probe, and this path issues two of them (the modern-era
+    # probe, then initialize) - each chases and each stops at the bound.
+    assert len(requested) == 2 * (config.MAX_REDIRECTS + 1)
     # one bucket acquire per hop actually sent on the wire, not one per
     # logical probe call.
     assert created_buckets[0].enters >= config.MAX_REDIRECTS + 1
@@ -765,9 +824,13 @@ def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
                  resolver=resolver, client=client, sleep_fn=NO_SLEEP)
 
     captures = read_jsonl(str(out_path))
-    cap = next(c for c in captures if c["ip"] == "1.2.3.4")
-    # httpx omits the default :443 port when rendering the url as a string
-    assert requested == ["https://1.2.3.4/mcp", "https://mcp-moved.example.com/mcp"]
+    cap = _legacy_captures(captures, ip="1.2.3.4")[0]
+    # httpx omits the default :443 port when rendering the url as a string. The
+    # hop pair repeats because two logical probes are issued at this path: the
+    # modern-era probe first, then initialize.
+    assert requested == ["https://1.2.3.4/mcp",           # modern probe
+                         "https://mcp-moved.example.com/mcp",   # its 301, followed
+                         "https://1.2.3.4/mcp"]           # then initialize
     assert cap["http_status"] == 406       # the final response, not the 301
     assert cap["tier"] == "high"
 
@@ -828,22 +891,118 @@ def test_redirect_to_internal_address_is_blocked(tmp_path):
     assert all("169.254" not in (c.get("host") or "") for c in caps)  # not a candidate
 
 
+# ---- T22/T18: the Origin retry ------------------------------------------
+
+class OriginValidatingClient(FakeClient):
+    """A server with DNS-rebinding protection and no configured allow-list: it
+    rejects EVERY request carrying an Origin with a flat 403, before any
+    protocol logic runs, and answers the plan normally otherwise. Both SDK
+    families that implement the check say "Invalid Origin header" (measured
+    against the 2026-07-28 testbed, on both protocol eras)."""
+
+    def __init__(self, plan, body=b"Invalid Origin header", default=None):
+        super().__init__(plan, default=default)
+        self._reject_body = body
+
+    async def send(self, request, stream=True, follow_redirects=False):
+        headers = dict(request.headers or {})
+        if "Origin" not in headers:
+            return await super().send(request, stream=stream,
+                                      follow_redirects=follow_redirects)
+        self.calls.append((request.method, request.url, headers.get("Host"),
+                           (request.extensions or {}).get("sni_hostname")))
+        self.sent_headers.append((request.method, request.url, headers))
+        self.sent_json.append((request.method, request.url, request.json))
+        return FakeStreamResponse(403, {"content-type": "text/plain"},
+                                  body=self._reject_body)
+
+
+def _at_url(client, url=ALIVE_URL, method=None):
+    """Legacy-ladder requests to one url, in order (the modern probe excluded)."""
+    return [h for h in client.sent_headers
+            if h[1] == url and "Mcp-Method" not in h[2] and (method is None or h[0] == method)]
+
+
+def test_origin_rejection_is_retried_once_without_the_header(tmp_path):
+    """An Origin-validating server 403s before any protocol logic, so the reply
+    carries no MCP evidence and the target would classify NOT_MCP_UNVERIFIED - a
+    live MCP server made invisible by a header we send deliberately. One retry
+    without it recovers the evidence, so the CORS hint (which needs the header)
+    and reaching these servers stop being a trade-off."""
+    resolver = _alive_resolver()
+    client = OriginValidatingClient({("POST", ALIVE_URL): _alive_response()})
+
+    out_path = _run(tmp_path, resolver, client)
+    post = _legacy_captures(read_jsonl(out_path), ip="1.2.3.4")[0]
+
+    # the retry's reply is what gets recorded, not the evidence-free 403
+    assert post["http_status"] == 406
+    assert post["tier"] == "high"
+
+    # exactly two attempts, and the second is the first minus Origin only
+    sent = _at_url(client)
+    assert [("Origin" in h[2]) for h in sent] == [True, False]
+    first, retry = sent[0][2], sent[1][2]
+    assert {k: v for k, v in first.items() if k != "Origin"} == retry
+    # nothing about the request was weakened to get through
+    assert retry["User-Agent"] == config.user_agent_for(CONTACT)
+    assert retry["MCP-Protocol-Version"] == config.MCP_OFFER_VERSION
+
+
+def test_cdn_403_naming_the_origin_server_is_not_retried(tmp_path):
+    """The marker must stay narrow. CDN and reverse-proxy error pages say
+    "origin" constantly, and matching the bare word would spend a second request
+    on every CDN 403 in the census for nothing."""
+    resolver = _alive_resolver()
+    client = OriginValidatingClient(
+        {("POST", ALIVE_URL): _alive_response()},
+        body=b"Error 521: the origin web server is unreachable")
+
+    out_path = _run(tmp_path, resolver, client)
+    post = _legacy_captures(read_jsonl(out_path), ip="1.2.3.4")[0]
+
+    assert post["http_status"] == 403
+    assert len(_at_url(client)) == 1
+
+
+def test_origin_retry_is_bounded_to_one_extra_request(tmp_path):
+    """The retry cannot recurse: it carries no Origin, so it can never
+    re-trigger the condition, however the server answers it."""
+    resolver = _alive_resolver()
+    # the retry gets a plain 404, i.e. the server keeps refusing us - just not
+    # over the Origin any more
+    client = OriginValidatingClient(
+        {}, default=FakeStreamResponse(404, {"content-type": "text/plain"}, body=b"nope"))
+
+    out_path = _run(tmp_path, resolver, client)
+    # two attempts for the POST, two for the 404-triggered GET fallback: one
+    # retry per logical request, never a chain
+    assert len(_at_url(client, method="POST")) == 2
+    assert len(_at_url(client, method="GET")) == 2
+    assert read_jsonl(out_path)          # a capture was still written
+
+
 # ---- T18: modern-era probe ----------------------------------------------
 
-def test_modern_probe_disabled_by_default():
-    assert config.MODERN_PROBE_ENABLED is False
-
-
-def test_modern_probe_not_issued_when_disabled(tmp_path):
+def test_modern_probe_has_no_gate_and_always_runs(tmp_path):
+    """The probe is ungated: it must be issued on every probed path, and it must
+    be issued FIRST - a 2026-07-28 server has no initialize to answer, so a
+    ladder that leads with initialize cannot see one."""
+    assert not hasattr(config, "MODERN_PROBE_ENABLED")
     resolver = _alive_resolver()
     client = _alive_client()
     out_path = _run(tmp_path, resolver, client)
     captures = read_jsonl(out_path)
-    assert not any(c["method"] == "MODERN" for c in captures)
+
+    assert any(c["method"] == "MODERN" for c in captures)
+    by_path = {}
+    for c in captures:
+        by_path.setdefault((c["ip"], c["path"]), []).append(c["method"])
+    for methods in by_path.values():
+        assert methods[0] == "MODERN", methods
 
 
-def test_modern_probe_recognises_mandated_error_and_stops_the_walk(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
+def test_modern_probe_recognises_mandated_error_and_stops_the_walk(tmp_path):
     resolver = _alive_resolver()
     body = json.dumps({
         "jsonrpc": "2.0", "id": 1,
@@ -851,7 +1010,7 @@ def test_modern_probe_recognises_mandated_error_and_stops_the_walk(tmp_path, mon
                   "data": {"supported": ["2025-11-25", "2025-03-26"]}},
     }).encode()
     client = FakeClient({
-        ("POST", ALIVE_URL): FakeStreamResponse(
+        ("MODERN", ALIVE_URL): FakeStreamResponse(
             400, {"content-type": "application/json"}, body=body),
     })
 
@@ -892,13 +1051,12 @@ MODERN_DISCOVER_200_BODY = json.dumps({
 })
 
 
-def test_modern_probe_recognises_discover_success_and_stops_the_walk(tmp_path, monkeypatch):
+def test_modern_probe_recognises_discover_success_and_stops_the_walk(tmp_path):
     """The success path, which is the STRONGER evidence: a legitimate
     server/discover that a compliant modern server simply answers."""
-    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
     resolver = _alive_resolver()
     client = FakeClient({
-        ("POST", ALIVE_URL): FakeStreamResponse(
+        ("MODERN", ALIVE_URL): FakeStreamResponse(
             200, {"content-type": "application/json"},
             body=MODERN_DISCOVER_200_BODY.encode()),
     })
@@ -913,17 +1071,16 @@ def test_modern_probe_recognises_discover_success_and_stops_the_walk(tmp_path, m
     assert [c["method"] for c in captures if c["ip"] == "1.2.3.4"] == ["MODERN"]
 
 
-def test_modern_probe_sends_the_complete_meta_envelope_and_no_origin(tmp_path, monkeypatch):
+def test_modern_probe_sends_the_complete_meta_envelope_and_no_origin(tmp_path):
     """params._meta MUST carry protocolVersion AND clientCapabilities
     (RequestMetaObject.required); omitting the latter draws -32602 before the
     version is ever examined, which is what made the old probe useless. And NO
     Origin: measured to draw a flat `403 Invalid Origin header` from a modern
     server with DNS-rebinding protection and no allow-list, before any protocol
     logic - the legacy POST/GET probes keep theirs deliberately."""
-    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
     resolver = _alive_resolver()
     client = FakeClient({
-        ("POST", ALIVE_URL): FakeStreamResponse(
+        ("MODERN", ALIVE_URL): FakeStreamResponse(
             200, {"content-type": "application/json"},
             body=MODERN_DISCOVER_200_BODY.encode()),
     })
@@ -945,8 +1102,7 @@ def test_modern_probe_sends_the_complete_meta_envelope_and_no_origin(tmp_path, m
     assert sent_headers["User-Agent"] == config.user_agent_for(CONTACT)
 
 
-def test_modern_probe_plain_404_falls_back_to_legacy_initialize(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
+def test_modern_probe_plain_404_falls_back_to_legacy_initialize(tmp_path):
     resolver = _alive_resolver()
     client = FakeClient({
         ("POST", ALIVE_URL): FakeStreamResponse(

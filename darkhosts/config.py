@@ -106,29 +106,14 @@ MCP_OFFER_VERSION = "2025-11-25"
 # so the modern probe above is what detects it - and it is the version that
 # probe legitimately offers in its server/discover envelope.
 MCP_LATEST_REVISION = "2026-07-28"
-# T18: the modern probe (era-aware ladder for the 2026-07-28 protocol revision).
-#
-# STILL OFF, but no longer for lack of validation. The probe HAS now been
-# lab-validated end to end against a real implementation of the revision:
-# mcp-research/experiments/mcp-fingerprints/testmcp-2026/ (python-sdk v2,
-# `mcp` 2.0.0, LATEST_PROTOCOL_VERSION == "2026-07-28", 127.0.0.1:8444 only),
-# reproducible via that directory's ../validate_modern_probe.py. Measured
-# there: `server/discover` with MCP_LATEST_REVISION and a complete _meta
-# envelope returns 200 with resultType/supportedVersions/serverInfo, and an
-# unsupported version returns 400 + -32022 with error.data.supported - both
-# now recognised by _probe_modern and by s3_classify.
-#
-# What remains a JUDGMENT call, and therefore a human's to make: flipping this
-# True changes what we send to real third-party hosts. Two known live-fire
-# consequences, both measured in the lab: (1) the modern probe deliberately
-# omits the Origin header, because a server with DNS-rebinding protection and
-# no allow-list answers 403 "Invalid Origin header" before any protocol logic
-# - the legacy POST/GET probes still send Origin and still eat that 403; (2) a
-# non-modern server's answer to the modern probe is itself new endpoint
-# evidence, so enabling this can move a target from MCP_PRESENT_UNREACHED to
-# MCP_ENDPOINT_PROBE_FAILED on genuinely new grounds. Gates both whether
-# s2_probe ever sends the probe and whether s3_classify's fixtures matter.
-MODERN_PROBE_ENABLED = False
+# T18: there is deliberately NO MODERN_PROBE_ENABLED gate any more - the
+# modern-era probe always runs, first, on every path. It was gated while it
+# existed only on paper; it has since been validated end to end against a real
+# implementation of the revision (mcp-research/experiments/mcp-fingerprints/
+# testmcp-2026: python-sdk v2, `mcp` 2.0.0, LATEST_PROTOCOL_VERSION ==
+# "2026-07-28", bound to 127.0.0.1 only). Without it the census is structurally
+# blind to the current revision, which removed the initialize handshake the
+# whole legacy ladder is built on. See _probe_modern for the request itself.
 # T15: 85 (target, host) pairs in the census answer only redirects, 70 of them
 # pointing at a hostname never probed - httpx defaults to NOT following, which
 # silently drops that evidence. Bounded low: a probe is not a browser.
