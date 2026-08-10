@@ -54,6 +54,9 @@ _ALLOWED = {
     "client.get(": {"s2_probe.py", "s4_takeover.py", "rdap.py"},
     "client.post(": {"s2_probe.py"},
     "client.stream(": {"s2_probe.py"},
+    # send() is the actual outbound I/O behind the T14 streaming ladder
+    # (build_request only constructs the request); confine it like the rest.
+    "client.send(": {"s2_probe.py"},
     "resolver.resolve(": {"s2_probe.py", "rdap.py"},
     "subprocess.run": {"s5_llm.py"},
 }
