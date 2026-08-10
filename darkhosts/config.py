@@ -77,6 +77,30 @@ BODY_SNIPPET_MAX = 2048
 SSE_READ_DEADLINE = 5.0  # seconds
 SSE_BYTE_BUDGET = 65536  # 64 KiB
 MCP_SCANNER_PATH = os.environ.get("MCP_SCANNER_PATH", "/data/dev/MCP-Scanner")
+# The protocol revision offered in `initialize` params. Ours, not MCP-Scanner's
+# (whose MCP_PROTOCOL_VERSION is frozen at 2025-03-26) - the offer is a
+# measurement decision, so it lives here.
+#
+# An initialize reply is a NEGOTIATION, not a capability read. Both reference
+# SDKs implement `SUPPORTED.includes(offered) ? offered : LATEST` verbatim
+# (@modelcontextprotocol/sdk 1.29.0 server/index.js:277), so offering an OLD
+# version only ever reads that old version back, no matter what the server can
+# actually do. Measured against live Express/TS-SDK 1.29.0 and FastMCP 3.4.6
+# testbeds (mcp-fingerprints P9-P14): both answered 2025-11-25 to an offer they
+# did not recognise, and 2025-03-26 to an offer of 2025-03-26. The old frozen
+# offer is why the census read 80x 2025-03-26 - it measured our own client.
+#
+# So offer the NEWEST revision that still has an initialize method: any lower
+# value in the reply is then the server's own ceiling, i.e. a real fallback
+# measurement. Backwards compatibility is explicitly not a goal - the probe
+# never holds a session, it only reads the number, and a server that rejects
+# the offer outright answers with a JSON-RPC error, which is still endpoint
+# proof (and may carry its own supported-version list).
+MCP_OFFER_VERSION = "2025-11-25"
+# Newest published revision overall. NOT offerable in an initialize request:
+# 2026-07-28 removed initialize, protocol-level sessions and the GET/SSE stream,
+# so the modern probe above is what detects it.
+MCP_LATEST_REVISION = "2026-07-28"
 # T18: the modern probe (era-aware ladder for the 2026-07-28 protocol revision)
 # was derived from spec text alone and has never been validated against a live
 # implementation of that revision - keep it OFF until a lab test against a

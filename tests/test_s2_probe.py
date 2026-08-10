@@ -266,7 +266,25 @@ def test_every_request_carries_origin_and_protocol_version(tmp_path):
     method, url, headers = next(h for h in client.sent_headers if h[1] == ALIVE_URL)
     assert method == "POST"
     assert headers["Origin"] == "https://mcp.example.com"
-    assert headers["MCP-Protocol-Version"] == "2025-03-26"
+    assert headers["MCP-Protocol-Version"] == config.MCP_OFFER_VERSION
+
+
+def test_initialize_offers_the_newest_revision_that_has_a_handshake(tmp_path):
+    """The offer decides what the version census can possibly measure. Offering
+    an old revision makes every capable server answer with that old revision
+    (measured: mcp-fingerprints P9-P14 against live TS-SDK 1.29.0 and FastMCP
+    3.4.6), so the offer must be the newest revision that still HAS initialize -
+    then any lower reply is the server's real ceiling."""
+    resolver = _alive_resolver()
+    client = _alive_client()
+    _run(tmp_path, resolver, client)
+
+    body = next(b for m, u, b in client.sent_json if u == ALIVE_URL and m == "POST")
+    assert body["method"] == "initialize"
+    assert body["params"]["protocolVersion"] == config.MCP_OFFER_VERSION
+    # 2026-07-28 removed initialize outright, so it is not offerable here; the
+    # modern probe is what detects that era.
+    assert config.MCP_OFFER_VERSION < config.MCP_LATEST_REVISION
 
 
 def test_bare_ip_origin_uses_the_ip_itself(tmp_path):
@@ -330,7 +348,7 @@ def test_post_returning_405_falls_back_to_get_at_the_same_url(tmp_path):
     # the fallback GET carries the same Origin/MCP-Protocol-Version headers
     _, _, get_headers = next(h for h in client.sent_headers if h[0] == "GET" and h[1] == ALIVE_URL)
     assert get_headers["Origin"] == "https://mcp.example.com"
-    assert get_headers["MCP-Protocol-Version"] == "2025-03-26"
+    assert get_headers["MCP-Protocol-Version"] == config.MCP_OFFER_VERSION
 
 
 def test_post_200_issues_no_get_fallback(tmp_path):

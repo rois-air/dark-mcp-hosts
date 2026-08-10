@@ -388,7 +388,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, ho
         "Cache-Control": "no-cache",
         "User-Agent": user_agent,
         "Origin": _origin_for(host_header, authority),
-        "MCP-Protocol-Version": mcp_scanner.MCP_PROTOCOL_VERSION,
+        "MCP-Protocol-Version": config.MCP_OFFER_VERSION,
     }
     kw = _req_kwargs(headers, host_header, sni)
 
@@ -468,7 +468,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
     init_request = {
         "jsonrpc": "2.0", "id": 1, "method": "initialize",
         "params": {
-            "protocolVersion": mcp_scanner.MCP_PROTOCOL_VERSION,
+            "protocolVersion": config.MCP_OFFER_VERSION,
             "capabilities": {},
             "clientInfo": {"name": "dark-mcp-hosts", "version": "1.0"},
         },
@@ -478,7 +478,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
         "Accept": mcp_scanner.MCP_ACCEPT,
         "User-Agent": user_agent,
         "Origin": _origin_for(host_header, authority),
-        "MCP-Protocol-Version": mcp_scanner.MCP_PROTOCOL_VERSION,
+        "MCP-Protocol-Version": config.MCP_OFFER_VERSION,
     }
     kw = _req_kwargs(headers, host_header, sni)
 

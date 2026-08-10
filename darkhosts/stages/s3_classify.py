@@ -289,6 +289,40 @@ def extract_oauth_info(captures):
     return None, None, None
 
 
+def extract_protocol_version(captures):
+    """The protocol revision this target actually runs, and where it was read.
+
+    Two sources, in confidence order:
+
+      "handshake"       - `result.protocolVersion` from an initialize reply. The
+                          only authoritative read. Since the probe offers
+                          config.MCP_OFFER_VERSION (the newest revision that has
+                          an initialize), a LOWER value here is the server's own
+                          ceiling - the fallback, measured. A value EQUAL to the
+                          offer means "supports the newest", not "supports only
+                          this".
+      "response_header" - an `MCP-Protocol-Version` response header, emitted
+                          unprompted. Exact and free, but it is whatever the
+                          server chose to advertise, not a negotiated answer.
+
+    Returns (version, source), both None when neither is present.
+    """
+    for c in captures:
+        if c.get("layer_reached") != "http":
+            continue
+        for d in _sse_docs(c.get("body_snippet") or ""):
+            r = d.get("result")
+            if isinstance(r, dict) and isinstance(r.get("protocolVersion"), str):
+                return r["protocolVersion"], "handshake"
+    for c in captures:
+        if c.get("layer_reached") != "http":
+            continue
+        v = _headers_lower(c).get("mcp-protocol-version")
+        if v:
+            return v, "response_header"
+    return None, None
+
+
 def extract_modern_supported_versions(captures):
     """First supported-version list a MODERN-probe capture recorded (T18) -
     the server's own answer to the deliberately-impossible protocol version,
@@ -471,6 +505,7 @@ def run(input_path=None, output_path=None):
             if not is_ip_literal(h) and (reason := host_dark_reason(d))
         ]
         oauth_resource_metadata, oauth_implied_host, oauth_implied_path = extract_oauth_info(captures)
+        protocol_version, protocol_version_source = extract_protocol_version(captures)
         records.append({
             "target_id": target_id,
             "host": host_dns[0][0] if host_dns else None,
@@ -486,6 +521,12 @@ def run(input_path=None, output_path=None):
             "oauth_implied_host": oauth_implied_host,
             "oauth_implied_path": oauth_implied_path,
             "modern_supported_versions": extract_modern_supported_versions(captures),
+            "protocol_version": protocol_version,
+            "protocol_version_source": protocol_version_source,
+            # Recorded per target so a re-read can tell a real fallback from an
+            # artifact of the offer: any protocol_version below this is the
+            # server's ceiling, any value equal to it is a floor.
+            "protocol_version_offered": config.MCP_OFFER_VERSION,
         })
 
     mcptext_only, bearer_mcp_only = soft_edge_diagnostics(grouped)

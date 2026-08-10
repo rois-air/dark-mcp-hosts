@@ -1,5 +1,6 @@
 import filecmp
 
+from darkhosts import config
 from darkhosts.stages import s3_classify
 from darkhosts.util_io import append_jsonl, read_stage
 
@@ -172,6 +173,44 @@ def test_liveness_and_mcp_state_are_both_emitted(tmp_path):
     assert rec["resolution_status"] == "ALIVE_MCP"
     assert rec["liveness"] == "HTTP_OK"
     assert rec["mcp_state"] == "MCP_OPEN"
+
+
+def test_handshake_version_below_the_offer_is_recorded_as_the_servers_ceiling(tmp_path):
+    """A reply lower than what we offered is the whole point of offering the
+    newest: it is the server's own latest supported revision, not an artifact of
+    the probe. Recorded with its source and the offer it was measured against."""
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("1.1.1.1", 443, "old.example.com", "/mcp", "POST",
+                  layer_reached="http", http_status=200, tier="high",
+                  body_snippet='data: {"jsonrpc":"2.0","id":1,"result":'
+                               '{"protocolVersion":"2024-11-05","serverInfo":{"name":"x"}}}'),
+    ])
+
+    rec = _target(s3_classify.run(input_path=str(in_path),
+                                   output_path=str(tmp_path / "03.json")),
+                   "old.example.com")
+    assert rec["protocol_version"] == "2024-11-05"
+    assert rec["protocol_version_source"] == "handshake"
+    assert rec["protocol_version_offered"] == config.MCP_OFFER_VERSION
+    assert rec["protocol_version"] < rec["protocol_version_offered"]  # a real fallback
+
+
+def test_unprompted_protocol_version_response_header_is_a_weaker_source(tmp_path):
+    """No handshake, but the server advertises a revision in a response header:
+    exact and free, yet not a negotiated answer - so it is labelled differently."""
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("2.2.2.2", 443, "hdr.example.com", "/mcp", "POST",
+                  layer_reached="http", http_status=400,
+                  headers={"mcp-protocol-version": "2025-06-18"}, body_snippet=""),
+    ])
+
+    rec = _target(s3_classify.run(input_path=str(in_path),
+                                   output_path=str(tmp_path / "03.json")),
+                   "hdr.example.com")
+    assert rec["protocol_version"] == "2025-06-18"
+    assert rec["protocol_version_source"] == "response_header"
 
 
 def test_rfc9728_auth_challenge_without_jsonrpc_body_is_auth_protected(tmp_path):
