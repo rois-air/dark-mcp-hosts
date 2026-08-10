@@ -50,6 +50,8 @@ signal, never the connect target - except for an ip-kind target, which has
 no name to resolve.
 """
 import asyncio
+import contextvars
+import ipaddress
 import json
 import logging
 import re
@@ -298,6 +300,51 @@ async def _read_reply(resp, expect_id=None):
     return headers_dict, resp.status_code, text[:config.SSE_BYTE_BUDGET], payload
 
 
+# Per-target redirect-vetting context (resolver, sleep_fn, sink list), set in
+# _probe_target. A ContextVar rather than a threaded argument so the vetting
+# reaches the bottom of the probe stack (7 functions deep) without widening
+# every signature; asyncio copies the context per gathered task, so concurrent
+# targets never share a sink. Default None: a caller that never set it (e.g. a
+# direct unit call) still gets the IP-literal SSRF check, just no DNS-based one.
+_REDIRECT_CTX = contextvars.ContextVar("redirect_ctx", default=None)
+
+
+def _ip_is_internal(ip_str):
+    """True for any address a public census probe must never be redirected to:
+    loopback, RFC1918/ULA private, link-local (incl. 169.254.169.254 cloud
+    metadata), reserved, multicast, unspecified."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+
+
+async def _vet_redirect_target(host, resolver, sleep_fn):
+    """Vet a CROSS-host redirect target before following it. T15 turned on
+    redirect-following, which opened two holes a seed target never had:
+      - SSRF: a census host could redirect the probe at an internal address.
+      - a live host redirecting to a *dangling* host (NXDOMAIN / no records) -
+        exactly a takeover candidate - that the pipeline would otherwise never
+        classify, since only the seed authority is darkness-checked.
+    Returns ('follow', None) | ('block_ssrf', reason) | ('dangling', dns_result).
+    """
+    try:
+        ipaddress.ip_address(host)  # IP-literal target: no DNS, just the range check
+        return ("block_ssrf", "internal-ip") if _ip_is_internal(host) else ("follow", None)
+    except ValueError:
+        pass
+    if resolver is None:
+        return ("follow", None)  # no resolver wired: fall back to prior behaviour
+    dns_result = await resolve_host(host, resolver, sleep_fn)
+    if not dns_result["a"] and not dns_result["aaaa"]:
+        return ("dangling", dns_result)  # dead anyway; stop and hand up for classification
+    if any(_ip_is_internal(ip) for ip in dns_result["a"] + dns_result["aaaa"]):
+        return ("block_ssrf", "resolves-internal")
+    return ("follow", None)
+
+
 async def _send_with_redirects(client, bucket, method, url, **kw):
     """Send one request, chasing up to config.MAX_REDIRECTS redirect hops
     ourselves instead of via httpx's own follow_redirects=True.
@@ -309,7 +356,13 @@ async def _send_with_redirects(client, bucket, method, url, **kw):
     first, passes through `bucket`. Reuses httpx's own `next_request` (built
     from its redirect rules - method downgrade on 303, cross-host header
     stripping) instead of reimplementing redirect semantics by hand.
+
+    A cross-host hop is vetted first (see _vet_redirect_target): an SSRF or
+    dangling target is NOT followed - the redirect (3xx) response itself is
+    returned as this target's capture, and the reason is pushed onto the
+    context sink for _probe_target to act on.
     """
+    ctx = _REDIRECT_CTX.get()
     request = client.build_request(method, url, **kw)
     hop = 0
     while True:
@@ -317,8 +370,19 @@ async def _send_with_redirects(client, bucket, method, url, **kw):
             resp = await client.send(request, stream=True, follow_redirects=False)
         if not resp.has_redirect_location or hop >= config.MAX_REDIRECTS:
             return resp
+        nxt = resp.next_request
+        if nxt.url.host != request.url.host:  # cross-host: vet before following
+            resolver = ctx[0] if ctx else None
+            sleep_fn = ctx[1] if ctx else asyncio.sleep
+            verdict, info = await _vet_redirect_target(nxt.url.host, resolver, sleep_fn)
+            if verdict != "follow":
+                if ctx is not None:
+                    ctx[2].append({"host": nxt.url.host, "port": nxt.url.port,
+                                   "verdict": verdict, "dns_result": info,
+                                   "from_url": str(request.url)})
+                return resp  # do not follow; the 3xx is this target's recorded response
         await resp.aclose()
-        request = resp.next_request
+        request = nxt
         hop += 1
 
 
@@ -793,6 +857,32 @@ async def _walk_paths(target_id, connect, authority, port, host_header, sni, sch
     return found_high, hard_tcp_fail
 
 
+def _record_redirect_findings(sink, from_target_id, from_port, output_path, existing_by_key):
+    """Turn refused cross-host redirects into evidence. A dangling target is
+    emitted as its OWN dark capture (method REDIRECT, dns-layer, carrying the
+    dangling DNS result) so stage 3 classifies it and stage 4 evaluates it for
+    takeover - it is a candidate reached ONLY via the redirect, which the
+    seed-authority darkness test would otherwise miss. An SSRF block is logged,
+    not followed."""
+    for note in sink:
+        host = note["host"]
+        if note["verdict"] == "block_ssrf":
+            logger.warning("blocked redirect to internal address: %s (from %s, %s)",
+                           host, from_target_id, note["from_url"])
+            continue
+        # verdict == "dangling"
+        rt_port = note["port"] or from_port
+        rt_id = f"{host}:{rt_port}"
+        key = (rt_id, None, "", "REDIRECT")
+        if key in existing_by_key:
+            continue
+        record = _capture_record(rt_id, None, rt_port, host, "", "REDIRECT",
+                                 "dns", note["dns_result"], None, {}, "", None, None)
+        record["reached_via_redirect_from"] = from_target_id
+        append_jsonl(output_path, record)
+        existing_by_key[key] = record
+
+
 async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agent,
                          sleep_fn, output_path, existing_by_key, dns_cache,
                          insecure_client=None):
@@ -819,6 +909,12 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     sni = None if is_ip else authority
     extra_paths = [p for p in (target.get("paths") or []) if p]
 
+    # Arm cross-host redirect vetting for every request this target issues, and
+    # collect what it refused to follow (see _send_with_redirects). Set on THIS
+    # task's context copy, so concurrent targets keep independent sinks.
+    redirect_sink = []
+    _REDIRECT_CTX.set((resolver, sleep_fn, redirect_sink))
+
     # connect_ips is a fallback list of REAL, distinct addresses (not just
     # Host-header variations of one pinned IP, as the old per-name candidate
     # list was) - advance past one only on a hard TCP failure; anything else
@@ -836,6 +932,8 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
             output_path, existing_by_key, insecure_client, list(extra_paths))
         if not hard_tcp_fail:
             break
+
+    _record_redirect_findings(redirect_sink, target_id, port, output_path, existing_by_key)
 
 
 def run(input_path=None, output_path=None, contact=None, resolver=None,

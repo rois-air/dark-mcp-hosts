@@ -748,7 +748,16 @@ def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler),
                                 follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
-    resolver = _alive_resolver()
+    # The redirect target must resolve to a PUBLIC address, or the cross-host
+    # vet (T15 SSRF/dangling guard) correctly refuses to follow it.
+    resolver = FakeResolver({
+        ("mcp.example.com", "A"): ["1.2.3.4"],
+        ("mcp.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp.example.com", "CNAME"): dns.resolver.NoAnswer(),
+        ("mcp-moved.example.com", "A"): ["5.6.7.8"],
+        ("mcp-moved.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp-moved.example.com", "CNAME"): dns.resolver.NoAnswer(),
+    })
     in_path = tmp_path / "01_seed.json"
     out_path = tmp_path / "02_captures.jsonl"
     write_stage(str(in_path), seed)
@@ -761,6 +770,62 @@ def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
     assert requested == ["https://1.2.3.4/mcp", "https://mcp-moved.example.com/mcp"]
     assert cap["http_status"] == 406       # the final response, not the 301
     assert cap["tier"] == "high"
+
+
+def test_redirect_to_dangling_host_is_recorded_as_candidate_not_followed(tmp_path):
+    # A live, registered host that 301s to a host which no longer resolves: the
+    # probe must NOT chase the dead hop, and must surface the dangling target as
+    # its own takeover candidate - it is reachable ONLY via this redirect, so
+    # the seed-authority darkness test would otherwise never see it (T15 gap).
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    requested = []
+
+    def handler(request):
+        requested.append(str(request.url))
+        return httpx.Response(301, headers={"Location": "https://gone.example.com/mcp"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    resolver = FakeResolver({          # gone.example.com defaults to NXDOMAIN
+        ("mcp.example.com", "A"): ["1.2.3.4"],
+        ("mcp.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp.example.com", "CNAME"): dns.resolver.NoAnswer(),
+    })
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    assert all("gone.example.com" not in u for u in requested)  # dead hop never chased
+    caps = read_jsonl(str(out_path))
+    dangling = next(c for c in caps if c["host"] == "gone.example.com")
+    assert dangling["method"] == "REDIRECT"
+    assert dangling["dns"]["status"] == "NXDOMAIN"
+    assert dangling["reached_via_redirect_from"] == "mcp.example.com:443"
+
+
+def test_redirect_to_internal_address_is_blocked(tmp_path):
+    # SSRF guard: a census host 302s the probe at the cloud-metadata address.
+    # The probe must refuse to follow it and must not emit it as a candidate.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    requested = []
+
+    def handler(request):
+        requested.append(str(request.url))
+        return httpx.Response(
+            302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    resolver = _alive_resolver()
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    assert all("169.254" not in u for u in requested)      # never followed
+    caps = read_jsonl(str(out_path))
+    assert all("169.254" not in (c.get("host") or "") for c in caps)  # not a candidate
 
 
 # ---- T18: modern-era probe ----------------------------------------------
