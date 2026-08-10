@@ -71,7 +71,14 @@ def test_shodan_download_credit_cost_matches_the_real_seed_size():
 def test_findings_md_states_cors_header_leak_and_the_67_figure():
     findings = (REPO / "FINDINGS.md").read_text()
     assert "CORS-header leak" in findings or "CORS header leak" in findings
-    idx = findings.find("67")
-    assert idx != -1, "FINDINGS.md must give the 67-record literal session-header figure"
-    window = findings[max(0, idx - 300): idx + 300].lower()
-    assert "mcp-session-id" in window and ("literal" in window or "actual" in window)
+    # Check EVERY "67" and require one of them to carry the right context, rather
+    # than only the first. The doc has since grown other, unrelated 67s (T26's
+    # "67 exact leaves in the current-cert sample"), and a first-match-only
+    # search silently re-points this assertion at whichever one happens to come
+    # first - failing on prose that has nothing to do with the claim.
+    idxs = [i for i in range(len(findings)) if findings.startswith("67", i)]
+    assert idxs, "FINDINGS.md must give the 67-record literal session-header figure"
+    assert any(
+        "mcp-session-id" in window and ("literal" in window or "actual" in window)
+        for window in (findings[max(0, i - 300): i + 300].lower() for i in idxs)
+    ), "no '67' in FINDINGS.md is presented as the literal mcp-session-id header count"

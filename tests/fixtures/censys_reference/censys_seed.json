@@ -1,0 +1,305 @@
+{
+  "_what_this_is": "Seed SPECIFICATION for a Censys-sourced seed, not a seed export. It contains zero host records: pulling records needs `censys auth login`, which is the user's browser/credential boundary, not something this repo can do for itself. Once authenticated, run `commands.pull` and hand the resulting .jsonl to stage 1's (not yet written) censys_export adapter. Nothing here is fetched at import time and no test depends on it.",
+  "_status": "query translation drafted 2026-08-10; UNVALIDATED against live Censys results (see caveats.unvalidated_until_first_pull)",
+
+  "source_query_being_translated": {
+    "engine": "shodan",
+    "query": "port:443 \"mcp-session-id\" -http.html:\"mcp-session-id\"",
+    "invocation": "shodan download 'port:443 \"mcp-session-id\" -http.html:\"mcp-session-id\"'",
+    "export": "/data/dev/air/mcp-hits-tls.json.gz",
+    "records": 2298,
+    "provenance": "FINDINGS.md line 3 and the T20 hardening section; prd.json seed_note; re-derived in tests/fixtures/t20_reference/query_hardening.json",
+    "what_it_actually_selected": "A CORS-header leak, not 'the host issued an MCP session'. Of 2,298 records: 1,970 (85.7%) name mcp-session-id in Access-Control-Expose-Headers, 934 (40.6%) in Access-Control-Allow-Headers, and only 67 (2.9%) carry a literal Mcp-Session-Id response header. Shodan has no header-scoped filter at all, so the keyword matched anywhere in the banner.",
+    "why_the_negation_exists": "`-http.html:\"mcp-session-id\"` is a NO-OP on this export (0 of 2,298 records carry the string in http.html). It is cheap insurance against body-echoed matches, not the source of the seed's cleanliness."
+  },
+
+  "engine": {
+    "name": "censys-platform",
+    "query_language": "CenQL",
+    "cli": "cencli 1.1.1 (binary name `censys`), installed at ~/.local/bin/censys",
+    "why_not_legacy": "Legacy Search v2 (`services.http.response.headers.*`, the old `censys` PyPI package) is superseded by the Platform. The Platform is also the only one with the `web` dataset, which is the part that matters most here - see pipeline_impact.web_dataset_is_the_real_prize."
+  },
+
+  "sanity_tells_that_caught_wrong_numbers_here": {
+    "_why": "Every wrong number in this file's history was PLAUSIBLE. None looked like an error. These are the two signatures that exposed them, both worth applying before trusting any query result.",
+    "uniformity_across_independent_inputs": {
+      "tell": "A result that is identical across inputs that have no reason to agree is a bug signature, not a finding.",
+      "hit_here": "A first pass at the CORS measurement read `http.data` instead of the TOP-LEVEL `data` field on a Shodan record and returned 0 for expose/allow across all 2,298 records. Zero is a perfectly plausible answer for ANY single record - only the uniformity gave it away. The literal-header count (67) was computed from a different field in the same pass and reproduced T20 exactly, which is what proved the data was fine and the extraction was not.",
+      "generalisation": "Credit to the sibling wildcard-certs work, which hit the same class: 76 CT zones all returning 0 rows, where 0 was plausible per-zone and only the uniformity exposed a `to_tsquery` trailing-dot bug. Same signature, different API."
+    },
+    "arithmetic_impossibility_against_a_known_bound": {
+      "tell": "Check a result against a bound you already trust before interpreting it.",
+      "hit_here": "An aggregate by endpoints.path reported 445,395 '/' endpoints and 215,039 '/mcp' - against a matched population of 116,459 hosts carrying 1-3 endpoints each. That cannot be, and it revealed the buckets were not query-scoped at all (missing --filter-by-query). A whole narrative had been built on those numbers before the arithmetic was checked.",
+      "cheap_bounds_available_here": "union <= sum of its terms; union >= max single term; pulled hosts <= aggregate-predicted hosts; endpoints per host is small (measured 1-3)."
+    },
+    "corollary": "Both failures produced a confident story before anyone checked a number. Compute the bound first, then interpret."
+  },
+
+  "PULL_RESULT_2026_08_10": {
+    "output": "data/censys-mcp-hits.jsonl (gitignored) - 4,239 deduped hosts, 209 MB, one host record per line. Per-shard raw files under data/shards/, the first capped attempt preserved as data/censys-mcp-hits-capped500.jsonl.",
+    "completeness": "4,239 of the 4,498 the pre-pull aggregate predicted = 94.2%. Verified per-country against that aggregate (the only independent yardstick, since search returns no total).",
+    "credits": "500 start -> 71 left. ~429 spent total: ~30 on validation/aggregates, ~25 on the capped first pull, ~270 on the 15 shards, ~50 on re-splitting the one capped shard, the rest on per-term counts and syntax probes (422s were free).",
+    "shortfall_UNEXPLAINED": {
+      "missing": 259,
+      "biggest_gaps": "NL 51/132, CN 163/206, JP 66/76, CA 43/48, US 2257/2302, DE 428/446",
+      "ruled_out": [
+        "Not one capped shard hiding the gap: after re-splitting the only capped IPv4 shard (octets 63-102 -> 5 sub-shards, coverage proven identical), the total moved only 4181 -> 4239.",
+        "Not a clustered range: the 81 missing NL hosts are spread across 34 distinct /8 blocks at 1-5 hosts each.",
+        "Not hosts lacking a country_code: zero such records in the pull.",
+        "IPv4 shard coverage was PROVEN exhaustive (collapse_addresses of all shard CIDRs == 0.0.0.0/0)."
+      ],
+      "candidates": [
+        "IPv6 is genuinely uncovered - only 2 v6 hosts pulled, ~18 expected. Explains ~7% of the gap at most. `host.ip: \"::/0\"` does NOT work as a v6-only shard: it matched IPv4 too and returned a capped 500 duplicates.",
+        "Live-dataset drift: the aggregate and the pull ran ~1 hour apart against a continuously updated dataset.",
+        "The aggregate may not count hosts exactly: the same union summed to 4,498 by country but 4,506 by ASN. An 8-host self-inconsistency means aggregate sums are approximate, so 4,498 is not a hard target."
+      ],
+      "next_step_when_service_recovers": "Pull the short countries directly (`(union) and host.location.country_code=\"NL\"` etc.) - 132 NL hosts is 2 pages/10 credits and both diagnoses and fixes. Blocked 2026-08-10 by repeated HTTP 503 'service is under load' (which bills nothing)."
+    },
+    "DELTA_PULLED": {
+      "output": "data/censys-mcp-hits-delta.jsonl - 226 hosts, 3 pages, 24 credits at the advanced 8/page regex rate. Query saved at data/censys-query-delta.cenql. Disjoint from the main seed by construction and verified: 0 IP overlap.",
+      "what_it_actually_is": "226 INDEPENDENT hosts running ONE software product. Both halves matter, and an earlier draft of this file got the first half wrong by calling it 'one fleet' - measured: 226 distinct IPs across 220 distinct /24s, 165 distinct /16s and 35 ASNs, largest single /24 holding only 4, 17 distinct whois orgs. So these are NOT one operator's machines; they are many separate owners running the same code. What is singular is the SOFTWARE: body `{\"result\":{\"message\":\"MCP Endpoint Server\",\"version\":\"0.0.6\"},\"error\":null,\"id\":null,\"jsonrpc\":\"2.0\"}` (161x v0.0.6, 56x v0.0.7, 2x v1.0.0), 219/226 uvicorn, 203/226 on port 8004, 202/226 CN concentrated in Alibaba (75) / Tencent (65) / Volcano Engine (16). Consequence, stated carefully because the two readings pull opposite ways: for DISCLOSURE these are 226 legitimate distinct targets with 226 distinct owners, and must not be collapsed. For any claim about the MCP ECOSYSTEM they are ~1 implementation, so 'we found 226 MCP servers' overstates diversity the same way T20 showed the Shodan seed overstated 'hosts that issued a session'. The version skew (161 still on 0.0.6, 56 on 0.0.7, 2 on 1.0.0) points at a copied template or bundled appliance that owners do not update, which also makes it a likely disclosure cluster with one upstream fix.",
+      "why_the_main_seed_missed_it": "These answer a bare GET with HTTP 200 and a JSON-RPC result envelope - no mcp-session-id header, no mcp-protocol-version, no 'modelcontextprotocol' string. So every header/body term in the union misses them. They are also NOT spec-compliant Streamable HTTP, which would answer 406 to a no-Accept GET (223 of 226 returned 200; only 2 returned 406).",
+      "THE_REGEX_EARNED_ITS_RATE": "The matched path is `/mcp_endpoint/`, not `/mcp`. The unanchored `path=~\"/mcp\"` caught it; an ENUMERATED path list would have found ZERO of these 226, because /mcp_endpoint/ appears in neither s2_probe.PRIMARY_PATHS nor LEGACY_PATHS. This is the one case measured here where paying the 8-credit advanced rate beat the 5-credit enumeration.",
+      "actionable_for_the_probe": "`/mcp_endpoint/` is a real MCP mount path absent from s2_probe's ladder. Consider adding it - measured against 226 live hosts, which is better evidence than most entries in the current list have.",
+      "tokenization_question_settled_the_OTHER_way": "A sibling session hypothesized `http.body: \"jsonrpc\"` might fail to match inside `{\"jsonrpc\":\"2.0\"` for lack of a word boundary, and that this explained the small 24-host count. It does NOT fail: these 226 matched via exactly that term against exactly that body. The 24 was caused by `path=\"/mcp\"` being an EXACT match, not by tokenization."
+    },
+    "still_owed": "Only the 259-host shortfall above remains. The delta population IS pulled - see DELTA_PULLED.",
+    "transient_errors": "HTTP 503 'service is under load' occurs and bills nothing. Retry with backoff; do not mistake it for an empty result - a 0-row output with an unchanged credit balance is an error, not an answer."
+  },
+
+  "api_behaviour_measured_2026_08_10": {
+    "_note": "All measured against the org-scoped login (org 'Air'), not read from docs. Where docs and behaviour disagree, behaviour wins and the disagreement is recorded.",
+    "cost_per_call": "5 credits for BOTH `search` and `aggregate`, measured by balance delta (500 -> 495 on one search). The Free/Starter rate applies to this org, NOT the enterprise 1-credit rate.",
+    "errors_are_free": "422 responses bill nothing. Confirmed twice (bad bucket count, bad path grouping) - so syntax experiments are free and worth doing before any priced call.",
+    "page_size_caps_SILENTLY_at_100": "--page-size 1000 returned HTTP 200 and exactly 100 records. It does NOT error - it silently truncates. So credits really are 5 * ceil(hosts/100) and there is no larger-page discount to exploit.",
+    "num_buckets_max_is_2000": "Docs claim 10,000; the API rejects anything above 2,000 with a 422 naming body.number_of_buckets. Treat the documented limits as unreliable.",
+    "HARD_500_RESULT_CAP_PER_QUERY": {
+      "finding": "A single search returns at most 500 results (5 pages x 100) on Free/Starter. Enterprise gets unlimited pagination. This is a TIER ENTITLEMENT, not a bug and not a rate limit.",
+      "measured": "`censys search '<union>' --max-pages -1 --streaming` on a query the aggregate sized at 4,498 hosts returned exactly 500 lines / 500 distinct IPs / 'pages: 5', and billed 25 credits. The pulled country mix matched the expected mix proportionally (US 254/500 = 51% vs 2302/4498 = 51%), i.e. a proportional cut at 500 rather than a truncated slice.",
+      "docs_are_wrong": "SEARCH.md says --max-pages -1 'will fetch all available results'. It does not. There is no warning, no error, and no marker in the output - the pull just stops. Censys's own guidance is to filter queries under the 500 limit.",
+      "consequence": "Any population over 500 MUST be sharded into sub-500 queries. Combined with the absence of a cursor/resume flag, sharding is the only way to pull a full seed on this tier.",
+      "shard_key_must_be_single_valued_and_splittable": {
+        "ASN_does_NOT_work": "Aggregating the union by host.autonomous_system.asn gives 356 buckets, but AS16509 alone holds 1,265 hosts and AS14618 holds 1,049 - both over the cap, and a single ASN cannot be split by ASN. (Top ASNs: 16509:1265, 14618:1049, 24940:293, 396982:225, 14061:223.)",
+        "country_does_NOT_work_alone": "US alone is 2,302 of the 4,498.",
+        "IP_CIDR_DOES_work": "host.ip accepts CIDR (`host.ip: \"3.0.0.0/10\"`), IP is single-valued per host, and CIDR partitions exactly at any granularity. Bin sizes can be estimated for free from an already-pulled 500-record sample (it is proportional), then hot /8 blocks split into /9 halves.",
+        "coverage_must_be_PROVEN": "Bin only the octets seen in a sample and unsampled /8 blocks are silently missed. Build bins exhaustively over 0-255 (bins need not be contiguous, only disjoint and exhaustive) and assert with ipaddress.collapse_addresses that the union of all shard CIDRs is exactly 0.0.0.0/0. Add a separate IPv6 shard - an IPv4 CIDR sweep misses v6 hosts entirely (2 of 500 in the sample, so ~18 expected)."
+      },
+      "detecting_a_capped_shard": "A shard returning >=500 rows is almost certainly truncated, not exactly full. Treat 500 as 'split this shard and re-pull', never as a complete answer.",
+      "cost_shape": "Each shard pays per page, so N shards waste up to N partial pages. Fewer, fuller shards are cheaper; too-full shards risk the cap. Estimated load per shard of ~400 (with a sampling stderr of roughly +/-14% at a 500/4498 sample) was the compromise used here: 15 shards, worst case ~300 credits for 4,498 hosts."
+    },
+    "no_cursor_no_resume": "`censys search` exposes only collection-id/fields/max-pages/org-id/page-size. There is NO cursor, offset or resume flag, so a pull that dies mid-way cannot be continued - restarting re-pays for pages already fetched. --streaming does preserve records already written. Mitigate by sharding on a host-level disjoint field (country_code/ASN) so each shard restarts independently, or drive the cursor-paginated Platform API directly instead of the CLI.",
+    "filter_by_query_matters_for_NESTED_fields_only": "Default false means 'include all field values from records that match', so aggregating a nested field like endpoints.path without it returns every path on every matching host (this is what produced a bogus /login.action-topped breakdown). Irrelevant for host-level single-valued fields like host.location.country_code.",
+    "counting_recipe": "Host counts (the unit credits are billed in) come from aggregating by host.location.country_code -n 300 and summing buckets: one value per host, so no double counting, no flags needed. Caveat: hosts with no geolocation get no bucket, so the sum slightly UNDERcounts.",
+    "response_shapes": {
+      "search": "cencli emits a bare JSON array of results and DISCARDS the API envelope - so there is no total anywhere in search output. Counts must come from aggregate.",
+      "aggregate": "a bare JSON array of {key, count} buckets.",
+      "http_headers": "In a RETURNED record, headers are a MAP keyed by header name whose values are {headers: [...]} - NOT the list-of-{key,value} shape the QUERY syntax uses. Query and response shapes differ; the adapter must read the map.",
+      "header_casing_is_NOT_normalized": "One record carried both 'Content-Length' and 'content-length', and both 'X-XSS-Protection' and 'X-Xss-Protection' - Censys stores the casing the server sent. Our query used key: \"Mcp-Session-Id\" and matched a stored 'mcp-session-id', which proves `:` is case-insensitive. Using `=` on a header key would have MISSED that host. Always `:` for header keys.",
+      "matched_services": "Each returned host carries matched_services listing exactly which (port, protocol) matched - direct attribution to this pipeline's (authority, port) target identity, so the adapter never has to guess which service produced the hit.",
+      "record_size": "~64 KB/record measured (6.4 MB for 100). One k8s node with 28 services was 143 KB alone, of which 1 service matched - use --fields to trim the pull (saves disk and parse time, never credits)."
+    }
+  },
+
+  "access_measured_2026_08_10": {
+    "account": "rois@air.security, OAuth login, scope=free_account",
+    "credits": "balance 70, resets 2026-08-25",
+    "search": "403 Forbidden - 'This endpoint requires an organization ID for API access. Free users can only access this endpoint through the Platform UI.' A free account CANNOT seed from the API at all.",
+    "aggregate": "403 Forbidden, same reason - so the T20 count-before-you-pull discipline is also unavailable on a free account.",
+    "view": "WORKS on a free account, and bills 1 credit per asset (measured: balance 70 -> 69 across one `censys view 8.8.8.8`).",
+    "billing_note": "The 403s did not bill. Only successful `view` calls moved the balance.",
+    "consequence": "Free tier can ENRICH a known asset but cannot DISCOVER. Seeding needs one of: an organization-scoped login/PAT with Platform API entitlement, the Platform web UI (no bulk export), or the legacy search.censys.io API with an API ID/secret."
+  },
+
+  "queries": {
+    "broad_mcp_evidence": {
+      "cenql_host": "host.services.endpoints.http.headers: (key: \"Mcp-Session-Id\") or host.services.endpoints.http.headers: (key: \"Mcp-Protocol-Version\") or host.services.endpoints.http.headers: (key: \"Access-Control-Expose-Headers\" and value: \"mcp-session-id\") or host.services.endpoints.http.headers: (key: \"Access-Control-Allow-Headers\" and value: \"mcp-session-id\") or host.services.endpoints.http.body: \"mcp-session-id\" or host.services.endpoints.http.body: \"modelcontextprotocol\" or host.services.endpoints: (path=\"/mcp\" and http.body: \"jsonrpc\")",
+      "_MEASURED_2026_08_10": {
+        "union_hosts": 4498,
+        "sum_of_the_six_header_body_terms": 5779,
+        "overlap": "1281 (22%). Arithmetic validates: max(term) 3486 <= union 4498 <= sum 5779.",
+        "per_term_host_counts": {
+          "header Mcp-Session-Id": 101,
+          "header Mcp-Protocol-Version": 30,
+          "ACEH names mcp-session-id": 3486,
+          "ACAH names mcp-session-id": 1655,
+          "body mcp-session-id": 178,
+          "body modelcontextprotocol": 329,
+          "nested path=/mcp and body:jsonrpc": 24
+        },
+        "all_terms_alive": "Every term returns non-zero, so none is dead weight. Measured individually - a union total could never have shown this.",
+        "tokenization_question_CLOSED": "`value: \"mcp-session-id\"` behaves as a phrase, not as split mcp/session/id tokens: ACEH lands at 3,486, not millions. No regex needed, so every page stays at the 5-credit standard rate.",
+        "shodan_cross_check": "The literal Mcp-Session-Id header term returns 101 hosts here vs 67 records in the Shodan seed - same order of magnitude, which is the sanity check that this query is finding the same kind of thing.",
+        "pull_estimate": "4,498 hosts = 45 pages = 225 credits, ~281 MB at the measured ~64 KB/record."
+      },
+      "_PATH_TERMS_REMOVED": {
+        "finding": "A bare host.services.endpoints.path term is UNUSABLE as an MCP selector: it selects ~112,000 hosts that carry NO response-level MCP evidence whatsoever. The mechanism behind those records is NOT established - see mechanism_UNKNOWN below.",
+        "evidence_that_matters": [
+          "path: \"/mcp\" -> ~112,000 hosts (scoped query, trustworthy).",
+          "The 6 header/body terms union to 4,498 hosts (scoped query, trustworthy).",
+          "Adding path terms inflates the union to 116,459 - so ~112k hosts enter on the path term alone, with no mcp-session-id header, no mcp-protocol-version, and no MCP string in any body.",
+          "The converse holds, so this is not a recording gap: of 100 hosts matched on a genuine Mcp-Session-Id header, 81 DO have a /mcp endpoint recorded. Censys records /mcp fine when MCP is really present - the 112k simply are not MCP."
+        ],
+        "operator_is_not_the_problem": "path: \"/mcp\" -> 111,989 and path=\"/mcp\" -> 111,693. Tokenized and exact agree, so this is not a syntax mistake.",
+        "not_404_does_not_rescue_it": "endpoints: (path=\"/mcp\" and not http.status_code=404) -> 111,699, indistinguishable from the unfiltered match.",
+        "mechanism_UNKNOWN": {
+          "status": "Two hypotheses were advanced and BOTH were falsified. Do not re-assert either.",
+          "falsified_1": "'Censys stores an entry for every path it probed, so path = crawl plan.' Contradicted by the real records: services carry 1-3 endpoints (mean 1.27, max 3) and only 17 distinct paths appear across 100 hosts. There is no per-host probe list.",
+          "falsified_2": "'A plateau of unrelated paths at ~103k each (/login.action, /camera/index.html, /Main_Login.asp, /a2a) proves a shared checklist.' Those figures came from an aggregate run WITHOUT --filter-by-query and are arithmetically impossible as query-scoped counts: 116,459 matched hosts at <=3 endpoints each cannot yield 445,395 '/' endpoints. An unfiltered aggregate is not scoped to the query at all, so no argument may be built on those buckets.",
+          "still_open": "Whether /mcp gets recorded on any response including 404s, whether catch-all servers answering everything explain it, or something else about endpoint selection. Unresolved, and the decision does not depend on it."
+        },
+        "what_DOES_work": "Nesting the path with response content, so both conditions bind to the SAME endpoint object: endpoints: (path=\"/mcp\" and http.body: \"jsonrpc\") -> 24 hosts. Kept in the query because an OR term can only add. status_code=200 finds only 15 and is the WRONG filter - MCP endpoints answer a bare GET with 4xx (the hand-verified host returns 406 Not Acceptable with a JSON-RPC error body).",
+        "lesson": "A path term must be nested with something from the RESPONSE to carry evidence. And never read an aggregate on a nested field without --filter-by-query: the buckets are not scoped to your query, and their sums will silently exceed your matched population."
+      },
+      "path_terms_come_from_the_probe": "The path terms are s2_probe.PRIMARY_PATHS + LEGACY_PATHS, minus '/' (which as a query term matches the whole internet). This project already measured which MCP mount points exist in the wild, and Censys indexes endpoints.path - so the probe's own path ladder is the best available list and there is no reason to invent one. Re-sync this list if PRIMARY_PATHS/LEGACY_PATHS change.",
+      "path_term_notes": {
+        "high_precision": "/mcp, /api/mcp, /mcp/, /mcp/sse, /mcp/stream, /v1/mcp - all contain 'mcp', so noise is bounded.",
+        "DEFERRED_not_dropped": {
+          "paths": ["/messages", "/sse"],
+          "decision": "Excluded from the query 2026-08-10, explicitly deferred rather than rejected - revisit for a later seed expansion.",
+          "why_excluded_now": "They name no protocol and are ordinary SSE/chat endpoints for plenty of non-MCP apps, so they were the one part of the union likely to swamp it and turn a precision claim into noise. Every remaining path term contains 'mcp', which bounds the noise and makes the union's size interpretable.",
+          "why_they_are_still_interesting": "Both are real s2_probe paths (/messages in PRIMARY_PATHS, /sse in LEGACY_PATHS), so genuine MCP servers do mount there. Excluding them trades recall for interpretability, which is the right trade for a FIRST pull and the wrong one for a final census.",
+          "how_to_add_them_later": "Add as their own OR group and aggregate that group by path with --filter-by-query before committing: if the counts are orders of magnitude above the mcp-named paths, or concentrate on one ASN/port (one framework being crawled, not an MCP population), keep them as a separate tier with its own probe budget instead of blending them into this seed."
+        },
+        "dropped": "'/' - PRIMARY_PATHS includes it because replaying the bare root is how the probe reproduces a banner, which is a probe concern, not a selector.",
+        "legacy_caveat": "/sse, /mcp/stream and /v1/mcp are s2's LEGACY_PATHS: zero endpoint proofs across 1,539/1,839/1,357 targets - but measured under the PRE-T14 probe (no POST, no redirect-follow), so they are deprioritized rather than known-dead. As OR terms they can only add, so they stay.",
+        "redundancy_is_free": "If path matching turns out to be tokenized or prefix-based, /mcp may already subsume /mcp/ and /mcp/sse. OR is idempotent, so the overlap costs nothing in the pull - only in per-term validation credits.",
+        "all_paths_are_ONE_term": "Grouped as `path: (\"a\" or \"b\" or ...)` rather than eight separate `path: \"a\"` terms. Collapses the query from 14 terms to 7 and per-term validation from 70 credits to 35. Grouping syntax is unverified; a wrong grouping 422s for free.",
+        "per_path_counts_are_not_lost": "Aggregating the UNION by host.services.endpoints.path (-n 2000) returns one bucket per path with its own count - so the full per-path breakdown costs ONE aggregate call (5 credits), not eight. Same trick recovers per-header-key attribution by aggregating on ...http.headers.key. Grouping terms costs no visibility as long as the breakdown is taken from the aggregation field instead of from separate queries."
+      },
+      "ai_label_term_CONSIDERED_AND_EXCLUDED": {
+        "decision": "NOT in the query (excluded 2026-08-10). Recorded because it is the obvious next idea and the reason against it is worth not re-deriving.",
+        "cenql_if_ever_wanted": "host.services.labels.value=\"AI\"",
+        "why_it_was_tempting": "Censys's own service classification. The single validated MCP host found so far carries labels [{value: AI}] and software [{type: [AI]}, {product: uvicorn, vendor: encode}] - so this is Censys pre-computing 'this is an AI service' for us, and it can catch MCP servers that leak none of the header/body/path signals above.",
+        "caveat": "This is NOT MCP evidence. It is a superset that also labels Ollama, inference endpoints and LLM proxies. Validate its count on its own and keep it a separate tier: if it dwarfs everything else it should probably be its own pull with its own probe budget, not blended into an MCP seed whose precision claim then collapses.",
+        "syntax_unverified": "The record stores labels as a list of {value: ...} objects, so the field path is a guess between labels.value=\"AI\" and labels: (value=\"AI\"). A wrong path returns 422 for free (measured: the API validates and bills nothing), so the first run settles it."
+      },
+      "cenql_web": "web.endpoints.http.headers: (key: \"Mcp-Session-Id\") or web.endpoints.http.headers: (key: \"Mcp-Protocol-Version\") or web.endpoints.http.headers: (key: \"Access-Control-Expose-Headers\" and value: \"mcp-session-id\") or web.endpoints.http.headers: (key: \"Access-Control-Allow-Headers\" and value: \"mcp-session-id\") or web.endpoints.http.body: \"mcp-session-id\" or web.endpoints.http.body: \"modelcontextprotocol\" or web.endpoints.path: \"/mcp\"",
+      "intent": "MAXIMUM recall of anything indicating an MCP server, deliberately NOT faithful to the Shodan query. Unions all four evidence classes: a real session/protocol header, the CORS leak, an MCP string in the response body, and an indexed /mcp endpoint path.",
+      "use_for": "The requested seed. Precision is intentionally traded for recall - stage 2's active probe is what adjudicates, and stage 3's classifier already has states for 'reached it and found nothing' (so a false seed costs one probe, not a wrong finding).",
+      "deliberate_choices": [
+        "port=443 dropped - MCP over plain HTTP is common on PaaS and behind proxies. Re-check the honeypot rate before trusting the result: T20 found a 1,000-record sample of the non-TLS Shodan sibling was 987/1000 honeypot-tagged.",
+        "`modelcontextprotocol` as a body term catches JSON-RPC error envelopes and spec/registry URLs echoed in responses - broad, and the highest-yield non-header signal.",
+        "bare `jsonrpc` deliberately EXCLUDED as a term: it matches any JSON-RPC service, and T20 measured only 152 of 2,298 seed records mentioning it anywhere, so it is neither precise nor a superset.",
+        "no regex (`=~`) anywhere: on Free/Starter that moves every page from 5 credits to 8, a 60% surcharge, for no recall this query needs."
+      ],
+      "why_all_three_header_terms_are_kept": {
+        "measured_by": "measure_cors_term_overlap.py, against /data/dev/air/mcp-hits-tls.json.gz (2,298 records). Reproduces T20's own 1,970/85.7% and 934/40.6% figures exactly, which is what validates the method before the new numbers below are trusted.",
+        "expose_names_session_id": 1970,
+        "allow_names_session_id": 934,
+        "both": 681,
+        "allow_only_expose_absent": 253,
+        "allow_only_share": "11.0% - the marginal recall of the Access-Control-Allow-Headers term. Querying Expose alone silently drops this many. The web-dataset query was missing this term in the first draft; added 2026-08-10.",
+        "expose_only": 1289,
+        "neither_cors_header": 75,
+        "literal_session_header": 67,
+        "literal_session_header_with_no_cors_hint": 66,
+        "conclusion": "The three header terms are near-disjoint, not redundant. 253 records carry Allow but not Expose, and 66 of the 67 literal Mcp-Session-Id records carry no CORS hint at all - so dropping any one term loses records the other two cannot recover.",
+        "caveat": "These shares are measured on the SHODAN population, which was itself selected by a CORS-naming query - so the Expose/Allow ratio is partly an artifact of how that seed was drawn. They justify keeping the terms; they do not predict the Censys mix."
+      },
+      "expected_magnitude": "Censys's own published MCP census is 12,520 services / 8,758 IPs (2026-04-28), later reported 21,000+ - still SECONDHAND (the page 403s automated fetches). A broad union query should land at or above that, i.e. ~4-9x the 2,298-host Shodan seed. Aggregate first if the account can."
+    },
+
+    "faithful": {
+      "cenql": "host.services.port=443 and \"mcp-session-id\" and not host.services.endpoints.http.body: \"mcp-session-id\"",
+      "intent": "Closest 1:1 analogue of the Shodan query: TLS-port hosts with the keyword anywhere in the record, minus body-only matches.",
+      "use_for": "Apples-to-apples comparison of Censys coverage vs. the 2,298-host Shodan seed. Not the query to actually seed from.",
+      "caveat": "CenQL full-text matches the WHOLE record, including cert names and DNS names - a broader surface than Shodan's banner match. Expect false positives Shodan would not have had (e.g. a host merely named mcp-session-id-something)."
+    },
+
+    "primary": {
+      "cenql": "host.services.port=443 and (host.services.endpoints.http.headers: (key: \"Access-Control-Expose-Headers\" and value: \"mcp-session-id\") or host.services.endpoints.http.headers: (key: \"Access-Control-Allow-Headers\" and value: \"mcp-session-id\") or host.services.endpoints.http.headers: (key: \"Mcp-Session-Id\"))",
+      "intent": "The SAME population the Shodan seed found, but selected on the signal it actually is. Censys has the header-scoped filter Shodan lacks, so the three tiers T20 had to measure offline become explicit query terms.",
+      "use_for": "The default seed. Precision-equivalent-or-better to the Shodan seed, with the tier known per record at seed time instead of re-derived from the raw banner.",
+      "note": "The nested `headers: (key: ... and value: ...)` form is required, not cosmetic: it makes key and value match on the SAME header object. The flat form (`headers.key: \"X\" and headers.value: \"Y\"`) would match a record where one header supplies the key and an unrelated one supplies the value."
+    },
+
+    "superset": {
+      "cenql": "host.services.endpoints.http.headers: (key: \"Mcp-Session-Id\") or host.services.endpoints.http.headers: (key: \"Mcp-Protocol-Version\") or host.services.endpoints.path: \"/mcp\"",
+      "intent": "Real MCP endpoint proof, dropping the CORS-leak framing entirely. `Mcp-Protocol-Version` and indexed endpoint paths have no Shodan equivalent whatsoever.",
+      "use_for": "Directly attacking T22's measured 28.24% blind spot (649 of 2,298 targets showed high-tier MCP proof only once stage 2 actively probed - evidence the seed query could never produce). This query asks Censys for that population up front.",
+      "caveat": "Deliberately drops port=443. Re-add it before any pull: T20 measured a 1,000-record sample of the non-TLS port:80 Shodan sibling at 987/1000 honeypot-tagged. Dropping the port constraint imported that fleet wholesale on Shodan and there is no reason to assume Censys is cleaner."
+    },
+
+    "web_vhost": {
+      "cenql": "web.endpoints.http.headers: (key: \"Access-Control-Expose-Headers\" and value: \"mcp-session-id\") or web.endpoints.http.headers: (key: \"Mcp-Session-Id\")",
+      "intent": "Same signal, hostname-keyed instead of IP-keyed. Censys's `web` dataset is natively (hostname, port) - which is already this project's target identity since T16.",
+      "use_for": "The vhost blind spot. Only 430 of 2,298 Shodan records were crawled with an explicit `_shodan.options.hostname`; the other 1,868 are root-path IP crawls that cannot see a name-gated MCP mount. This is the one query that addresses that structurally rather than by fan-out guessing."
+    }
+  },
+
+  "field_translation": {
+    "port:443": "host.services.port=443",
+    "\"keyword\" (banner full-text)": "\"keyword\" (bare full-text; whole-record, not banner-scoped)",
+    "http.html:\"x\"": "host.services.endpoints.http.body: \"x\"",
+    "http.title": "host.services.endpoints.http.html_title",
+    "(no equivalent - Shodan has no header filter)": "host.services.endpoints.http.headers: (key: \"X\" and value: \"Y\")",
+    "(no equivalent)": "host.services.endpoints.path",
+    "hostnames": "host.dns.names / the web dataset's own hostname key",
+    "ssl.cert.subject.CN + SANs": "host.services.cert (Platform) / cert dataset",
+    "product, http.server, http.headers_hash": "host.services.software - DO NOT ANCHOR A QUERY ON THESE. T20 measured them null for 100%, ~68%, and ~41% of the Shodan seed respectively; each would silently drop most of the population. The same trap exists on Censys and nothing here has measured that it is any shallower.",
+    "tags:honeypot": "UNVERIFIED. Censys surfaces labels on hosts, but that the value is spelled `honeypot` and lives on `host.labels` has NOT been confirmed against a live response. Keep dropping honeypots offline in adapters._is_honeypot rather than trusting a query term - it is free either way."
+  },
+
+  "operators": {
+    ":": "case-insensitive, tokenized (substring/contains-ish). Use for header values that are comma-separated lists.",
+    "=": "exact whole-field equality. Use for ports and enums.",
+    "=~": "regex",
+    ": *": "field exists with any non-zero value",
+    "not": "negation, e.g. `not host.location.country=\"United States\"`",
+    "nested": "`field: (sub=a and sub=b)` requires both to hold on the SAME nested object"
+  },
+
+  "commands": {
+    "size_it_first": "censys aggregate 'host.services.port=443 and host.services.endpoints.http.headers: (key: \"Access-Control-Expose-Headers\" and value: \"mcp-session-id\")' host.services.port",
+    "check_quota": "censys credits    # or: censys org credits, if the login is org-scoped",
+    "smoke_test_one_page": "censys search '<query>' --page-size 10 --max-pages 1",
+    "pull": "censys search '<query>' --max-pages -1 --streaming > data/censys-mcp-hits.jsonl",
+    "why_streaming": "--streaming emits NDJSON one asset per line as pages arrive, bounded memory, and partial results survive a Ctrl-C. Same on-disk shape as a shodan download export (one JSON object per line), which is why the existing adapters._open_lines/streaming read pattern carries over unchanged - except the .gz, which shodan does and this does not.",
+    "note": "--streaming cannot be combined with --output-format."
+  },
+
+  "sizing_discipline": {
+    "rule": "Aggregate/count BEFORE any pull, and cap with --max-pages. Inherited verbatim from T20: `shodan download` bills ceil(results/100) query credits, so this seed's 2,298 records cost ~23 of a Membership's 100/month and an 80,000-result pull would have cost ~800.",
+    "censys_cost_model": {
+      "free_and_starter": "5 credits per standard search query AND 5 per additional page of results; 8 if the query uses regex ('advanced'). Report/aggregate API: 5 or 8 on the same split. Entity lookup: 1 credit.",
+      "enterprise": "1 credit per API action, plus 1 per additional page of 100 results. Bulk ops 1 credit/asset. Live Rescan 10.",
+      "so_starter_is_5x_enterprise_per_page": true,
+      "corroborated": "The 'entity lookup = 1 credit' figure matches this repo's own measurement exactly (censys view 8.8.8.8 moved the free balance 70 -> 69), which is why the 5/page search figure is trusted rather than merely cited.",
+      "formula": "credits ~= 5 * ceil(results / page_size_in_100s) for a standard query on Free/Starter. Avoid `=~` regex: it moves every page from 5 to 8, a 60% surcharge.",
+      "free_tier_math": "100 free credits/month = 20 pages = ~2,000 results - IF the API were permitted, which it is not (measured 403; free is UI-only). Purchasing any credits moves Free -> Starter, and Starter is what unlocks API search.",
+      "unverified": [
+        "Whether --page-size can exceed 100, and whether billing follows the page count or per-100-results. If page_size 500 is accepted and still bills 5/page, the pull gets ~5x cheaper - worth 10 credits to test before any large pull.",
+        "Whether the nested `headers: (key: ... and value: ...)` form counts as 'standard' (5) or 'advanced' (8). It contains no regex, so it should be standard.",
+        "Credits per dollar. censys.com/resources/pricing 403s automated fetches (the same wall FINDINGS.md notes for the Censys MCP census page); read it in-app."
+      ],
+      "zero_credit_lane": "`censys enrich` (Host Enrichment API) consumes NO credits - daily request limit instead. IP-lookup only, org-scoped, so it cannot seed, but it is a free enrichment path for already-known IPs."
+    },
+    "estimated_pull_cost_starter": {
+      "assumption": "5 credits/page, 100 results/page, standard query",
+      "12520_results_censys_published_mcp_services": 630,
+      "21000_results_later_reported": 1050,
+      "50000_results_this_broader_union_query": 2500,
+      "note": "Host and web datasets bill separately, so roughly double for both. Spend 5 credits on ONE aggregate call before committing to any of this - that single number turns all of the above from guesswork into arithmetic."
+    },
+    "expected_magnitude": "Censys has published an MCP census of 12,520 services / 8,758 IPs (2026-04-28), later reported 21,000+. FINDINGS.md marks these SECONDHAND - the source page 403s automated fetches and nobody has read it directly. If a pull returns that order of magnitude it is ~5-9x the Shodan seed, which makes the pre-pull count mandatory rather than polite."
+  },
+
+  "caveats": {
+    "unvalidated_until_first_pull": [
+      "Header key casing: the docs' own examples show Title-Case keys (`key = \"Server\"`, `key = \"ETag\"`). `:` is case-insensitive so the queries above should be casing-proof, but this is not confirmed.",
+      "Hyphen tokenization: whether `value: \"mcp-session-id\"` survives the tokenizer as one phrase or splits into mcp/session/id (which would match far too much) is UNTESTED. If it over-matches, switch to `value=~\"(?i)mcp-session-id\"`.",
+      "2KB indexing limit: Censys indexes only the first 2 kilobytes of HTTP headers and bodies. A CORS header sitting past 2KB of preceding headers is invisible to a header query - a truncation failure mode the Shodan banner match did not have.",
+      "Whether `host.services.endpoints.http.headers` or a `web.endpoints.*` equivalent is populated for these hosts at all in practice."
+    ],
+    "detection_only": "Everything in this file is a read against a third-party dataset. Adding Censys does not widen this project's active footprint by one packet: the footprint stays the stage-2 MCP probe plus at most one HTTP GET per dark candidate in stage 4."
+  },
+
+  "docs": {
+    "cenql": "https://docs.censys.com/docs/censys-query-language",
+    "cli": "https://docs.censys.com/docs/platform-cli",
+    "cli_releases": "https://github.com/censys/cencli/releases",
+    "host_dataset": "https://docs.censys.com/docs/platform-host-dataset",
+    "endpoint_data": "https://docs.censys.com/docs/platform-application-endpoint-data",
+    "legacy_vs_platform": "https://docs.censys.com/docs/dataset-differences-legacy-search-censys-platform"
+  }
+}
