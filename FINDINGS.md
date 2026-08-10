@@ -201,6 +201,287 @@ will it get added? No"), and `POST /shodan/scan` accepts IPs/CIDRs only. "Supply
 ourselves" can only ever mean *this* project probes them (stage 2, throttled, identified) — never
 that Shodan probes them on our behalf.
 
+## Wildcard vs per-subdomain, per platform (T26) — the census T23 asserted but never ran
+
+T23 concluded CT is a dead end for the PaaS tier *because* platforms serve tenants under one
+shared wildcard. That mechanism is real but it is **not uniform**, and the previous revision
+generalised it from 56 registry hostnames and a handful of named platforms. Measured directly
+across **all 76 zones in `darkhosts/platforms.json` (63 platforms): 28 serve a shared
+`*.<zone>`, 35 issue a cert per subdomain, 12 are delegation targets where the question does
+not apply, and 1 is inconclusive.** So CT enumerability is a **per-platform property**, not a
+tier-wide verdict, and "Cloudflare Pages is the one viable CT surface" understates it — 35
+zones put tenant names in CT.
+
+**The wildcard set (28)** — one cert covers every tenant, so tenant names are
+information-theoretically absent from CT, exactly per T23's mechanism:
+`vercel.app`, `netlify.app`, `herokuapp.com`, `pages.dev`, `workers.dev`, `web.app`,
+`firebaseapp.com`, `onrender.com`, `azurewebsites.net`, `cloudfront.net`, `s3.amazonaws.com`,
+`storage.googleapis.com`, `blob.core.windows.net`, `surge.sh`, `gitlab.io`, `bitbucket.io`,
+`statuspage.io`, `zendesk.com`, `wordpress.com`, `tumblr.com`, `webflow.io`, `intercom.help`,
+`hs-sites.com`, `helpscoutdocs.com`, `trydiscourse.com`, `tilda.ws`, `hatenablog.com`,
+`ngrok-free.app`.
+
+**Three results that break the binary framing:**
+
+- **Vercel and Cloudflare Pages are neither.** `myapp.vercel.app` is served under `*.vercel.app`,
+  but deeper names get **per-app wildcards** `*.myapp.vercel.app` — 5,399 distinct such names vs
+  59 exact leaves (the depth-resolved figures below; an earlier undifferentiated pass over a
+  separate 800-cert sample put these at 5,317/67). `pages.dev` behaves the same way (1,667 / 1,667).
+  The app name therefore *is* CT-visible for any deployment with a branch/preview subdomain, even
+  though the tenant URL itself is wildcard-covered. T23's `*mcp*.pages.dev` query (44 names) was
+  incidentally exploiting this; it generalises to `vercel.app`.
+- **23 zones do both** — a live `*.<zone>` exists in CT *and* per-subdomain certs are what gets
+  served. `azureedge.net` is the clean example: `*.azureedge.net` is current, yet the handshake
+  returns `acs-mirror.azureedge.net`. CT presence alone would have mislabelled all 23.
+- **`azurecontainerapps.io` has no platform CT presence at all** — relevant because the capture
+  file already contains 10 such hostnames. Zero currently-valid certs mention the zone. Its only
+  CT names are **tenant self-issued** (`nginx-proxy-manager-app.happystone-daa86d96.eastus2.…`,
+  `caddy-ingress.wittyforest-c57a7521.eastus2.…` — tenants running their own reverse proxy and
+  ACME), and every one has expired (newest `notAfter` 2026-04-21). This is T23's Public-Suffix-List
+  self-issue confound observed directly on a first-party Azure suffix.
+
+**Consequence for this project:** a `cert_shape` field on `platforms.json` would let the takeover
+stage stop treating CT as uniformly useless. For the 35 per-subdomain zones, CT enumerates tenant
+names; for the 28 wildcard zones it cannot, and no amount of query effort changes that.
+
+### Per-platform vs per-app wildcard — opposite results, and a wildcard/exact split hides it
+
+A cert whose SAN is `*.<zone>` and one whose SAN is `*.<tenant>.<zone>` are both "wildcards" and
+are **opposite** on the two axes this project cares about:
+
+| | per-platform `*.zone` | per-app `*.tenant.zone` |
+| --- | --- | --- |
+| tenant name written to CT | **no** — never | **yes** — it is the SAN's own parent label |
+| certificates in play | one, shared by every tenant | one per tenant |
+| reach of a single private key | every tenant on the platform | that one tenant |
+| CT enumerable? | impossible (T23's mechanism) | **yes** |
+
+So a per-app wildcard is an **enumeration surface**, not a dead end. Counting it as "a wildcard"
+reproduces exactly the error T23 made at platform granularity. The depth-resolved census
+(`*.zone` vs `*.t.zone` vs `t.zone`, over currently-valid certs) for every zone that has any
+wildcard below the apex:
+
+| zone | served to tenant | `*.zone` | per-app `*.t.zone` | tenant exact | deeper wild | deeper exact |
+| --- | --- | :-: | --: | --: | --: | --: |
+| `vercel.app` | `*.vercel.app` | — | 5399 | 59 | 0 | 0 |
+| `pages.dev` | `*.pages.dev` | yes | 1667 | 1667 | 0 | 0 |
+| `cloudapp.net` | CT only | — | 45 | 1081 | 0 | 0 |
+| `azurewebsites.net` | `*.azure-mobile.net` | yes | 15 | 658 | 168 | 36 |
+| `ngrok.io` | `*.eu.ngrok.io` | yes | 11 | 17 | 0 | 258 |
+| `cloudfront.net` | `*.cloudfront.net` | yes | 1 | 355 | 0 | 0 |
+| `ghost.io` | `assets.ghost.io` | yes | 1 | 3 | 0 | 3 |
+| `trafficmanager.net` | `aaon-parts-prod-tm.trafficmanager.net` | — | 1 | 648 | 10 | 20 |
+| `azurehdinsight.net` | CT only | — | 0 | 2398 | 799 | 0 |
+| `cloudapp.azure.com` | CT only | — | 0 | 0 | 191 | 691 |
+| `storage.googleapis.com` | `*.appspot.com.storage.googleapis.com` | yes | 0 | 0 | 1 | 0 |
+| `surge.sh` | `*.surge.sh` | yes | 0 | 206 | 0 | 7 |
+
+**`vercel.app` is the extreme case: 5,399 per-app wildcards against 59 exact leaves.** Every one
+of those 5,399 names is a deployment identifier published to CT — while the tenant URL itself is
+served under `*.vercel.app` and is invisible. Both statements are true of the same platform, which
+is why "Vercel uses a wildcard, therefore CT is useless for Vercel" does not follow. **Cloudflare
+Pages pairs them**: each project gets `project.pages.dev` *and* `*.project.pages.dev` in one cert
+(1,667 of each), so the project name is doubly logged.
+
+**Correction to the first pass of this section:** wildcard names below the apex were reported as
+per-app wildcards without resolving depth. For **`azurehdinsight.net` (799), `cloudapp.azure.com`
+(191), `azurewebsites.net` (168), `trafficmanager.net` (10) and `storage.googleapis.com` (1)** they
+are **deeper** wildcards — `*.apps.<cluster>.azurehdinsight.net`, `*.<vmss>.<region>.cloudapp.azure.com`
+— scoped *below* an already-published tenant/cluster label, not per-tenant certs. The tenant label
+is still CT-visible in every one of those cases (it is the parent), so enumerability is unaffected;
+what changes is at which level the cert is scoped. True per-app wildcards exist on 8 zones:
+`vercel.app`, `pages.dev`, `cloudapp.net`, `azurewebsites.net`, `ngrok.io`, `cloudfront.net`,
+`ghost.io`, `trafficmanager.net`.
+
+Two reading notes on that table. `vercel.app` shows no `*.vercel.app` row even though the handshake
+serves exactly that cert — a shared wildcard is a handful of certs among millions of per-app ones,
+so an 800-cert sample misses it; **absence of a `*.zone` row is not evidence against a platform
+wildcard**, only the handshake settles that. And `pages.dev` counts come from the JSON endpoint
+(the replica times out on that zone), so they are oldest-first floors.
+
+A `cert_shape` field should therefore carry **three** values, not two — `platform-wildcard`,
+`per-app-wildcard`, `tenant-exact` — and zones like `vercel.app` and `pages.dev` hold two of them
+at once, at different depths.
+
+### Method — and why the CT query alone was not enough
+
+Two independent signals, because neither is sufficient:
+
+1. **What CT holds** — a shape census of currently-valid certs per zone, classifying every SAN into
+   apex / `*.<zone>` / per-subdomain-exact / per-subdomain-wildcard.
+2. **What the platform actually serves** — one TLS handshake per zone against a hostname the census
+   proved has a current cert, reading the SANs off the presented leaf. CT says which certs *exist*;
+   the handshake says which one a deployment *gets*. This is the decisive signal, and it is what
+   settled the 3 zones CT refused to answer.
+
+The working suffix query. T23 reported "no name index, so no suffix btree to exploit" — that is
+half right: there is no btree, but **`identities()` indexes every name reversed** (a `surge.sh`
+cert carries the lexeme `hs.egrus`), so an exact-suffix lookup *is* indexed via the reversed zone:
+
+**This widens T23's dead end; it does not contradict it.** The two sections are about different
+query *shapes*, and both hold: T23's void result is the **infix** `%mcp%` scan, which is impossible
+because a hostname is one whole FTS lexeme — there is no `mcp` token to match, and reversal does
+not create one (`reverse('mcp.example.com')` is still a single lexeme). What is newly available is
+the **exact-suffix** lookup below, which needs only the zone, not a substring of the label. So
+`adapters.py`'s `%mcp%` deprecation note stands as written; the enumerable surface is
+"all names under a known zone", never "all names containing a known substring".
+
+```sql
+WITH h AS (
+  SELECT c.certificate FROM certificate c
+  WHERE identities(c.certificate) @@ to_tsquery('ppa.lecrev')   -- reverse('vercel.app')
+    AND coalesce(x509_notafter(c.certificate), 'infinity') > now()
+  LIMIT 800
+), n AS (
+  SELECT lower(x) AS name, h.certificate
+  FROM h, x509_altnames(h.certificate, 2) AS x
+)
+SELECT CASE WHEN name = 'vercel.app'   THEN 'apex'
+            WHEN name = '*.vercel.app' THEN 'apex-wildcard'
+            WHEN name LIKE '*.%'       THEN 'sub-wildcard'
+            ELSE 'sub-exact' END AS kind,
+       count(DISTINCT name), max(x509_notbefore(certificate))::date, min(name)
+FROM n
+WHERE name = 'vercel.app' OR name LIKE '%.vercel.app'
+GROUP BY 1;
+```
+
+`identities()` also indexes each **parent suffix** (`surge.sh` yields both `surge.sh` and `sh`),
+which is why the zone lexeme matches subdomains and why classification must re-read the SAN list
+rather than trust the index. Wildcards are indexed with the `*.` **stripped**, so `*.vercel.app`
+and `vercel.app` are the same lexeme — the index cannot distinguish a wildcard cert from an apex
+cert, and no query can ask "does `*.<zone>` exist" directly. That is the gap the handshake fills.
+
+### Traps that produce confidently wrong tables
+
+- **`to_tsquery` silently strips a trailing dot.** `to_tsquery('hs.egrus.:*')` normalises to
+  `'hs.egrus':*`, so the natural "subdomains only" negation `zone & !zone.:*` becomes `A & !A` and
+  returns **0 rows for every zone** — a clean-looking table of false "no wildcard" results. Verify
+  any tsquery with `SELECT to_tsquery('…')::text` before trusting a zero.
+- **A crt.sh HTTP 404 does not mean "no such certificate."** `?q=*.vercel.app` returned 404
+  (0 certs) while the handshake on a `.vercel.app` host serves `*.vercel.app`. 404 is
+  indistinguishable from an internal failure here; never read absence from the JSON endpoint.
+- **Reversal is easy to get wrong by hand** — one dropped character in `reverse('azurecontainer
+  apps.io')` turned 64 matching certs into 0. Compute it (`zone[::-1]`), never type it.
+- **T23's oldest-first bias is confirmed** and is why every count here is over *currently-valid*
+  certs only. Note the partition key is `notAfter`, so a bounded sample skews toward
+  soonest-expiring certs; counts are floors, not totals.
+
+### What is not established
+
+- **A per-subdomain name in CT does not prove the platform issued it.** Tenants on
+  PSL suffixes can self-issue (the `azurecontainerapps.io` case above). The handshake distinguishes
+  these where a live tenant host exists; for the 5 CT-only zones (`fly.dev`, `cloudapp.net`,
+  `cloudapp.azure.com`, `azurehdinsight.net`, `blob.core.windows.net`) it does not, so their
+  per-subdomain counts may be self-selected tenants rather than platform behaviour. **This directly
+  qualifies T23's 266-name `svc.mcp-<uuid>.fly.dev` cluster** — `fly.dev` is CT-only here, so those
+  names remain consistent with self-issuance.
+- **3 zones have no CT shape data at all**: `herokuapp.com`, `s3.amazonaws.com`, `workers.dev`.
+  crt.sh returned 502/503/504 for these from *both* the Postgres replica and the JSON endpoint;
+  their wildcard verdicts rest on the handshake alone. Contra T23's "prefer the replica, the
+  frontend 502s for everything": both interfaces work most of the time and both fail on the
+  largest zones — the replica additionally drops long-lived sessions (`client_idle_timeout`) and
+  throws `canceling statement due to conflict with recovery`, so per-zone connections with retries
+  are mandatory.
+- **20 of 76 zones hit the 800-cert sample cap**, so their `sub-exact`/`sub-wild` figures are
+  lower bounds. The wildcard yes/no from a served cert is exact regardless.
+
+### Detection-only boundary
+
+Consistent with this repo's rule, and **no code from this work lives in the pipeline** — same
+"fetch it yourself" pattern as every other CT adapter. The footprint was: crt.sh queries (JSON
+endpoint under a contact-bearing User-Agent, plus the guest Postgres replica), and **one TLS
+handshake per zone, reading the served certificate — no HTTP request issued, nothing sent**.
+`herokuapp.com`'s cert was read via an **unregistered** label on its wildcard DNS
+(`probe-nonexistent-…​.herokuapp.com`): the router answers TLS for any label, so the cert is
+readable **without registering, claiming, or provisioning anything**.
+
+### Full result
+
+`*.zone in CT` = a currently-valid `*.<zone>` seen in the census. `sub-exact` / `sub-wild` =
+distinct per-subdomain names, exact vs wildcard — `sub-wild` mixes per-app `*.t.zone` with
+deeper `*.x.t.zone`, resolved by depth in the table above; `[CAP]` marks a zone at the 800-cert
+sample cap, where those two are floors. `evidence` = the host whose served cert decided the row.
+
+| zone | platform(s) | verdict | `*.zone` in CT | sub-exact | sub-wild | evidence |
+| --- | --- | --- | :-: | --: | --: | --- |
+| `azurewebsites.net` | Azure App Service | wildcard | yes | 694 | 183 | 9mobile-prod.azurewebsites.net [CAP] |
+| `bitbucket.io` | Bitbucket | wildcard | yes | 0 | 0 | bitbucket.io |
+| `blob.core.windows.net` | Azure Blob Storage | wildcard (CT only) | yes | 0 | 0 | CT only [CAP] |
+| `cloudfront.net` | Amazon CloudFront | wildcard | yes | 355 | 1 | d10132uyy0pd38.cloudfront.net [CAP] |
+| `firebaseapp.com` | Firebase | wildcard | yes | 0 | 0 | firebaseapp.com |
+| `gitlab.io` | GitLab Pages | wildcard | yes | 0 | 0 | gitlab.io |
+| `hatenablog.com` | Hatena Blog | wildcard | yes | 0 | 0 | hatenablog.com |
+| `helpscoutdocs.com` | Help Scout | wildcard | yes | 1 | 0 | imtoken-zh.helpscoutdocs.com |
+| `herokuapp.com` | Heroku | wildcard | — | 0 | 0 | probe-nonexistent-7f3k2q.herokuapp.com |
+| `hs-sites.com` | HubSpot | wildcard | yes | 0 | 0 | hs-sites.com |
+| `intercom.help` | Intercom | wildcard | yes | 0 | 0 | intercom.help |
+| `netlify.app` | Netlify | wildcard | yes | 1 | 0 | do24ng.netlify.app |
+| `ngrok-free.app` | ngrok | wildcard | yes | 75 | 0 | 0041-1-237-74-72.ngrok-free.app |
+| `onrender.com` | Render | wildcard | yes | 108 | 0 | onrender.com [CAP] |
+| `pages.dev` | Cloudflare Pages | wildcard | yes | 1667 | 1667 | pages.dev [CAP] |
+| `s3.amazonaws.com` | Amazon S3 | wildcard | — | 0 | 0 | s3.amazonaws.com |
+| `statuspage.io` | Statuspage | wildcard | yes | 0 | 0 | statuspage.io |
+| `storage.googleapis.com` | Google Cloud Storage | wildcard | yes | 0 | 1 | appspot.com.storage.googleapis.com [CAP] |
+| `surge.sh` | Surge | wildcard | yes | 215 | 0 | 1713785032-staging.surge.sh |
+| `tilda.ws` | Tilda | wildcard | yes | 0 | 0 | tilda.ws |
+| `trydiscourse.com` | Discourse | wildcard | yes | 0 | 0 | trydiscourse.com |
+| `tumblr.com` | Tumblr | wildcard | yes | 3 | 0 | advertise.tumblr.com |
+| `vercel.app` | Vercel | wildcard | — | 67 | 5317 | 0520reactassignmentshabnam0517.vercel.app [CAP] |
+| `web.app` | Firebase | wildcard | yes | 0 | 0 | web.app [CAP] |
+| `webflow.io` | Webflow | wildcard | yes | 0 | 0 | webflow.io |
+| `wordpress.com` | WordPress | wildcard | yes | 0 | 0 | wordpress.com [CAP] |
+| `workers.dev` | Cloudflare Workers | wildcard | — | 0 | 0 | workers.dev |
+| `zendesk.com` | Zendesk | wildcard | yes | 4370 | 0 | 009.zendesk.com [CAP] |
+| `agilecrm.com` | Agile CRM | per-subdomain | yes | 7 | 0 | cname.agilecrm.com |
+| `animaapp.io` | Anima | per-subdomain | yes | 1 | 0 | dns.animaapp.io |
+| `azure-api.net` | Azure API Management | per-subdomain | — | 1 | 0 | yash-apim-v2.azure-api.net [CAP] |
+| `azureedge.net` | Azure CDN | per-subdomain | yes | 1 | 0 | acs-mirror.azureedge.net |
+| `azurehdinsight.net` | Azure HDInsight | per-subdomain (CT only) | — | 2398 | 799 | CT only [CAP] |
+| `canny.io` | Canny | per-subdomain | yes | 8 | 0 | blog2.canny.io |
+| `cargocollective.com` | Cargo Collective | per-subdomain | yes | 2 | 0 | subdomain.1.cargocollective.com |
+| `cloudapp.azure.com` | Azure VM | per-subdomain (CT only) | — | 691 | 191 | CT only [CAP] |
+| `cloudapp.net` | Azure Cloud Service | per-subdomain (CT only) | — | 1081 | 45 | CT only [CAP] |
+| `createsend.com` | Campaign Monitor | per-subdomain | yes | 3 | 0 | billing.createsend.com |
+| `duckdns.org` | DuckDNS | per-subdomain | — | 137 | 0 | 0132.duckdns.org |
+| `elasticbeanstalk.com` | AWS Elastic Beanstalk | per-subdomain | — | 129 | 0 | 1908constructionsafety.ap-east-1.elasticbeanstalk.com [CAP] |
+| `elb.amazonaws.com` | AWS Elastic Load Balancer | per-subdomain | — | 490 | 0 | 060dh-773578334.ap-east-1.elb.amazonaws.com [CAP] |
+| `fastly.net` | Fastly | per-subdomain | — | 2 | 0 | time.fastly.net |
+| `fly.dev` | Fly.io | per-subdomain (CT only) | — | 219 | 0 | CT only [CAP] |
+| `ghost.io` | Ghost | per-subdomain | yes | 6 | 1 | assets.ghost.io |
+| `github.io` | GitHub Pages | per-subdomain | yes | 13 | 0 | customer-health.github.io |
+| `helpjuice.com` | Helpjuice | per-subdomain | yes | 4 | 0 | exploring.helpjuice.com |
+| `helprace.com` | Helprace | per-subdomain | yes | 3 | 0 | pay.helprace.com |
+| `hubspot.net` | HubSpot | per-subdomain | yes | 10 | 0 | 32411g11.secure0016.hubspot.net |
+| `myjetbrains.com` | YouTrack | per-subdomain | yes | 1 | 0 | service.myjetbrains.com |
+| `myshopify.com` | Shopify | per-subdomain | yes | 25 | 0 | 8ranges.myshopify.com |
+| `netlify.com` | Netlify | per-subdomain | yes | 9 | 0 | answers.netlify.com |
+| `ngrok.io` | ngrok | per-subdomain | yes | 275 | 11 | 08089b0f6ff7dfebb212.f6d444dfe5fb97aac1a9.ngrok.io [CAP] |
+| `pantheonsite.io` | Pantheon | per-subdomain | — | 649 | 0 | analytics-gblsorg.pantheonsite.io [CAP] |
+| `readme.io` | ReadMe | per-subdomain | yes | 24 | 0 | auth.readme.io |
+| `readthedocs.io` | Read the Docs | per-subdomain | yes | 10 | 0 | anndata.readthedocs.io |
+| `servicebus.windows.net` | Azure Service Bus | per-subdomain | yes | 1 | 0 | g49-prod-bl3-008-sb.servicebus.windows.net |
+| `squarespace.com` | Squarespace | per-subdomain | yes | 35 | 0 | 5help.squarespace.com |
+| `surveysparrow.com` | SurveySparrow | per-subdomain | yes | 22 | 0 | affiliate.surveysparrow.com |
+| `trafficmanager.net` | Azure Traffic Manager | per-subdomain | — | 657 | 11 | aaon-parts-prod-tm.trafficmanager.net [CAP] |
+| `unbouncepages.com` | Unbounce | per-subdomain | — | 2 | 0 | proxy.unbouncepages.com |
+| `uptimerobot.com` | UptimeRobot | per-subdomain | yes | 39 | 0 | app.uptimerobot.com |
+| `uservoice.com` | UserVoice | per-subdomain | yes | 11 | 0 | apollo.uservoice.com |
+| `youtrack.cloud` | YouTrack | per-subdomain | yes | 2 | 0 | georestrictions.youtrack.cloud |
+| `custom.intercom.help` | Intercom | n/a (delegation target) | — | 0 | 0 | custom.intercom.help |
+| `domains.tumblr.com` | Tumblr | n/a (delegation target) | — | 0 | 0 | domains.tumblr.com |
+| `ext-cust.squarespace.com` | Squarespace | n/a (delegation target) | — | 0 | 0 | ext-cust.squarespace.com |
+| `fastlylb.net` | Fastly | n/a (delegation target) | — | 0 | 0 | CT only |
+| `furyns.com` | Fury | n/a (delegation target) | — | 0 | 0 | furyns.com |
+| `herokudns.com` | Heroku | n/a (delegation target) | — | 0 | 0 | CT only |
+| `herokussl.com` | Heroku | n/a (delegation target) | — | 0 | 0 | CT only |
+| `proxy.webflow.com` | Webflow | n/a (delegation target) | — | 0 | 0 | proxy.webflow.com |
+| `read.uberflip.com` | Uberflip | n/a (delegation target) | — | 0 | 0 | read.uberflip.com |
+| `strikinglydns.com` | Strikingly | n/a (delegation target) | — | 0 | 0 | CT only |
+| `vercel-dns.com` | Vercel | n/a (delegation target) | yes | 0 | 0 | vercel-dns.com |
+| `wixdns.net` | Wix | n/a (delegation target) | yes | 89 | 0 | 103.wixdns.net |
+| `azurecontainerapps.io` | Azure Container Apps | inconclusive (apex cert only) | — | 0 | 0 | azurecontainerapps.io |
+
 ## Bounding the darkness claim
 
 The Shodan seed spans **2026-07-03 to 2026-08-02** (verified against the raw export's own
