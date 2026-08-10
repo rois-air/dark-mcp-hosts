@@ -10,3 +10,4 @@ ralph.lock
 *.log
 ralph.log
 dryrun/
+snapshots/
