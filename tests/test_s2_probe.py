@@ -866,9 +866,83 @@ def test_modern_probe_recognises_mandated_error_and_stops_the_walk(tmp_path, mon
     assert [c["method"] for c in captures if c["ip"] == "1.2.3.4"] == ["MODERN"]
 
     _, _, sent_json = next(j for j in client.sent_json if j[1] == ALIVE_URL)
-    assert sent_json["method"] == "ping"  # never tools/call, resources/read, prompts/get
+    # never tools/call, resources/read, prompts/get - and no longer `ping`,
+    # which this revision removed entirely
+    assert sent_json["method"] == "server/discover"
     assert sent_json["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == (
-        config.MODERN_PROBE_IMPOSSIBLE_VERSION)
+        config.MCP_LATEST_REVISION)
+
+
+# The exact 200 body a live 2026-07-28 server (python-sdk v2 / mcp 2.0.0,
+# mcp-research/experiments/mcp-fingerprints/testmcp-2026) returns for the
+# probe's server/discover. Kept literal on purpose: the shapes the classifier
+# now keys on are `resultType`, `supportedVersions` and the RELOCATED
+# serverInfo, none of which the old HANDSHAKE check could see.
+MODERN_DISCOVER_200_BODY = json.dumps({
+    "jsonrpc": "2.0", "id": 1,
+    "result": {
+        "cacheScope": "private",
+        "capabilities": {"tools": {}},
+        "resultType": "complete",
+        "supportedVersions": ["2026-07-28"],
+        "ttlMs": 0,
+        "_meta": {"io.modelcontextprotocol/serverInfo": {
+            "name": "graveyard-testbed-2026", "version": ""}},
+    },
+})
+
+
+def test_modern_probe_recognises_discover_success_and_stops_the_walk(tmp_path, monkeypatch):
+    """The success path, which is the STRONGER evidence: a legitimate
+    server/discover that a compliant modern server simply answers."""
+    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
+    resolver = _alive_resolver()
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            200, {"content-type": "application/json"},
+            body=MODERN_DISCOVER_200_BODY.encode()),
+    })
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+    modern = next(c for c in captures if c["ip"] == "1.2.3.4" and c["method"] == "MODERN")
+
+    assert modern["tier"] == "high"
+    assert modern["supported_versions"] == ["2026-07-28"]
+    # the legacy ladder never runs, and no further path is tried
+    assert [c["method"] for c in captures if c["ip"] == "1.2.3.4"] == ["MODERN"]
+
+
+def test_modern_probe_sends_the_complete_meta_envelope_and_no_origin(tmp_path, monkeypatch):
+    """params._meta MUST carry protocolVersion AND clientCapabilities
+    (RequestMetaObject.required); omitting the latter draws -32602 before the
+    version is ever examined, which is what made the old probe useless. And NO
+    Origin: measured to draw a flat `403 Invalid Origin header` from a modern
+    server with DNS-rebinding protection and no allow-list, before any protocol
+    logic - the legacy POST/GET probes keep theirs deliberately."""
+    monkeypatch.setattr(config, "MODERN_PROBE_ENABLED", True)
+    resolver = _alive_resolver()
+    client = FakeClient({
+        ("POST", ALIVE_URL): FakeStreamResponse(
+            200, {"content-type": "application/json"},
+            body=MODERN_DISCOVER_200_BODY.encode()),
+    })
+
+    _run(tmp_path, resolver, client)
+
+    _, _, sent_json = next(j for j in client.sent_json if j[1] == ALIVE_URL)
+    meta = sent_json["params"]["_meta"]
+    assert meta["io.modelcontextprotocol/protocolVersion"] == config.MCP_LATEST_REVISION
+    assert meta["io.modelcontextprotocol/clientCapabilities"] == {}
+    assert meta["io.modelcontextprotocol/clientInfo"]["name"] == "dark-mcp-hosts"
+
+    _, _, sent_headers = next(h for h in client.sent_headers if h[1] == ALIVE_URL)
+    assert sent_headers["Mcp-Method"] == "server/discover"
+    assert sent_headers["MCP-Protocol-Version"] == config.MCP_LATEST_REVISION
+    assert "Origin" not in sent_headers
+    assert not any(k.lower() == "origin" for k in sent_headers)
+    # the identifying research User-Agent is never weakened
+    assert sent_headers["User-Agent"] == config.user_agent_for(CONTACT)
 
 
 def test_modern_probe_plain_404_falls_back_to_legacy_initialize(tmp_path, monkeypatch):

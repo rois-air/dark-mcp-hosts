@@ -26,14 +26,16 @@ own follow_redirects.
 
 Modern-era probe (T18): the 2026-07-28 protocol revision removed the
 initialize handshake, protocol-level sessions and the GET/SSE stream, so the
-legacy ladder above is structurally blind to a compliant modern server. Gated
-OFF by default (config.MODERN_PROBE_ENABLED) - derived from spec text alone
-and never lab-tested against a live implementation - _probe_modern sends a
-deliberately impossible MCP-Protocol-Version so a compliant server MUST
-reject it with a mandated JSON-RPC error BEFORE dispatching the method; that
-rejection is definitive MCP evidence and skips the legacy ladder for the
-path entirely. Anything else (a plain miss, or evidence not recognised as a
-modern-era mandated failure) falls through to the legacy ladder unchanged.
+legacy ladder above is structurally blind to a compliant modern server. The
+revision is stateless, so there is nothing to initiate and no reason for the
+probe to be a trick: _probe_modern makes the legitimate first request,
+`server/discover` at config.MCP_LATEST_REVISION with a complete `_meta`
+envelope and no Origin header. Both a 200 DiscoverResult and the revision's
+mandated JSON-RPC rejections are definitive MCP evidence and skip the legacy
+ladder for that path entirely; anything else (a plain miss, or a body not
+recognised as either) falls through to the legacy ladder unchanged. Gated OFF
+by default (config.MODERN_PROBE_ENABLED) - now a live-fire judgment call
+rather than an un-validated one; the gate's comment has the details.
 
 Target identity (T16): a "target" is one authority (a name, or a bare IP
 when no usable name exists) at one port - see darkhosts.adapters. Host
@@ -596,29 +598,84 @@ def _modern_error(status, payload):
     return error.get("code") in MODERN_ERROR_CODES_BY_STATUS.get(status, ())
 
 
+def _modern_discover_result(payload):
+    """The DiscoverResult of a successful modern-era `server/discover`, or None.
+
+    The era discriminator is `resultType`: Result.required == ["resultType"] in
+    2026-07-28 and in no earlier revision. `supportedVersions` and
+    `_meta["io.modelcontextprotocol/serverInfo"]` are the other two shapes
+    unique to a DiscoverResult - any one of them is enough, and those same three
+    keys are what s3_classify.capture_evidence tags MODERN_DISCOVER on.
+    """
+    if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
+        return None
+    result = payload.get("result")
+    if not isinstance(result, dict):
+        return None
+    meta = result.get("_meta")
+    if ("supportedVersions" in result or "resultType" in result
+            or (isinstance(meta, dict) and "io.modelcontextprotocol/serverInfo" in meta)):
+        return result
+    return None
+
+
 async def _probe_modern(client, url, user_agent, authority, bucket, host_header=None,
                         sni=None, insecure_client=None):
     """T18 existence probe for the 2026-07-28 revision, which removed
-    initialize/sessions/GET+SSE. Sends a deliberately impossible
-    MCP-Protocol-Version (config.MODERN_PROBE_IMPOSSIBLE_VERSION) so a
-    compliant server MUST reject with a mandated JSON-RPC error BEFORE it
-    ever dispatches the method 'ping' - never lists or calls a real tool.
-    NEVER SENT TO A REAL HOST while config.MODERN_PROBE_ENABLED is False:
-    derived from spec text alone, never validated against a live
-    implementation of the revision.
+    initialize/sessions/GET+SSE.
+
+    There is no handshake to initiate in this revision - it is stateless, every
+    request carries its own envelope - so the probe is not a trick, it is the
+    legitimate first request: `server/discover`. That is the only method a
+    server MUST implement, it exists precisely to report supported versions,
+    capabilities and identity before anything else is sent, and it lists
+    nothing, calls nothing and mutates nothing. It varies exactly ONE axis (a
+    real, supported version), so every outcome is interpretable:
+
+      200 + result.{resultType,supportedVersions,_meta.serverInfo}
+                       -> a live 2026-07-28-era server, its versions in hand
+      400 + -32022     -> modern-era server on other revisions (data.supported)
+      400 + -32020     -> modern-era server, our headers are wrong
+      400 + -32021     -> modern-era server demanding a client capability
+      404 + -32601     -> an MCP server, but not compliant with this revision
+      anything else    -> falls through to the legacy ladder unchanged
+
+    `params._meta` MUST carry BOTH io.modelcontextprotocol/protocolVersion and
+    io.modelcontextprotocol/clientCapabilities (RequestMetaObject.required in
+    the normative schema); omitting the latter is measured to draw a -32602
+    *before* the version is ever examined, which is what made the old
+    impossible-version trick have literally zero discriminating power - the
+    trick and its own control returned byte-identical errors. clientInfo is a
+    SHOULD and is honest identification, so it rides along.
+
+    NO Origin header, deliberately, and unlike every other probe in this
+    module: a 2026-07-28 server with DNS-rebinding protection and no configured
+    allow-list answers `403 Invalid Origin header` before any protocol logic
+    runs at all (measured against the testbed named on
+    config.MODERN_PROBE_ENABLED). The legacy POST/GET probes still send Origin
+    on purpose - see _origin_for - and that trade-off is unresolved there.
+
+    Validated end to end against a live implementation of the revision; see
+    config.MODERN_PROBE_ENABLED for the testbed, and for why the gate is still
+    False regardless. Never lists and never calls a tool.
     """
-    version = config.MODERN_PROBE_IMPOSSIBLE_VERSION
+    version = config.MCP_LATEST_REVISION
+    method = "server/discover"
     request = {
-        "jsonrpc": "2.0", "id": 1, "method": "ping",
-        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": version}},
+        "jsonrpc": "2.0", "id": 1, "method": method,
+        "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {
+                "name": "dark-mcp-hosts", "version": "1.0"},
+        }},
     }
     headers = {
         "Content-Type": "application/json",
-        "Accept": "application/json",
+        "Accept": "application/json, text/event-stream",
         "User-Agent": user_agent,
-        "Origin": _origin_for(host_header, authority),
         "MCP-Protocol-Version": version,
-        "Mcp-Method": "ping",
+        "Mcp-Method": method,
     }
     kw = _req_kwargs(headers, host_header, sni)
 
@@ -643,12 +700,20 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
         except (json.JSONDecodeError, ValueError):
             payload = None
 
-    modern_evidence = _modern_error(status, payload)
+    # Both outcomes are modern evidence: the success shape is the STRONGER of
+    # the two (an unauthenticated, callable server that named its own versions),
+    # the mandated errors remain proof for servers that reject us.
+    discover = _modern_discover_result(payload)
+    modern_evidence = discover is not None or _modern_error(status, payload)
     supported_versions = None
-    if modern_evidence:
+    if discover is not None:
+        supported = discover.get("supportedVersions")
+        if isinstance(supported, list) and supported:
+            supported_versions = supported
+    elif modern_evidence:
         data = payload.get("error", {}).get("data")
         if isinstance(data, dict):
-            supported_versions = data.get("supported") or data.get("supportedVersions")
+            supported_versions = data.get("supported")
 
     return {
         "layer_reached": "http", "http_status": status,
