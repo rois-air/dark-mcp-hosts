@@ -34,7 +34,8 @@ def _spy_stage_runs(monkeypatch):
 
 
 def test_dry_run_produces_output_offline(monkeypatch, tmp_path):
-    _patch_stage_files(monkeypatch, tmp_path)
+    dryrun = tmp_path / "dryrun"
+    monkeypatch.setattr(config, "DRYRUN_DIR", str(dryrun))
 
     def _boom_client_init(*a, **k):
         raise AssertionError("dry-run must never construct a real httpx.AsyncClient")
@@ -47,15 +48,14 @@ def test_dry_run_produces_output_offline(monkeypatch, tmp_path):
 
     cli.main(["--dry-run"])
 
-    candidates = read_stage(config.STAGE_FILES["06"])
+    candidates = read_stage(str(dryrun / "candidates.json"))
     assert "header" in candidates
     assert len(candidates["candidates"]) == 2
     statuses = {c["resolution_status"] for c in candidates["candidates"]}
     assert "ALIVE_MCP" in statuses
     assert "DANGLING_CNAME" in statuses
 
-    csv_path = config.STAGE_FILES["06"].replace(".json", ".csv")
-    with open(csv_path) as f:
+    with open(dryrun / "candidates.csv") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == 2
     targets = [r["target"] for r in rows]
@@ -65,6 +65,30 @@ def test_dry_run_produces_output_offline(monkeypatch, tmp_path):
     dark_row = next(r for r in rows if r["resolution_status"] == "DANGLING_CNAME")
     assert dark_row["verdict_takeoverable"] == "True"
     assert dark_row["llm_priority"] == "high"
+
+
+def test_dry_run_never_touches_the_live_cache(monkeypatch, tmp_path):
+    # Regression: a dry-run once defaulted stages 2-6 to config.STAGE_FILES and
+    # so appended fixture rows to the frozen 02_captures.jsonl census / overwrote
+    # real state. It must now write ONLY under DRYRUN_DIR and leave every live
+    # pipeline file untouched (here: non-existent, so "touched" == "created").
+    live = tmp_path / "live"
+    live.mkdir()
+    for key, name in [
+        ("01", "01_seed.json"), ("02", "02_captures.jsonl"), ("03", "03_state.json"),
+        ("04", "04_verdicts.json"), ("05", "05_llm.json"), ("06", "candidates.json"),
+    ]:
+        monkeypatch.setitem(config.STAGE_FILES, key, str(live / name))
+    monkeypatch.setattr(config, "SEED_STATS_FILE", str(live / "01_seed_stats.json"))
+    monkeypatch.setattr(config, "DRYRUN_DIR", str(tmp_path / "dryrun"))
+
+    cli.main(["--dry-run"])
+
+    # No live pipeline file was created, and config was restored afterwards.
+    assert list(live.iterdir()) == []
+    assert config.STAGE_FILES["02"] == str(live / "02_captures.jsonl")
+    # ...while the dry-run output landed under DRYRUN_DIR and is inspectable.
+    assert (tmp_path / "dryrun" / "candidates.csv").exists()
 
 
 def test_missing_contact_on_live_stage_errors_before_any_run(monkeypatch, tmp_path, capsys):

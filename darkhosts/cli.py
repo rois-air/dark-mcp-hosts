@@ -11,6 +11,7 @@ import gzip
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -278,12 +279,34 @@ def main(argv=None):
     stages = _stages_to_run(args)
 
     if args.dry_run:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            seed_path = os.path.join(tmpdir, "dry_run_seed.json.gz")
-            _write_dry_run_seed(seed_path)
-            seams = _dry_run_seams(seed_path)
-            _execute(stages, seams["contact"], seed_path, args.force, seams,
-                     drop_honeypots=args.drop_honeypots)
+        # A dry-run must NEVER touch the live data/ or out/ cache. Every stage's
+        # input/output is redirected into a dedicated, gitignored dryrun/ dir -
+        # not just the seed. Previously stages 2-6 defaulted to config.STAGE_FILES,
+        # so a dry-run appended fixture rows to the frozen 02_captures.jsonl census
+        # and overwrote real state/verdicts (which is how that census was lost).
+        # The dir persists after the run (per CLAUDE.md, dry-run output is meant to
+        # be inspected) but is wiped fresh at the start of each run so the resume
+        # check starts clean and the output is exactly this run's.
+        dryrun_dir = config.DRYRUN_DIR
+        shutil.rmtree(dryrun_dir, ignore_errors=True)
+        os.makedirs(dryrun_dir, exist_ok=True)
+        orig_stage_files = config.STAGE_FILES
+        orig_seed_stats = config.SEED_STATS_FILE
+        config.STAGE_FILES = {
+            k: os.path.join(dryrun_dir, os.path.basename(v))
+            for k, v in orig_stage_files.items()
+        }
+        config.SEED_STATS_FILE = os.path.join(dryrun_dir, os.path.basename(orig_seed_stats))
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                seed_path = os.path.join(tmpdir, "dry_run_seed.json.gz")
+                _write_dry_run_seed(seed_path)
+                seams = _dry_run_seams(seed_path)
+                _execute(_stages_to_run(args), seams["contact"], seed_path,
+                         args.force, seams, drop_honeypots=args.drop_honeypots)
+        finally:
+            config.STAGE_FILES = orig_stage_files
+            config.SEED_STATS_FILE = orig_seed_stats
         return
 
     contact, seed = args.contact, args.seed

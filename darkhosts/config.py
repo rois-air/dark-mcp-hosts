@@ -6,6 +6,11 @@ import pathlib
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 DATA_DIR = str(BASE_DIR / "data")
 OUT_DIR = str(BASE_DIR / "out")
+# --dry-run writes every stage's output here instead of DATA_DIR/OUT_DIR, so a
+# dry-run can never read or clobber the live pipeline cache (the frozen census
+# lives in DATA_DIR). Persisted between runs for inspection; wiped fresh at the
+# start of each dry-run.
+DRYRUN_DIR = str(BASE_DIR / "dryrun")
 
 STAGE_FILES = {
     "01": os.path.join(DATA_DIR, "01_seed.json"),
