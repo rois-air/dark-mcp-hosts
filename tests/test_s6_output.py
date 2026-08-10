@@ -1,15 +1,19 @@
 import csv
 from datetime import datetime, timezone
 
+from darkhosts import config
 from darkhosts.stages import s6_output
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
 
-def _state(host, port, status, mcp_state=None):
+def _state(host, port, status, mcp_state=None, protocol_version=None,
+           protocol_version_source=None):
     return {
         "target_id": f"{host}:{port}", "host": host, "port": port,
         "resolution_status": status, "evidence": {"reason": "test"},
         "mcp_state": mcp_state,
+        "protocol_version": protocol_version,
+        "protocol_version_source": protocol_version_source,
     }
 
 
@@ -298,3 +302,42 @@ def test_source_coverage_reports_targets_unique_and_mcp_positive_rate(tmp_path):
     # 1 of shodan's 2 targets (shodan-only) is MCP-positive
     assert coverage["shodan"]["mcp_positive_rate"] == 0.5
     assert coverage["crtsh"]["mcp_positive_rate"] == 0.0
+
+
+def test_protocol_version_reaches_the_final_output_and_run_header(tmp_path):
+    """The version was measured at stage 2 and read at stage 3; it is only
+    delivered if it survives the stage-6 join. Split by what it proves: a reply
+    below the offer is that server's own ceiling, one at the offer is a floor."""
+    state = [
+        _state("old.example.com", 443, "ALIVE_MCP", "MCP_OPEN",
+               protocol_version="2024-11-05", protocol_version_source="handshake"),
+        _state("new.example.com", 443, "ALIVE_MCP", "MCP_OPEN",
+               protocol_version=config.MCP_OFFER_VERSION,
+               protocol_version_source="handshake"),
+        _state("hdr.example.com", 443, "ALIVE_NOT_MCP", "MCP_ENDPOINT_PROBE_FAILED",
+               protocol_version="2025-06-18", protocol_version_source="response_header"),
+        _state("mute.example.com", 443, "ALIVE_NOT_MCP", "NOT_MCP_UNVERIFIED"),
+    ]
+    paths = _setup(tmp_path, state)
+    output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    written = read_stage(str(output_path))
+    by_target = {c["target"]: c for c in written["candidates"]}
+    assert by_target["old.example.com:443"]["protocol_version"] == "2024-11-05"
+    assert by_target["old.example.com:443"]["protocol_version_source"] == "handshake"
+    assert by_target["mute.example.com:443"]["protocol_version"] is None
+
+    versions = written["header"]["protocol_versions"]
+    assert versions["offered"] == config.MCP_OFFER_VERSION
+    # a real fallback: this server cannot do what we offered
+    assert versions["fallback_to_older"] == {"2024-11-05": 1, "2025-06-18": 1}
+    # a floor only: "supports the newest", nothing more
+    assert versions["at_or_above_offer"] == {config.MCP_OFFER_VERSION: 1}
+    assert versions["unknown"] == 1
+    assert written["header"]["config"]["mcp_offer_version"] == config.MCP_OFFER_VERSION
+
+    with open(csv_path, newline="") as f:
+        rows = {r["target"]: r for r in csv.DictReader(f)}
+    assert rows["old.example.com:443"]["protocol_version"] == "2024-11-05"
+    assert rows["hdr.example.com:443"]["protocol_version_source"] == "response_header"
+    assert rows["mute.example.com:443"]["protocol_version"] == ""

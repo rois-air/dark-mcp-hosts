@@ -23,7 +23,7 @@ target with none on record) - target_id is the real identity from here on.
 """
 import csv
 import os
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from .. import config
@@ -36,6 +36,7 @@ CSV_FIELDS = [
     "target", "ip", "port", "hosts", "resolution_status", "judged_host",
     "verdict_takeoverable", "verdict_method", "verdict_platform", "verdict_confidence",
     "llm_is_plausibly_mcp", "llm_priority", "llm_one_line_verdict",
+    "protocol_version", "protocol_version_source",
     "observed_at", "days_since_last_seen",
 ]
 
@@ -124,6 +125,8 @@ def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, no
         "resolution_status": record["resolution_status"],
         "liveness": record.get("liveness"),
         "mcp_state": record.get("mcp_state"),
+        "protocol_version": record.get("protocol_version"),
+        "protocol_version_source": record.get("protocol_version_source"),
         "evidence": record.get("evidence"),
         "sources": (seed_record or {}).get("sources", []),
         "verdict": rep["verdict"] if rep else None,
@@ -161,9 +164,36 @@ def _csv_row(candidate):
         "llm_is_plausibly_mcp": llm.get("is_plausibly_mcp", ""),
         "llm_priority": llm.get("priority", ""),
         "llm_one_line_verdict": llm.get("one_line_verdict", ""),
+        "protocol_version": candidate.get("protocol_version") or "",
+        "protocol_version_source": candidate.get("protocol_version_source") or "",
         "observed_at": candidate["observed_at"] or "",
         "days_since_last_seen": candidate["days_since_last_seen"]
         if candidate["days_since_last_seen"] is not None else "",
+    }
+
+
+def _protocol_versions(candidates):
+    """Run-level version census, split by what the number actually proves.
+
+    The probe offers config.MCP_OFFER_VERSION (the newest revision that still
+    has an initialize), and a server answers `SUPPORTED.includes(offered) ?
+    offered : LATEST`. So a reply BELOW the offer is that server's own ceiling -
+    a real fallback - while a reply AT the offer is only a floor ("supports the
+    newest", nothing more). Averaging the two together is what made the old
+    census read as an ecosystem stuck on 2025-03-26, so they are never summed.
+    """
+    fallback, at_offer = Counter(), Counter()
+    for c in candidates:
+        version = c.get("protocol_version")
+        if not version:
+            continue
+        bucket = fallback if version < config.MCP_OFFER_VERSION else at_offer
+        bucket[version] += 1
+    return {
+        "offered": config.MCP_OFFER_VERSION,
+        "fallback_to_older": dict(sorted(fallback.items())),
+        "at_or_above_offer": dict(sorted(at_offer.items())),
+        "unknown": sum(1 for c in candidates if not c.get("protocol_version")),
     }
 
 
@@ -239,12 +269,16 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
             "contact": contact,
             "http_rate_limit": config.HTTP_RATE_LIMIT,
             "per_host_delay": config.PER_HOST_DELAY,
+            "mcp_offer_version": config.MCP_OFFER_VERSION,
         },
         # The seed's own Shodan observation window bounds every honest darkness
         # claim: a target can never be truthfully reported as dark for longer
         # than this window is wide (T13).
         "seed_observation_window": _seed_observation_window(seed),
         "source_coverage": _source_coverage(candidates),
+        # The version census, and the offer it was measured against - a
+        # reply below the offer is a ceiling, one at it is only a floor.
+        "protocol_versions": _protocol_versions(candidates),
         "funnel": {
             "seed_targets": len(seed),
             # T20: counted and excluded during stage 1, surfaced here so a
