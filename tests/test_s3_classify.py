@@ -343,6 +343,134 @@ def test_legacy_post_with_same_error_code_is_not_reinterpreted():
     assert "MODERN_ERROR" not in s3_classify.capture_evidence(legacy)
 
 
+# ---- T18: the modern-era server/discover SUCCESS shape ------------------
+#
+# The literal 200 body a live 2026-07-28 server returns to the probe's
+# server/discover (python-sdk v2 / mcp 2.0.0, testbed
+# mcp-research/experiments/mcp-fingerprints/testmcp-2026). Before this shape was
+# taught to the classifier it graded as MCP_ENDPOINT_PROBE_FAILED with no
+# version and no attribution: HANDSHAKE looks for `serverInfo`/`protocolVersion`
+# at the top of `result`, and in this revision serverInfo moved under
+# `result._meta` and the version field is `supportedVersions`, plural.
+MODERN_DISCOVER_200 = (
+    '{"jsonrpc":"2.0","id":1,"result":{"cacheScope":"private",'
+    '"capabilities":{"tools":{}},"resultType":"complete",'
+    '"supportedVersions":["2026-07-28"],"ttlMs":0,'
+    '"_meta":{"io.modelcontextprotocol/serverInfo":'
+    '{"name":"graveyard-testbed-2026","version":""}}}}')
+
+
+def test_modern_discover_success_is_mcp_open_with_version_and_attribution(tmp_path):
+    in_path = tmp_path / "02_captures.jsonl"
+    discover = _capture("1.2.3.43", 443, "modern3.example.com", "/mcp", "MODERN",
+                         layer_reached="http", http_status=200,
+                         headers={"content-type": "application/json"},
+                         body_snippet=MODERN_DISCOVER_200)
+    discover["supported_versions"] = ["2026-07-28"]
+    _write_captures(in_path, [discover])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "modern3.example.com")
+    # an unauthenticated server/discover success IS an open, callable MCP
+    # server - no new state, MCP_OPEN already means exactly that
+    assert rec["mcp_state"] == "MCP_OPEN"
+    assert rec["protocol_version"] == "2026-07-28"
+    # highest-confidence source, and the only one with no ceiling/floor caveat:
+    # the list is the server's declared capability, not a negotiated value
+    assert rec["protocol_version_source"] == "discover"
+    assert rec["modern_supported_versions"] == ["2026-07-28"]
+    # the server telling us its own name beats any header fingerprint; the
+    # empty version string is dropped rather than appended
+    assert rec["framework"] == "graveyard-testbed-2026"
+
+
+def test_modern_discover_evidence_tag_and_endpoint_proof():
+    discover = _capture("1.2.3.43", 443, "modern3.example.com", "/mcp", "MODERN",
+                         layer_reached="http", http_status=200,
+                         headers={"content-type": "application/json"},
+                         body_snippet=MODERN_DISCOVER_200)
+    ev = s3_classify.capture_evidence(discover)
+    assert "MODERN_DISCOVER" in ev
+    assert s3_classify.endpoint_proof(ev)
+
+
+def test_modern_discover_supported_versions_readable_from_the_body_alone(tmp_path):
+    """No `supported_versions` side-channel field on the capture - the list is
+    still recovered from result.supportedVersions in the body."""
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("1.2.3.44", 443, "modern4.example.com", "/mcp", "MODERN",
+                  layer_reached="http", http_status=200,
+                  headers={"content-type": "application/json"},
+                  body_snippet=MODERN_DISCOVER_200),
+    ])
+
+    rec = _target(s3_classify.run(input_path=str(in_path),
+                                   output_path=str(tmp_path / "03.json")),
+                   "modern4.example.com")
+    assert rec["modern_supported_versions"] == ["2026-07-28"]
+
+
+def test_legacy_capture_with_discover_body_is_not_reinterpreted():
+    """The legacy-reinterpretation guard, same as MODERN_ERROR's: the identical
+    body on a non-MODERN capture must not become modern-era evidence, or the
+    frozen golden baseline could be silently redefined."""
+    legacy = _capture("1.2.3.45", 443, "legacy2.example.com", "/mcp", "POST",
+                       layer_reached="http", http_status=200,
+                       headers={"content-type": "application/json"},
+                       body_snippet=MODERN_DISCOVER_200)
+    ev = s3_classify.capture_evidence(legacy)
+    assert "MODERN_DISCOVER" not in ev
+    assert s3_classify.classify_mcp_state([legacy]) != "MCP_OPEN"
+
+
+def test_modern_32022_names_the_servers_real_supported_versions(tmp_path):
+    """The measured live -32022: error.data carries both `supported` and
+    `requested`. Still definitive modern evidence, and it still names the
+    versions - the fallback when the server won't answer our offer."""
+    in_path = tmp_path / "02_captures.jsonl"
+    modern = _capture("1.2.3.46", 443, "modern5.example.com", "/mcp", "MODERN",
+                       layer_reached="http", http_status=400,
+                       headers={"content-type": "application/json"},
+                       body_snippet='{"jsonrpc":"2.0","id":1,"error":{"code":-32022,'
+                                    '"message":"Unsupported protocol version",'
+                                    '"data":{"supported":["2026-07-28"],'
+                                    '"requested":"2099-12-31"}}}')
+    modern["supported_versions"] = ["2026-07-28"]
+    _write_captures(in_path, [modern])
+
+    rec = _target(s3_classify.run(input_path=str(in_path),
+                                   output_path=str(tmp_path / "03.json")),
+                   "modern5.example.com")
+    assert rec["mcp_state"] in s3_classify.MCP_POSITIVE_STATES
+    assert rec["modern_supported_versions"] == ["2026-07-28"]
+
+
+def test_modern_32021_missing_client_capability_is_mcp_positive(tmp_path):
+    """-32021 MISSING_REQUIRED_CLIENT_CAPABILITY: only a 2026-07-28 server can
+    emit it, so it is definitive modern evidence even though it means the
+    server refused the request."""
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("1.2.3.47", 443, "modern6.example.com", "/mcp", "MODERN",
+                  layer_reached="http", http_status=400,
+                  headers={"content-type": "application/json"},
+                  body_snippet='{"jsonrpc":"2.0","id":1,"error":{"code":-32021,'
+                               '"message":"Missing required client capability",'
+                               '"data":{"requiredCapabilities":["elicitation"]}}}'),
+    ])
+
+    rec = _target(s3_classify.run(input_path=str(in_path),
+                                   output_path=str(tmp_path / "03.json")),
+                   "modern6.example.com")
+    assert rec["mcp_state"] in s3_classify.MCP_POSITIVE_STATES
+    assert "MODERN_ERROR" in s3_classify.capture_evidence(
+        _capture("1.2.3.47", 443, "modern6.example.com", "/mcp", "MODERN",
+                  layer_reached="http", http_status=400,
+                  body_snippet='{"jsonrpc":"2.0","id":1,"error":{"code":-32021,'
+                               '"message":"Missing required client capability"}}'))
+
+
 def test_rerun_on_same_captures_yields_identical_output(tmp_path):
     in_path = tmp_path / "02_captures.jsonl"
     _write_captures(in_path, [

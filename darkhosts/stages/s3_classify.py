@@ -106,14 +106,22 @@ CORS_TOKENS = ("mcp-session-id", "mcp-protocol-version")
 # golden-fixture targets (T12's frozen 58,448-capture baseline has no
 # MODERN-method captures, so this is a no-op over it by construction).
 MODERN_ERROR_CODES_BY_STATUS = {
-    400: (-32020, -32022),  # HeaderMismatch, UnsupportedProtocolVersionError
+    400: (-32020, -32021, -32022),  # HeaderMismatch, MissingRequiredClientCapability,
+                                     # UnsupportedProtocolVersionError
     404: (-32601,),          # unimplemented method - the JSON-RPC body is what
                               # distinguishes this from a legacy HTTP+SSE 404
 }
 
+# T18: the keys unique to a 2026-07-28 DiscoverResult. `resultType` is the
+# single best era discriminator (Result.required == ["resultType"] in this
+# revision and in no earlier one); `supportedVersions` and the relocated
+# serverInfo are the other two. Same MODERN-method gate as the error codes.
+MODERN_DISCOVER_SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
+
 # ENDPOINT_PROOF: this exact URL is an MCP endpoint. CORS is deliberately
 # excluded - it only proves the deployment speaks MCP *somewhere*.
-PROOF = {"HANDSHAKE", "SESSION_HDR", "PROTO_HDR", "JSONRPC", "MCPTEXT", "DISABLED", "MODERN_ERROR"}
+PROOF = {"HANDSHAKE", "SESSION_HDR", "PROTO_HDR", "JSONRPC", "MCPTEXT", "DISABLED",
+         "MODERN_ERROR", "MODERN_DISCOVER"}
 
 
 def _headers_lower(c):
@@ -143,6 +151,41 @@ def _sse_docs(body):
     return out
 
 
+def _discover_result(doc):
+    """The DiscoverResult inside a JSON-RPC doc, or None.
+
+    T18. A successful 2026-07-28 `server/discover` reply carries none of the
+    keys HANDSHAKE looks for: `serverInfo` moved to
+    `result._meta["io.modelcontextprotocol/serverInfo"]` and the version field
+    is `supportedVersions`, plural, so the strongest positive evidence the
+    protocol can produce used to classify as MCP_ENDPOINT_PROBE_FAILED. Any one
+    of the three era-unique keys identifies the shape."""
+    if not isinstance(doc, dict) or doc.get("jsonrpc") != "2.0":
+        return None
+    r = doc.get("result")
+    if not isinstance(r, dict):
+        return None
+    meta = r.get("_meta")
+    if ("supportedVersions" in r or "resultType" in r
+            or (isinstance(meta, dict) and MODERN_DISCOVER_SERVER_INFO_KEY in meta)):
+        return r
+    return None
+
+
+def _discover_results(captures):
+    """(capture, DiscoverResult) for every modern-era discover success, in
+    capture order. Not gated on method=="MODERN": unlike the mandated error
+    codes, which a legacy server can emit for unrelated reasons, these three
+    keys exist in no revision before 2026-07-28, so the shape is self-gating."""
+    for c in captures:
+        if c.get("layer_reached") != "http":
+            continue
+        for d in _sse_docs(c.get("body_snippet") or ""):
+            r = _discover_result(d)
+            if r is not None:
+                yield c, r
+
+
 def capture_evidence(c):
     """Per-capture evidence primitives, as a set of tags. Verbatim port of the
     reference ev(). Non-HTTP captures short-circuit to a single connectivity
@@ -167,6 +210,12 @@ def capture_evidence(c):
             r = d.get("result")
             if isinstance(r, dict) and ("serverInfo" in r or "protocolVersion" in r):
                 E.add("HANDSHAKE")
+            # T18: the modern-era equivalent of HANDSHAKE. Gated on
+            # method=="MODERN" for the same reason MODERN_ERROR is - a legacy
+            # capture must never be reinterpreted as modern-era evidence, which
+            # would silently redefine frozen golden-fixture targets.
+            if c.get("method") == "MODERN" and _discover_result(d) is not None:
+                E.add("MODERN_DISCOVER")
             er = d.get("error")
             if isinstance(er, dict):
                 if (c.get("method") == "MODERN"
@@ -213,7 +262,10 @@ def classify_mcp_state(captures):
         U |= e
     http = [(c, e) for c, e in ce if c["layer_reached"] == "http"]
 
-    if "HANDSHAKE" in U:
+    # T18: MODERN_DISCOVER needs no state of its own - an unauthenticated
+    # `server/discover` success IS an open, callable MCP server, which is
+    # exactly what MCP_OPEN means.
+    if U & {"HANDSHAKE", "MODERN_DISCOVER"}:
         return "MCP_OPEN"
     if any("SESSION_HDR" in e and c["http_status"] and 200 <= c["http_status"] < 300 for c, e in ce):
         return "MCP_OPEN_UNCONFIRMED"
@@ -292,8 +344,18 @@ def extract_oauth_info(captures):
 def extract_protocol_version(captures):
     """The protocol revision this target actually runs, and where it was read.
 
-    Two sources, in confidence order:
+    Three sources, in confidence order:
 
+      "discover"        - `result.supportedVersions` from a 2026-07-28
+                          `server/discover` reply, reported as max(list). The
+                          highest-confidence source there is, and the ONLY one
+                          needing no ceiling/floor caveat: the list is the
+                          server's exact declared capability, not the outcome of
+                          a negotiation against whatever we happened to offer,
+                          so there is no offer artifact to reason about. (The
+                          full list is kept separately - see
+                          extract_modern_supported_versions - because this field
+                          is a single string by contract.)
       "handshake"       - `result.protocolVersion` from an initialize reply. The
                           only authoritative read. Since the probe offers
                           config.MCP_OFFER_VERSION (the newest revision that has
@@ -305,8 +367,12 @@ def extract_protocol_version(captures):
                           unprompted. Exact and free, but it is whatever the
                           server chose to advertise, not a negotiated answer.
 
-    Returns (version, source), both None when neither is present.
+    Returns (version, source), all None when none is present.
     """
+    for _, r in _discover_results(captures):
+        versions = [v for v in (r.get("supportedVersions") or []) if isinstance(v, str)]
+        if versions:
+            return max(versions), "discover"
     for c in captures:
         if c.get("layer_reached") != "http":
             continue
@@ -324,19 +390,44 @@ def extract_protocol_version(captures):
 
 
 def extract_modern_supported_versions(captures):
-    """First supported-version list a MODERN-probe capture recorded (T18) -
-    the server's own answer to the deliberately-impossible protocol version,
-    read at zero extra requests since s2_probe already stashed it on the
-    capture record when it recognised the rejection."""
+    """The server's own list of supported protocol revisions (T18).
+
+    Two shapes, both from the modern probe's one `server/discover` request:
+    `result.supportedVersions` on a 200, and `error.data.supported` on a 400 +
+    -32022. s2_probe parses whichever it got and stashes it on the capture at
+    probe time, so the stashed value is preferred and costs nothing; the body is
+    re-read as a fallback for captures written before that (or by anything that
+    records a body without the side-channel field)."""
     for c in captures:
         if c.get("method") == "MODERN" and c.get("supported_versions"):
             return c["supported_versions"]
+    for _, r in _discover_results(captures):
+        versions = [v for v in (r.get("supportedVersions") or []) if isinstance(v, str)]
+        if versions:
+            return versions
     return None
 
 
 def detect_framework(captures):
     """Header/body signature fingerprint - an SDK/framework attribution, not
-    an MCP-state decision."""
+    an MCP-state decision.
+
+    T18 first: a 2026-07-28 `server/discover` result carries the server's own
+    `_meta["io.modelcontextprotocol/serverInfo"]` with a name and a version.
+    That is the server telling us what it is, so it outranks every header
+    guess below it - `version` is appended only when non-empty (the reference
+    python-sdk v2 testbed reports `""`)."""
+    for _, r in _discover_results(captures):
+        info = (r.get("_meta") or {}).get(MODERN_DISCOVER_SERVER_INFO_KEY)
+        if not isinstance(info, dict):
+            continue
+        name = info.get("name")
+        if not isinstance(name, str) or not name:
+            continue
+        version = info.get("version")
+        if isinstance(version, str) and version:
+            return f"{name} {version}"
+        return name
     for c in captures:
         if c.get("layer_reached") != "http":
             continue
