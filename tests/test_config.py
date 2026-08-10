@@ -11,10 +11,12 @@ def test_no_default_contact_or_user_agent_exists():
     assert not hasattr(config, "USER_AGENT")
 
 
-def test_user_agent_for_identifies_research_and_contact():
+def test_user_agent_for_identifies_research_without_leaking_contact():
     ua = config.user_agent_for("team@example.org")
     assert "research" in ua
-    assert "team@example.org" in ua
+    # The contact address must NOT ride along in the header (privacy).
+    assert "team@example.org" not in ua
+    assert "@" not in ua
 
 
 @pytest.mark.parametrize("bad", [None, "", "nobody", "  "])

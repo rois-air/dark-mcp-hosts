@@ -27,19 +27,23 @@ STAGE_FILES = {
 # Optional input: stage 6 reads it if present, defaults to 0 otherwise.
 SEED_STATS_FILE = os.path.join(DATA_DIR, "01_seed_stats.json")
 
-USER_AGENT_TEMPLATE = (
-    "dark-mcp-hosts/1.0 (+security research; contact: {contact})"
-)
+# The scan identifies itself as non-malicious research but does NOT broadcast
+# the contact address: embedding it would spray a personal/team email across
+# thousands of third-party server logs. --contact is still required (below) and
+# used for the operator record + RDAP, just never put on the wire in the UA.
+USER_AGENT_TEMPLATE = "mcp-research-scan/1.0 (+non-malicious security research)"
 
 # No default contact address and no module-level USER_AGENT: a placeholder
-# default would let a stage identify this research with an address nobody
-# reads. --contact is the only way to build a User-Agent.
+# default would let a stage run without --contact ever being supplied.
+# --contact remains mandatory even though it no longer appears in the UA.
 
 
 def user_agent_for(contact: str) -> str:
+    # contact is still validated (the CLI precondition depends on it) but is
+    # intentionally NOT interpolated into the returned header.
     if not contact or "@" not in contact:
         raise ValueError(f"contact must be a reachable address, got {contact!r}")
-    return USER_AGENT_TEMPLATE.format(contact=contact)
+    return USER_AGENT_TEMPLATE
 
 
 def shodan_download_credit_cost(result_count: int) -> int:
