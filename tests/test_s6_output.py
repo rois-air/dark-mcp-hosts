@@ -7,13 +7,14 @@ from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
 
 def _state(host, port, status, mcp_state=None, protocol_version=None,
-           protocol_version_source=None):
+           protocol_version_source=None, modern_supported_versions=None):
     return {
         "target_id": f"{host}:{port}", "host": host, "port": port,
         "resolution_status": status, "evidence": {"reason": "test"},
         "mcp_state": mcp_state,
         "protocol_version": protocol_version,
         "protocol_version_source": protocol_version_source,
+        "modern_supported_versions": modern_supported_versions,
     }
 
 
@@ -341,3 +342,27 @@ def test_protocol_version_reaches_the_final_output_and_run_header(tmp_path):
     assert rows["old.example.com:443"]["protocol_version"] == "2024-11-05"
     assert rows["hdr.example.com:443"]["protocol_version_source"] == "response_header"
     assert rows["mute.example.com:443"]["protocol_version"] == ""
+
+
+def test_modern_discover_version_and_supported_list_reach_the_output(tmp_path):
+    """T18. `discover` is a third protocol_version_source and must not be
+    filtered by anything expecting only handshake/response_header. And
+    modern_supported_versions - the LIST, which a single-string field cannot
+    hold - was computed at stage 3 and dropped at the stage-6 join."""
+    state = [
+        _state("modern.example.com", 443, "ALIVE_MCP", "MCP_OPEN",
+               protocol_version=config.MCP_LATEST_REVISION,
+               protocol_version_source="discover",
+               modern_supported_versions=[config.MCP_LATEST_REVISION]),
+    ]
+    paths = _setup(tmp_path, state)
+    output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    cand = read_stage(str(output_path))["candidates"][0]
+    assert cand["protocol_version"] == config.MCP_LATEST_REVISION
+    assert cand["protocol_version_source"] == "discover"
+    assert cand["modern_supported_versions"] == [config.MCP_LATEST_REVISION]
+
+    with open(csv_path, newline="") as f:
+        row = next(iter(csv.DictReader(f)))
+    assert row["protocol_version_source"] == "discover"

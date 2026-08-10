@@ -126,7 +126,14 @@ def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, no
         "liveness": record.get("liveness"),
         "mcp_state": record.get("mcp_state"),
         "protocol_version": record.get("protocol_version"),
+        # "handshake" | "response_header" | "discover" (T18). Deliberately not
+        # whitelisted anywhere - carried through verbatim and only displayed.
         "protocol_version_source": record.get("protocol_version_source"),
+        # T18: the modern era reports a LIST of supported revisions instead of
+        # one negotiated value, so protocol_version (a single string, by CSV
+        # contract) cannot hold it. Carried here so the full list survives into
+        # the JSON output instead of being computed in stage 3 and dropped.
+        "modern_supported_versions": record.get("modern_supported_versions"),
         "evidence": record.get("evidence"),
         "sources": (seed_record or {}).get("sources", []),
         "verdict": rep["verdict"] if rep else None,
