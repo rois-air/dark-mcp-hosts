@@ -319,7 +319,21 @@
         "queries.web_vhost - the `web` (hostname-keyed) dataset is still entirely unmeasured, and is the structural fix for name-gated MCP mounts that an IP-keyed crawl cannot see.",
         "The DEFERRED /messages and /sse path terms - but size them by ASN FIRST, since the /mcp lesson is that a path population can be 99.97% one provider.",
         "host.services.labels: \"AI\" appears 878 times in this pull; excluded from the query by decision, never sized."
-      ]
+      ],
+      "PULLED_AND_MEASURED_2026_08_12": {
+        "query": "host.services.endpoints: (http.body: \"jsonrpc\" and http.body: \"event-stream\")",
+        "cost": "15 credits, 3 pages. Returned 261 records against an aggregate estimate of 260, and 261 < the 300 requested, so the population is COMPLETE - this term is exhausted, not capped.",
+        "precision_vs_the_existing_query": "105 of 261 hosts (40%) are classifier-confirmed endpoint_type=MCP, against 11.9% for the 7-term union. This single term is ~3.4x more precise than the whole existing query.",
+        "novelty": "158 of 261 hosts (61%) are NOT in the 4,239-host seed. Of those new hosts, 41 are classifier-confirmed MCP. Confirmed-MCP total moves 505 -> 546 (+8%).",
+        "what_it_matches": "The MCP SDK's own refusal of a bare GET: {\"jsonrpc\":\"2.0\",...,\"error\":{\"code\":-32600|-32000,\"message\":\"Not Acceptable: Client must accept text/event-stream\"}}. 242 of 318 signal-carrying responses are HTTP 406.",
+        "NOT_a_fleet": "Unlike the /mcp path population, ASNs are spread: Amazon 101, Hetzner 38, DigitalOcean 17, Tencent 15, STRLCAT 15, tail beyond. Diverse ownership, so the 40% precision is real and not one operator's deployment.",
+        "recommendation": "Adopt as a permanent 8th OR term. It is cheap, exhausted at 261 hosts, more precise than every existing term, and majority-novel.",
+        "THE_STRUCTURAL_CEILING_THIS_EXPOSES": {
+          "measured": "Of the endpoints carrying the jsonrpc+SSE signal, 277 are at path '/' and only 22 at '/mcp'. Same shape as the main seed (4,090 of 4,239 hosts carry evidence at '/').",
+          "meaning": "Recall is bounded by CENSYS'S CRAWL COVERAGE, not by our query. Censys mostly records '/', so a body/header search can only find MCP servers that leak MCP on their ROOT page. An MCP server mounted at /mcp behind an ordinary website at / is structurally invisible to any text term, no matter how well chosen.",
+          "consequence": "No further body-term cleverness closes the gap to Censys's 8,758 IPs. The remaining levers are: (a) the gated endpoint_type classifier - blocked by tier entitlement; (b) the `web` hostname-keyed dataset - still unmeasured; (c) our own stage-2 probe, which unlike Censys DOES request /mcp directly. (c) is the pipeline's actual advantage and the reason the probe ladder matters more than the seed query."
+        }
+      }
     },
     "method_note_worth_keeping": "Sampling a population and reading a GATED field out of the returned records is a legitimate way to measure what you cannot select on. 5 credits for 100 records bought the verdict on a 112k population."
   }
