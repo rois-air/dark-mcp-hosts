@@ -195,19 +195,17 @@ def _meta(rec):
     }
 
 
-def _usable_names(shodan_like):
-    """Every real, distinct vhost name for one Shodan record: hostnames plus
-    TLS cert SAN/CN names (MCP-Scanner's cert_names, already handling
-    Shodan's backslash-escaped SAN blob), uncapped - MAX_HOSTS_PER_IP caps
-    how many names get PROBED per IP, not how many are real. Junk (localhost,
-    wildcards, template braces), IP literals, and cloud-PTR-generic names
-    (they belong to the platform, not the deployer, and are never a
-    registrable-domain takeover - see s4_takeover's own suffix list) are
-    excluded so each survivor is a name someone could plausibly buy or claim.
+def filter_usable_names(candidates):
+    """The one name filter, shared by every adapter (T24 factored it out of
+    `_usable_names` so the Censys adapter could not fork a second copy of the
+    suffix lists). Takes raw name candidates from whatever source, returns the
+    distinct, order-preserving survivors: junk (localhost, wildcards, template
+    braces), IP literals and cloud-PTR-generic names (they belong to the
+    platform, not the deployer, and are never a registrable-domain takeover -
+    see s4_takeover's own suffix list) are dropped, so each survivor is a name
+    someone could plausibly buy or claim.
     """
-    mcp_scanner = mcp_scanner_bridge.load()
     names, seen = [], set()
-    candidates = list(shodan_like.get("hostnames") or []) + mcp_scanner.cert_names(shodan_like)
     for raw in candidates:
         name = (raw or "").strip().lower().rstrip(".")
         if not name or "." not in name or "*" in name or "{" in name:
@@ -221,6 +219,18 @@ def _usable_names(shodan_like):
         seen.add(name)
         names.append(name)
     return names
+
+
+def _usable_names(shodan_like):
+    """Every real, distinct vhost name for one Shodan record: hostnames plus
+    TLS cert SAN/CN names (MCP-Scanner's cert_names, already handling
+    Shodan's backslash-escaped SAN blob), uncapped - MAX_HOSTS_PER_IP caps
+    how many names get PROBED per IP, not how many are real.
+    """
+    mcp_scanner = mcp_scanner_bridge.load()
+    return filter_usable_names(
+        list(shodan_like.get("hostnames") or []) + mcp_scanner.cert_names(shodan_like)
+    )
 
 
 def shodan_export(path, drop_honeypots=True, stats=None):
@@ -311,6 +321,321 @@ def shodan_export(path, drop_honeypots=True, stats=None):
     )
     if stats is not None:
         stats["dropped_honeypots"] = dropped_honeypots
+    return targets
+
+
+# ---- Censys -----------------------------------------------------------
+
+# Provenance for sources[].query: the response-level union query the seed
+# export comes from, recorded verbatim. Every term is a RESPONSE condition -
+# a header key/value or a body term. There is deliberately no bare path term:
+# measured, one selects ~112,000 hosts with zero response-level MCP evidence,
+# so a path only ever carries meaning nested inside a response condition.
+# Like every other adapter, this is never issued from here - "fetch it
+# yourself, hand s1 the file".
+CENSYS_QUERY = (
+    'host.services.endpoints.http.headers: (key: "Mcp-Session-Id") or '
+    'host.services.endpoints.http.headers: (key: "Mcp-Protocol-Version") or '
+    'host.services.endpoints.http.headers: '
+    '(key: "Access-Control-Expose-Headers" and value: "mcp-session-id") or '
+    'host.services.endpoints.http.headers: '
+    '(key: "Access-Control-Allow-Headers" and value: "mcp-session-id") or '
+    'host.services.endpoints.http.body: "mcp-session-id" or '
+    'host.services.endpoints.http.body: "modelcontextprotocol"'
+)
+
+# Censys's OWN native MCP classification of an endpoint. It 401s "Not
+# entitled" as a search selector on our tier, so it is read out of returned
+# records and never built into a query.
+CENSYS_MCP_ENDPOINT_TYPE = "MCP"
+
+_CENSYS_MCP_HEADERS = ("mcp-session-id", "mcp-protocol-version")
+_CENSYS_CORS_HEADERS = ("access-control-expose-headers", "access-control-allow-headers")
+_CENSYS_BODY_TERMS = ("mcp-session-id", "modelcontextprotocol")
+
+
+def _censys_header_values(headers, name):
+    """`endpoint.http.headers` is a MAP, not a list, and its keys preserve the
+    casing the server sent - one real record carried both `Content-Length` and
+    `content-length`, and others send underscore-cased keys like
+    `x_content_type_options`. So: case-insensitive, and `_` and `-` are the
+    same separator. Values are `{"headers": [...]}`."""
+    want = name.lower()
+    values = []
+    for key, value in (headers or {}).items():
+        if (key or "").lower().replace("_", "-") != want:
+            continue
+        if isinstance(value, dict):
+            values.extend(value.get("headers") or [])
+        elif isinstance(value, list):
+            values.extend(value)
+        elif value is not None:
+            values.append(value)
+    return [v for v in values if v]
+
+
+def _censys_endpoint_evidence(endpoint):
+    """Response-level MCP evidence on ONE endpoint, strongest first. `http` is
+    OPTIONAL on every endpoint: all 601 MCP-classified endpoints in the real
+    pull are metadata-only (no `http` sub-object at all), so assuming one is
+    there would KeyError-or-skip exactly the endpoints Censys already
+    identified as MCP. The path is never evidence."""
+    kinds = []
+    if endpoint.get("endpoint_type") == CENSYS_MCP_ENDPOINT_TYPE:
+        kinds.append("censys endpoint_type=MCP")
+    http = endpoint.get("http") or {}
+    headers = http.get("headers") or {}
+    for name in _CENSYS_MCP_HEADERS:
+        if _censys_header_values(headers, name):
+            kinds.append(f"{name} response header")
+    for name in _CENSYS_CORS_HEADERS:
+        values = _censys_header_values(headers, name)
+        if any("mcp-session-id" in (v or "").lower() for v in values):
+            kinds.append(f"cors {name} names mcp-session-id")
+    body = (http.get("body") or "").lower()
+    for term in _CENSYS_BODY_TERMS:
+        if term in body:
+            kinds.append(f"{term} in response body")
+    return kinds
+
+
+def _censys_service_evidence(service):
+    return _dedup([
+        kind
+        for endpoint in (service.get("endpoints") or [])
+        if isinstance(endpoint, dict)
+        for kind in _censys_endpoint_evidence(endpoint)
+    ])
+
+
+def _censys_evidence_line(kinds):
+    if not kinds:
+        # Trusting Censys's own attribution is right; claiming evidence that
+        # isn't in the record is not. 489 of the 500 real hosts carrying
+        # matched_services have no MCP header/body left in the returned
+        # record - the query matched something Censys did not hand back.
+        return "medium: censys matched_services (no mcp header/body evidence in the returned record)"
+    if any(k.startswith("censys endpoint_type") for k in kinds):
+        grade = "high"
+    elif any(k.endswith("response header") for k in kinds):
+        grade = "medium"
+    else:
+        grade = "low"
+    return f"{grade}: " + "; ".join(kinds)
+
+
+def _censys_service_matches(service, matched_entry):
+    """A matched_services entry is {port, protocol, transport_protocol} - and
+    11 of 575 real entries carry no port, so an absent field is a wildcard,
+    not a mismatch."""
+    for field in ("port", "protocol", "transport_protocol"):
+        wanted = matched_entry.get(field)
+        if wanted is not None and service.get(field) != wanted:
+            return False
+    return True
+
+
+def _censys_selected_services(host):
+    """WHICH service(s) of a host actually matched - never a fan-out over all
+    of them (one verified host had 28 services and 1 match).
+
+    `matched_services` is Censys's own attribution and wins whenever it is
+    there. It often isn't: it is present on 500 of the 4,239 hosts in the real
+    union pull (and on 100% of two smaller paged pulls), i.e. it comes and
+    goes with how the pull was run. Selecting nothing for the other 3,739
+    would throw away 88% of the seed, so the fallback is the same
+    RESPONSE-level evidence the query itself is built from - never the path.
+    Measured, that fallback covers 4,234 of 4,239 hosts and picks exactly one
+    service for 3,719 of them.
+    """
+    services = [s for s in (host.get("services") or []) if isinstance(s, dict)]
+    matched = [m for m in (host.get("matched_services") or []) if isinstance(m, dict)]
+    if matched:
+        picked = [s for s in services
+                  if any(_censys_service_matches(s, m) for m in matched)]
+        if picked:
+            return picked, "matched_services"
+    return [s for s in services if _censys_service_evidence(s)], "response_evidence"
+
+
+def _censys_names(host, service):
+    """Name sources in order: endpoint.hostname (skipped when it is just the
+    IP - measured, it is the IP on every endpoint of all 4,239 real hosts),
+    then the host's DNS names, then the service's own cert names. Cert names
+    are read DIRECTLY: mcp_scanner.cert_names() exists to decode Shodan's
+    backslash-escaped ASN.1 SAN blob and gets nothing from a Censys record.
+    The filtering is still the shared one."""
+    ip = host.get("ip")
+    candidates = []
+    for endpoint in service.get("endpoints") or []:
+        if not isinstance(endpoint, dict):
+            continue
+        hostname = endpoint.get("hostname")
+        if hostname and hostname != ip and hostname != endpoint.get("ip"):
+            candidates.append(hostname)
+    candidates += list((host.get("dns") or {}).get("names") or [])
+    candidates += list((service.get("cert") or {}).get("names") or [])
+    return filter_usable_names(candidates)
+
+
+def _censys_evidenced_paths(service):
+    """Where Censys saw MCP on this service, for stage 2 to knock on. Only
+    paths of endpoints that carry their OWN response-level evidence, and never
+    a bare "/" (stage 2 probes that anyway) - so a path is a probe hint here,
+    never the thing that made this a target."""
+    return _dedup([
+        endpoint.get("path")
+        for endpoint in (service.get("endpoints") or [])
+        if isinstance(endpoint, dict) and endpoint.get("path") not in (None, "", "/")
+        and _censys_endpoint_evidence(endpoint)
+    ])
+
+
+def _censys_host_tags(host):
+    """Every label on the host, lowercased. Censys's label vocabulary is
+    SCREAMING_CASE (AI, DATABASE, HONEYPOT) where Shodan's tags are lowercase,
+    and the case fold is all that is done to them - no Censys-specific
+    honeypot rule is added here, because the vocabulary is otherwise
+    unverified (measured: 2 HONEYPOT labels in 4,239 hosts)."""
+    return _dedup([
+        (label.get("value") or "").lower()
+        for service in (host.get("services") or []) if isinstance(service, dict)
+        for label in (service.get("labels") or []) if isinstance(label, dict)
+    ])
+
+
+def _censys_product(service):
+    for entry in service.get("software") or []:
+        if isinstance(entry, dict) and entry.get("product"):
+            return entry["product"]
+    return None
+
+
+def _censys_http_server(service):
+    for endpoint in service.get("endpoints") or []:
+        if not isinstance(endpoint, dict):
+            continue
+        values = _censys_header_values((endpoint.get("http") or {}).get("headers"), "server")
+        if values:
+            return values[0]
+    return None
+
+
+def _censys_meta(host, service, matched_via):
+    """Key names deliberately match `_meta()`'s (org, isp, asn, tags,
+    http_server, ...): `merge_targets` shallow-merges meta across sources, so
+    a Censys-flavoured alias for the same field would silently double up.
+    Anything with no Shodan counterpart is censys_-prefixed."""
+    autonomous = host.get("autonomous_system") or {}
+    whois = host.get("whois") or {}
+    endpoint_types = _dedup([
+        endpoint.get("endpoint_type")
+        for endpoint in (service.get("endpoints") or [])
+        if isinstance(endpoint, dict) and endpoint.get("endpoint_type")
+    ])
+    asn = autonomous.get("asn")
+    return {
+        "timestamp": service.get("scan_time"),
+        "org": autonomous.get("name") or (whois.get("organization") or {}).get("name"),
+        "isp": (whois.get("network") or {}).get("name") or autonomous.get("description"),
+        # "AS64500", not 64500: `_meta` puts Shodan's own AS-prefixed string
+        # under this key and merge_targets merges the two into one field.
+        "asn": f"AS{asn}" if asn is not None else None,
+        "tags": [label.get("value") for label in (service.get("labels") or [])
+                 if isinstance(label, dict) and label.get("value")],
+        "product": _censys_product(service),
+        "http_server": _censys_http_server(service),
+        "censys_country_code": (host.get("location") or {}).get("country_code"),
+        "censys_operating_system": (host.get("operating_system") or {}).get("product"),
+        "censys_service_count": host.get("service_count"),
+        "censys_endpoint_types": endpoint_types,
+        "censys_mcp_endpoint": CENSYS_MCP_ENDPOINT_TYPE in endpoint_types,
+        "censys_matched_via": matched_via,
+    }
+
+
+def censys_export(path, drop_honeypots=True, stats=None):
+    """Read NDJSON from `censys search --streaming` (plain, never gzipped -
+    `_open_lines` handles both) and fan each host's MATCHED services out into
+    targets, one per usable name, exactly like `shodan_export` does per record;
+    a service with no usable name becomes one ip-target.
+
+    The extra loop level versus Shodan is real: a Censys line is one HOST with
+    a nested services[] array, not one service. Which of those services is a
+    target is decided by `_censys_selected_services`, never by fanning out
+    over all of them.
+
+    `ssl` is deliberately left unset. Censys's per-service `cert` is a large
+    fully-parsed object (extensions, zlint, CT entries) in a different shape
+    from Shodan's, and the only consumer is s5's LLM narration ("cert"); the
+    names in it already ride on the target as authority/aliases.
+    """
+    targets = []
+    lines_read = malformed = dropped_honeypots = hosts_used = portless = 0
+
+    with _open_lines(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            lines_read += 1
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                malformed += 1
+                continue
+
+            host = record.get("host") if isinstance(record, dict) else None
+            if not isinstance(host, dict) or not host.get("ip"):
+                malformed += 1
+                continue
+            ip = str(host["ip"])
+
+            if drop_honeypots and _is_honeypot({"tags": _censys_host_tags(host)}):
+                dropped_honeypots += 1
+                continue
+
+            services, matched_via = _censys_selected_services(host)
+            if services:
+                hosts_used += 1
+            for service in services:
+                port = service.get("port")
+                if port is None:
+                    portless += 1
+                    continue
+                meta = _censys_meta(host, service, matched_via)
+                evidence = _censys_evidence_line(_censys_service_evidence(service))
+                observed_at = service.get("scan_time")
+                paths = _censys_evidenced_paths(service)
+                names = _censys_names(host, service)
+
+                if not names:
+                    targets.append(make_target(
+                        authority=ip, port=port, kind="ip", paths=paths,
+                        source="censys", observed_at=observed_at,
+                        evidence=evidence, query=CENSYS_QUERY, meta=meta,
+                    ))
+                    continue
+
+                for name in names:
+                    targets.append(make_target(
+                        authority=name, port=port, kind="name",
+                        connect_ips=[ip], paths=paths,
+                        aliases=[n for n in names if n != name],
+                        source="censys", observed_at=observed_at,
+                        evidence=evidence, query=CENSYS_QUERY, meta=meta,
+                    ))
+
+    logger.info(
+        "censys_export: %d lines read -> %d hosts with a matched service -> %d "
+        "fanned-out targets (%d malformed skipped, %d honeypot-labelled dropped, "
+        "%d matched services had no port)",
+        lines_read, hosts_used, len(targets), malformed, dropped_honeypots, portless,
+    )
+    if stats is not None:
+        # Additive, not assignment: shodan_export sets this key first when both
+        # sources run, and the run header reports one honeypot count.
+        stats["dropped_honeypots"] = stats.get("dropped_honeypots", 0) + dropped_honeypots
     return targets
 
 
@@ -451,6 +776,7 @@ def mcp_registry(path):
 
 ADAPTERS = {
     "shodan_export": shodan_export,
+    "censys_export": censys_export,
     "crtsh_domains": crtsh_domains,
     "mcp_registry": mcp_registry,
     "flydev_mcp_cluster": flydev_mcp_cluster,

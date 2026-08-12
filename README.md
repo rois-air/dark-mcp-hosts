@@ -47,7 +47,11 @@ python -m darkhosts --contact you@example.org --seed shodan_export.json.gz
 `data/0N_*` file to force that stage (and everything after it) to re-run.
 Useful flags:
 
-- `--seed PATH` — the shodan-download export (required for stage 1)
+- `--seed PATH` — the shodan-download export. At least one seed source is
+  required for stage 1; the others are `--seed-censys PATH` (a
+  `censys search --streaming` NDJSON pull), `--seed-crtsh PATH` and
+  `--seed-registry PATH`. They merge into one target set — a name seen by two
+  sources stays one target, with both sources recorded on it.
 - `--from-stage N` — start at stage N regardless of what already exists
 - `--only-stage N` — run exactly stage N
 - `--force` — ignore existing intermediates and start from stage 1

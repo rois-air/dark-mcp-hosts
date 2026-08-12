@@ -137,3 +137,44 @@ def test_drop_honeypots_defaults_on_and_no_drop_honeypots_disables_it(monkeypatc
     cli.main(["--only-stage", "1", "--seed", seed_path, "--no-drop-honeypots"])
 
     assert seen_kwargs == [True, False]
+
+
+# ---- T24: --seed-censys -------------------------------------------------
+
+def test_no_seed_flag_at_all_is_rejected_before_any_stage_runs(monkeypatch, tmp_path, capsys):
+    _patch_stage_files(monkeypatch, tmp_path)
+    calls = _spy_stage_runs(monkeypatch)
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--only-stage", "1"])
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--seed-censys" in err
+    assert calls == []
+
+
+def test_seed_censys_alone_satisfies_the_at_least_one_of_check(monkeypatch, tmp_path):
+    _patch_stage_files(monkeypatch, tmp_path)
+    seen = []
+    monkeypatch.setattr(cli.s1_seed, "run", lambda *a, **kw: seen.append(kw))
+
+    cli.main(["--only-stage", "1", "--seed-censys", str(tmp_path / "censys.jsonl")])
+
+    assert seen[0]["censys_path"] == str(tmp_path / "censys.jsonl")
+    assert seen[0]["input_path"] is None
+
+
+def test_seed_censys_rides_alongside_the_other_seed_flags(monkeypatch, tmp_path):
+    _patch_stage_files(monkeypatch, tmp_path)
+    seen = []
+    monkeypatch.setattr(cli.s1_seed, "run", lambda *a, **kw: seen.append(kw))
+
+    cli.main(["--only-stage", "1",
+              "--seed", str(tmp_path / "shodan.json.gz"),
+              "--seed-censys", str(tmp_path / "censys.jsonl"),
+              "--seed-registry", str(tmp_path / "registry.json")])
+
+    assert seen[0]["input_path"] == str(tmp_path / "shodan.json.gz")
+    assert seen[0]["censys_path"] == str(tmp_path / "censys.jsonl")
+    assert seen[0]["registry_path"] == str(tmp_path / "registry.json")
