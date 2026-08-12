@@ -35,6 +35,19 @@ rejection is definitive MCP evidence and skips the legacy ladder for the
 path entirely. Anything else (a plain miss, or evidence not recognised as a
 modern-era mandated failure) falls through to the legacy ladder unchanged.
 
+Per-host serialization: a target is an (authority, port) pair, so target
+identity says NOTHING about how many machines the run is aimed at. The
+Censys seed crosses every DNS name on a host with every matched service, so
+one address can back thousands of targets (measured: 46.62.235.178 backs
+2,000 - 100 authorities x 20 ports; the top 10 addresses back 23% of the
+18,838-target seed). A global fan-out bound alone would then put up to
+PROBE_CONCURRENCY simultaneous requests on ONE third-party machine, which
+the project's "at most one concurrent request per host" rule forbids.
+_HostGate closes that: every path walk holds a per-address lock for its
+whole duration, so requests to one address are strictly serialized while
+distinct addresses still run PROBE_CONCURRENCY-wide. See _HostGate for the
+lock/semaphore ordering and _host_key for what "one host" resolves to.
+
 Target identity (T16): a "target" is one authority (a name, or a bare IP
 when no usable name exists) at one port - see darkhosts.adapters. Host
 header and TLS SNI are the authority; connect_ips is a FALLBACK list of
@@ -50,6 +63,7 @@ signal, never the connect target - except for an ip-kind target, which has
 no name to resolve.
 """
 import asyncio
+import contextlib
 import contextvars
 import ipaddress
 import json
@@ -695,6 +709,98 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
 
 # ---- orchestration -------------------------------------------------------
 
+def _host_key(connect, authority, dns_result):
+    """The single machine a path walk is about to put load on - the unit the
+    "at most one concurrent request per host" rule is written against.
+
+    Derived from the address actually DIALLED, never from target identity:
+    (authority, port) is the identity of a *service record*, and the Censys
+    seed emits thousands of those per machine. Port is deliberately NOT part
+    of the key either - 20 ports on one box is still one box.
+
+    Three shapes, in order:
+      - a connect_ips entry (`connect`): that literal address IS the dial
+        target, so it is the key. Every Censys name-target carries one, which
+        is the case this whole mechanism exists for: 100 authorities x 20
+        ports sharing an IP collapse to one key, hence one lane.
+      - no connect_ips: the lowest address the authority resolved to. An
+        ip-kind target lands here too and keys on itself, since _probe_target
+        synthesizes its dns_result as {"a": [authority]}. min() rather than
+        first() so round-robin answers that merely differ in ORDER still
+        share a key.
+      - nothing resolved: the authority name. Nothing will connect anyway, so
+        the lane is academic; distinct dead names simply stay distinct.
+
+    What this does NOT group: two name-only targets (crt.sh / the registry,
+    empty connect_ips) that share a machine but publish disjoint address sets
+    - a CDN name pair, or one name answering [A, B] and another [B]. They get
+    separate lanes and can be probed concurrently. The pre-DNS half of the
+    fix has no cure for that; the post-DNS half only sees the answer this
+    target got. Accepted because those two sources are name-per-host by
+    construction (no service fan-out), so they cannot pile thousands of
+    targets on one machine the way the Censys cross-product does.
+    """
+    if connect:
+        return connect
+    addresses = (dns_result.get("a") or []) + (dns_result.get("aaaa") or [])
+    return min(addresses) if addresses else authority
+
+
+class _HostGate:
+    """The two throttles stage 2 runs under, acquired in ONE fixed order.
+
+      1. a per-host asyncio.Lock, created on demand, held for a whole path
+         walk - the "at most one concurrent request per host" rule;
+      2. the global PROBE_CONCURRENCY semaphore - overall fan-out.
+
+    Order matters and is the whole design. Taking the semaphore FIRST (what
+    run() used to do, one level up) lets 2,000 targets that share an address
+    fill all 25 slots and then queue on each other's lock: 24 slots parked,
+    one request in flight, unrelated hosts starved behind a single slow
+    machine. Taking the lock first means a target waiting its turn on a busy
+    host holds nothing, so the semaphore only ever admits work that can
+    actually proceed.
+
+    That ordering is also why nothing can wedge: lock-then-semaphore is a
+    total order over the two resource classes, so no hold-and-wait cycle
+    exists. A semaphore holder always holds exactly one lock and waits on
+    nothing further, so it finishes and releases both; the semaphore drains
+    on its own. `fanout()` is the semaphore alone, for pre-walk work (DNS)
+    that must be bounded but is aimed at a resolver, not at the target host -
+    it must never be taken while a host lock is held.
+
+    Locks are kept, not reaped: one asyncio.Lock per distinct address, ~18k
+    entries at Censys seed scale, which is far cheaper than getting
+    refcounted teardown right under concurrent acquisition.
+    """
+
+    def __init__(self, concurrency):
+        self._sem = asyncio.Semaphore(concurrency)
+        self._locks = {}
+
+    def _lock_for(self, key):
+        # No await between the miss and the insert, so two tasks racing for
+        # the same new key cannot each build their own lock.
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        return lock
+
+    @contextlib.asynccontextmanager
+    async def hold(self, key):
+        """Exclusive use of one host, plus a global fan-out slot."""
+        async with self._lock_for(key):
+            async with self._sem:
+                yield
+
+    @contextlib.asynccontextmanager
+    async def fanout(self):
+        """A global fan-out slot only - for work that is not aimed at the
+        target host. Never call this while holding a host lock."""
+        async with self._sem:
+            yield
+
+
 def _capture_key(record):
     """Old captures (pre-T16) have no target_id: synthesize one from host (or
     ip, for the rare dns-only-miss shape) so a resume run dedupes against
@@ -922,7 +1028,9 @@ def _record_redirect_findings(sink, from_target_id, from_port, output_path, exis
 
 async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agent,
                          sleep_fn, output_path, existing_by_key, dns_cache,
-                         insecure_client=None):
+                         insecure_client=None, *, gate):
+    # gate is required, and keyword-only so it can't be lost among the trailing
+    # optionals: a caller that forgets it would probe with no throttle at all.
     target_id = target["target_id"]
     authority = target["authority"]
     port = target["port"]
@@ -934,12 +1042,20 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     # so a name that has gone NXDOMAIN reads as dark even while a stale
     # connect_ips entry still answers. Keyed on the authority alone (T16): the
     # answer is a function of the name, not of which target/port recorded it.
+    #
+    # Resolution runs under the fan-out semaphore but under NO host lock: the
+    # load lands on a recursive resolver, not on the target machine, and the
+    # answer is what _host_key needs to pick the lock for a name-only target -
+    # so it has to happen first. Taking a lock later, after this slot is
+    # released, is what keeps the acquisition order lock-then-semaphore (see
+    # _HostGate).
     dns_result = dns_cache.get(authority)
     if dns_result is None:
         if is_ip:
             dns_result = {"status": "LITERAL", "a": [authority], "aaaa": [], "cname_chain": []}
         else:
-            dns_result = await resolve_host(authority, resolver, sleep_fn)
+            async with gate.fanout():
+                dns_result = await resolve_host(authority, resolver, sleep_fn)
         dns_cache[authority] = dns_result
 
     host_header = None if is_ip else authority
@@ -961,12 +1077,19 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     # capture's `ip`, not None). A name-only target (empty connect_ips, kind
     # "name") has no recorded address at all: dial the authority directly and
     # let httpx resolve it - `ip` stays None, since no literal address is known.
+    #
+    # One host lock per WALK, not per target: a walk aims every one of its
+    # requests at exactly one address, and advancing to the next connect_ips
+    # entry aims them at a different machine, which is a different lane. A
+    # lock spanning the whole target would hold the first address's lane
+    # while probing the second's, and leave the second unserialized.
     candidates = target.get("connect_ips") or ([authority] if is_ip else [None])
     for connect in candidates:
-        found_high, hard_tcp_fail = await _walk_paths(
-            target_id, connect, authority, port, host_header, sni, scheme,
-            dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
-            output_path, existing_by_key, insecure_client, list(extra_paths))
+        async with gate.hold(_host_key(connect, authority, dns_result)):
+            found_high, hard_tcp_fail = await _walk_paths(
+                target_id, connect, authority, port, host_header, sni, scheme,
+                dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+                output_path, existing_by_key, insecure_client, list(extra_paths))
         if not hard_tcp_fail:
             break
 
@@ -1009,7 +1132,12 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
         }
 
     resolver = resolver or dns.asyncresolver.Resolver()
-    bucket = TokenBucket(config.HTTP_RATE_LIMIT)
+    # Same injected clock the DNS retries and PER_HOST_DELAY use. In production
+    # sleep_fn IS asyncio.sleep, so the global rate limit is unchanged; under an
+    # offline test it stops the bucket spacing requests on REAL time, which
+    # otherwise makes every stage-2 test wait 1/HTTP_RATE_LIMIT per request and
+    # hides all concurrency behind that gap (CLAUDE.md: inject the clock).
+    bucket = TokenBucket(config.HTTP_RATE_LIMIT, sleep_fn=sleep_fn)
 
     owns_client = client is None
     if owns_client:
@@ -1025,27 +1153,30 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
         if insecure_client is None:
             insecure_client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT, verify=False)
 
-    # Probe distinct targets concurrently; the semaphore bounds fan-out. Appends
-    # and the shared dedup dicts carry no `await`, so within one event loop they are
-    # atomic — no lock needed. Per-target errors are isolated so one bad host cannot
-    # abort a census of thousands.
-    sem = asyncio.Semaphore(config.PROBE_CONCURRENCY)
+    # Probe distinct targets concurrently. The gate bounds fan-out AND serializes
+    # per host - it is taken inside _probe_target rather than around it, because
+    # the host lock can only be chosen once DNS has answered, and because a target
+    # queued behind a busy host must not be sitting on a fan-out slot while it
+    # waits (see _HostGate). Appends and the shared dedup dicts carry no `await`,
+    # so within one event loop they are atomic — no lock needed. Per-target errors
+    # are isolated so one bad host cannot abort a census of thousands.
+    gate = _HostGate(config.PROBE_CONCURRENCY)
 
     async def _one(target):
-        async with sem:
-            try:
-                await _probe_target(target, mcp_scanner, resolver, client,
-                                     bucket, user_agent, sleep_fn, output_path,
-                                     existing_by_key, dns_cache, insecure_client)
-            except _OUR_BUG:
-                # Same reasoning as _with_stream's guard, one level up and with a
-                # worse failure: this target produces NO captures at all, and a
-                # census of thousands hides the log line. Isolating a bad HOST is
-                # the point of this handler; isolating a bug in our own code just
-                # shrinks the census silently.
-                raise
-            except Exception:
-                logger.exception("probe failed for %s", target.get("target_id"))
+        try:
+            await _probe_target(target, mcp_scanner, resolver, client,
+                                 bucket, user_agent, sleep_fn, output_path,
+                                 existing_by_key, dns_cache, insecure_client,
+                                 gate=gate)
+        except _OUR_BUG:
+            # Same reasoning as _with_stream's guard, one level up and with a
+            # worse failure: this target produces NO captures at all, and a
+            # census of thousands hides the log line. Isolating a bad HOST is
+            # the point of this handler; isolating a bug in our own code just
+            # shrinks the census silently.
+            raise
+        except Exception:
+            logger.exception("probe failed for %s", target.get("target_id"))
 
     async def _main():
         try:
