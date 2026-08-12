@@ -7,6 +7,7 @@ tests/fixtures/t19_reference/ is a synthetic-but-scale-matched demonstration
 fixture (see its README for why it isn't - and can't be - a live result).
 """
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -35,6 +36,18 @@ def _capture(**overrides):
 
 
 # --- AC2: Cloudflare WAF signatures -> INDETERMINATE_WAF, never dead -------
+
+AIR_DOCS = pathlib.Path(os.environ.get("AIR_DOCS_PATH", "/data/dev/air/docs"))
+
+
+def _air_errorbar():
+    """The migrated instrument-error-bar text (was FINDINGS.md), or skip."""
+    if not (AIR_DOCS / "findings.md").is_file():
+        pytest.skip(f"air doc set not at {AIR_DOCS} (set AIR_DOCS_PATH)")
+    f = AIR_DOCS / "stages" / "2-probe-and-classify.md"
+    assert f.is_file(), f"migrated doc missing: {f}"
+    return f.read_text()
+
 
 def test_cloudflare_cf_ray_403_is_indeterminate_waf():
     c = _capture(http_status=403, headers={"Server": "cloudflare", "CF-RAY": "abc123-LAX"})
@@ -159,7 +172,7 @@ def test_fixture_regenerates_byte_identical():
 
 
 def test_findings_reports_recovery_rate_and_sample_size():
-    text = (REPO / "FINDINGS.md").read_text()
+    text = _air_errorbar()
     summary = _fixture_summary()
     assert "T19" in text
     assert str(summary["sample_size"]) in text
@@ -168,7 +181,7 @@ def test_findings_reports_recovery_rate_and_sample_size():
 
 
 def test_findings_labels_the_demonstration_as_synthetic_not_live():
-    text = (REPO / "FINDINGS.md").read_text().lower()
+    text = _air_errorbar().lower()
     idx = text.find("mechanism landed")
     assert idx != -1
     window = text[idx: idx + 2500]

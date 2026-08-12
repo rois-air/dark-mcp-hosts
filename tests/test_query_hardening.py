@@ -6,7 +6,10 @@ it) of what the seed's leak signal actually is and why several tempting
 query fields would each silently drop most of the population.
 """
 import json
+import os
 import pathlib
+
+import pytest
 
 from darkhosts import config
 
@@ -69,7 +72,11 @@ def test_shodan_download_credit_cost_matches_the_real_seed_size():
 
 
 def test_findings_md_states_cors_header_leak_and_the_67_figure():
-    findings = (REPO / "FINDINGS.md").read_text()
+    # Migrated to the air doc set with the rest of T20; see test_findings_rewrite.
+    air_docs = pathlib.Path(os.environ.get("AIR_DOCS_PATH", "/data/dev/air/docs"))
+    if not (air_docs / "findings.md").is_file():
+        pytest.skip(f"air doc set not at {air_docs} (set AIR_DOCS_PATH)")
+    findings = (air_docs / "stages" / "1-seed.md").read_text()
     assert "CORS-header leak" in findings or "CORS header leak" in findings
     # Check EVERY "67" and require one of them to carry the right context, rather
     # than only the first. The doc has since grown other, unrelated 67s (T26's

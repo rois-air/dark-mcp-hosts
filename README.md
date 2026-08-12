@@ -60,35 +60,6 @@ Useful flags:
   python -m darkhosts --contact you@example.org --dry-run
   ```
 
-## Obtaining a seed export
-
-The seed export itself (a `shodan download`) happens outside this tool — this repo
-only ingests the file it produces. Before running one:
-
-1. **Always `shodan count` (or `GET /shodan/host/count`) the query first**, and record
-   the total. `shodan download` bills `ceil(results / 100)` query credits
-   (`config.shodan_download_credit_cost`) — the current seed query
-   (`port:443 "mcp-session-id" -http.html:"mcp-session-id"`) returns 2,298 results,
-   costing ~23 of a Membership's 100 monthly credits; an unbounded 80,000-result query
-   would cost ~800. Pass `--limit` sized to what the count call reported.
-2. **Keep `port:443`.** Shodan exposes no header-scoped filter (`http.header`/
-   `http.response_headers` don't exist), so a query without `port:443` pulls in the
-   non-TLS honeypot fleet wholesale (measured: 987 of a 1,000-record sample of the
-   `port:80` sibling export are honeypot-tagged — see
-   `tests/fixtures/t20_reference/README.md`).
-3. **Don't anchor a query on `product:`, `http.server:`, or `http.headers_hash:`** —
-   null for 100%/~68%/~41% of this population respectively — or on a `jsonrpc`
-   keyword (only 152 of 2,298 records mention it anywhere, not even a superset of the
-   CORS signal). Filter honeypot-tagged records offline instead (`--drop-honeypots`,
-   on by default) rather than paying for a plan tier just for Shodan's `filter:`
-   operator — the `tags` field is already in every download.
-
-See FINDINGS.md's "Shodan query hardening and pre-purchase sizing" section for the
-full measurement behind these rules, including why the population is a **CORS-header
-leak** (`Access-Control-Expose-Headers`/`Access-Control-Allow-Headers` naming
-`mcp-session-id`) and not "hosts that issued an MCP session" — only 67 of 2,298 seed
-records carry a literal `Mcp-Session-Id` response header themselves.
-
 ## Stages
 
 | Stage | File | Input → Output |
@@ -105,43 +76,52 @@ split on the `captures.jsonl` boundary: raw captures are immutable and
 append-only, so re-interpreting after a rule tweak is "delete a derived
 file and re-run" with zero network.
 
-## Resolution status meanings
 
-- `ALIVE_MCP` — a probe graded high-tier: still a live MCP server, not dark.
-- `ALIVE_NOT_MCP` — something answered HTTP, but not with an MCP signal.
-- `NO_DNS` — every candidate host is NXDOMAIN/NO_RECORDS. Dark.
-- `DANGLING_CNAME` — a CNAME chain exists but its final target doesn't
-  resolve. Dark, and often the most actionable takeover lead.
-- `DEAD_A_RECORD` — DNS resolves, but every connection attempt failed.
-  Dark, flagged for manual review.
-- `INCONCLUSIVE` — SERVFAIL/timeout only. **Never** treated as dark; routed
-  to review, not the candidate list.
+## Obtaining a seed export
 
-## Verdict meanings (dark subset only)
+The seed export happens **outside this tool** — the repo only ingests the file `shodan download`
+produces, so no code path here can spend query credits. Three rules, each measured:
 
-- `method: RDAP_UNREGISTERED` — the registrable domain itself is
-  unregistered per RDAP → the whole domain is purchasable. `takeoverable:
-  true`, `confidence: high`, needs no further manual confirmation.
-- `method: PROVIDER_FINGERPRINT` — the final CNAME target matches a known
-  hosting platform's takeover fingerprint. `confidence: high` when a
-  confirming body GET also matched, `medium` otherwise; `not_claimable`/
-  `manual` platforms are always `takeoverable: false` even on a full match.
-- `method: NONE` — neither lane confirmed anything (typically a
-  `DEAD_A_RECORD` that just refused every connection). `takeoverable:
-  false`, `confidence: low`, flagged for manual review.
+1. **`shodan count` first, always**, and pass `--limit` sized to what it reported. `shodan
+   download` bills `ceil(results / 100)` query credits.
+2. **Keep `port:443`.** Shodan has no header-scoped filter, so dropping it pulls in the non-TLS
+   honeypot fleet wholesale.
+3. **Never anchor on `product:`, `http.server:`, `http.headers_hash:` or a `jsonrpc` keyword** —
+   each is null or absent for most of this population. Filter honeypots offline instead
+   (`--drop-honeypots`, on by default).
+
+The measurements behind all three, and what the seed signal actually is (a **CORS-header leak**,
+not "hosts that issued an MCP session"), are documented in air — see below.
 
 ## Before you disclose
 
-- **RDAP `INCONCLUSIVE` is not "safe to ignore."** It means the TLD has no
-  RDAP service, or the lookup itself failed — not that the domain is
-  registered. Don't downgrade a candidate's priority on the strength of an
-  inconclusive RDAP result alone.
-- **`DEAD_A_RECORD` needs a second look.** A refused connection can mean
-  the service moved, is firewalled, or is just temporarily down — not
-  necessarily abandoned. Treat these as leads to review, not confirmed
-  takeovers.
-- **Confirm every purchasable domain with the registrar before notifying
-  anyone.** RDAP and provider fingerprints are strong signals, not a
-  guarantee — registration state can change between the probe and your
-  read of the output, and this tool will never purchase or claim anything
-  to verify it for you.
+- **RDAP `INCONCLUSIVE` is not "safe to ignore."** It means the TLD has no RDAP service or the
+  lookup failed — not that the domain is unregistered. Never downgrade a candidate on it.
+- **`DEAD_A_RECORD` needs a second look** from a different network at a different time. One probe
+  is one moment.
+- **`MCP_AUTH_PROTECTED` is not a finding.** It is a correctly-secured server. Tracking list, never
+  a disclosure list.
+- **Confirm every purchasable domain with the registrar before notifying anyone.** RDAP and
+  provider fingerprints are strong signals, not guarantees, and this tool will never claim anything
+  to verify one for you.
+
+## Documentation
+
+**All analysis, per-stage reference, and census results live in `/data/dev/air/docs/`** — start at
+its index, which describes each stage and links the document for it. Nothing analytical is kept in
+this repository: this doc set carries host-level census results, which do not belong in a
+repository that may be shared.
+
+| For | Read |
+|---|---|
+| The pipeline, stage by stage, and the run ledger | `/data/dev/air/docs/README.md` |
+| What every field and state name means | `/data/dev/air/CONTEXT.md` |
+| Why this probes third parties at all | `/data/dev/air/docs/adr/0002-detection-only-census-wide-probe.md` |
+| The headline exposure result | `/data/dev/air/docs/findings.md` |
+| Seed rules, blind spots, credit sizing | `/data/dev/air/docs/stages/1-seed.md` |
+| The probe on the wire, and the classifier | `/data/dev/air/docs/stages/2-probe-and-classify.md` |
+| Takeover lanes, RDAP, platform fingerprints, CT | `/data/dev/air/docs/stages/3-takeover.md` |
+| LLM layer and output shape | `/data/dev/air/docs/stages/4-results.md` |
+
+`CLAUDE.md` (agent conventions) and this file are the only documentation kept here, because they
+have to travel with the code.
