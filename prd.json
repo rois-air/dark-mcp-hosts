@@ -739,7 +739,9 @@
         "Wire it up: `s1_seed.run(censys_path=...)`, a `--seed-censys` flag mirroring `--seed-registry`, and add it to cli.py:313's 'at least one of' validation. ~6 mechanical lines. Stage 1 stays offline (fetch it yourself, hand s1 the file), so LIVE_STAGES_NEEDING_CONTACT stays {2,4} and the no-network-at-import guard stays green",
         "DO NOT use endpoints.path as MCP evidence anywhere. Measured: a bare path term selects ~112,000 hosts with zero response-level MCP evidence. Path only carries meaning nested with a response condition",
         "DO NOT change the Shodan adapter's behaviour or its existing test expectations, and DO NOT touch tests/fixtures/t20_reference/ (its artifacts are verified byte-identical elsewhere)",
-        "Fixtures must NOT contain real host identifiers: scrub IPs to 203.0.113.x (TEST-NET-3) and names to .example, matching the disclosure discipline FINDINGS.md already follows. Copy the STRUCTURE of the real pull, not the hosts"
+        "Fixtures must NOT contain real host identifiers: scrub IPs to 203.0.113.x (TEST-NET-3) and names to .example, matching the disclosure discipline FINDINGS.md already follows. Copy the STRUCTURE of the real pull, not the hosts",
+        "`endpoint.endpoint_type == \"MCP\"` is Censys's OWN native MCP classification and is present in returned records - carry it through as a high-value per-endpoint signal. It 401s \"Not entitled\" as a SEARCH SELECTOR on our tier, so read it out of records, never build a query around it",
+        "MCP-classified endpoint objects are METADATA-ONLY: status_code is null and the body is empty, and some have no `http` sub-object at all. An adapter that assumes every endpoint carries `http` will KeyError or silently skip exactly the endpoints Censys already identified as MCP - treat `http` as optional on every endpoint"
       ],
       "acceptance_criteria": [
         "WHEN censys_export reads a host record whose service_count exceeds its matched_services length, THEN exactly the matched services become targets and the unmatched ones do not",
@@ -749,7 +751,8 @@
         "WHEN sources[].observed_at is read for a Censys target, THEN it equals that service's scan_time and `_days_since_last_seen` computes against it",
         "WHEN the wildcard/junk/IP-literal/_CLOUD_PTR_SUFFIXES filter is exercised, THEN both adapters call the SAME helper - a suffix list appearing in two places fails review",
         "WHEN --seed-censys is omitted and no other seed flag is given, THEN cli.py's 'at least one of' validation rejects the run",
-        "WHEN the full suite runs, THEN test_no_network_at_import and test_detection_only stay green and no committed fixture contains an address outside 203.0.113.0/24 or a name outside .example"
+        "WHEN the full suite runs, THEN test_no_network_at_import and test_detection_only stay green and no committed fixture contains an address outside 203.0.113.0/24 or a name outside .example",
+        "WHEN an endpoint has endpoint_type == \"MCP\" but no `http` sub-object (or a null status_code and empty body), THEN it still yields a target and its MCP classification is carried onto the seed record - it must not KeyError and must not be silently dropped"
       ],
       "passes": false
     },
