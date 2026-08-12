@@ -336,5 +336,34 @@
       }
     },
     "method_note_worth_keeping": "Sampling a population and reading a GATED field out of the returned records is a legitimate way to measure what you cannot select on. 5 credits for 100 records bought the verdict on a 112k population."
+  },
+  "RETRACTION_2026_08_12_the_path_term_was_WRONGLY_REJECTED": {
+    "what_was_claimed": "answer_4_THE_112k_PATH_POPULATION_IS_ONE_AMAZON_FLEET (committed in d013596) asserted that path=\"/mcp\" is 99.97% Amazon, is a honeypot fleet, hides no real MCP servers, and must never be a selector.",
+    "STATUS": "RETRACTED. The path term is rehabilitated and is probably the single best MCP selector available on this tier.",
+    "the_disproof": {
+      "test": "The ASN aggregate claimed only 32 non-Amazon hosts on the ENTIRE internet have an endpoint at /mcp. Our own 4,239-host pull was then checked against that.",
+      "result": "Our pull alone contains 325 non-Amazon hosts with a /mcp endpoint, across Akamai/Linode 56, Hetzner 48, Alibaba 33+15, DigitalOcean 17, Microsoft 10, Google 7, Contabo, Huawei, Tencent, E2E Networks India.",
+      "why_that_settles_it": "4,239 hosts cannot contain ten times the internet-wide population. The aggregate is internally inconsistent with records purchased from the same API, so the aggregate is wrong - not the records."
+    },
+    "the_number_that_should_have_been_checked_first": "endpoint_type of endpoints recorded at path=/mcp, in our own pull: MCP 474 vs HTTP 25. 95% of /mcp endpoints are classifier-confirmed MCP. /mcp is a HIGH-PRECISION path, the opposite of what was claimed.",
+    "my_methodological_error": "The 100-host sample that returned 0/100 MCP was drawn from 3.0.0.0/8, which is entirely Amazon and happens to contain a 405 bait fleet. Generalising from a single /8 chosen because it was the largest bucket of a suspect aggregate. A sample must be drawn from a range chosen INDEPENDENTLY of the aggregate being tested.",
+    "how_it_reconciles_censys_published_21000": "path=\"/mcp\" plausibly = the AWS 405-fleet (HTTP-typed, body {\"error\": \"Method Not Allowed\", \"allow\": \"POST\"}) PLUS the real global MCP population (MCP-typed). Subtracting the fleet leaves the right order of magnitude for Censys's 12,520-21,000. This is a hypothesis that FITS, not a measurement - both the 112k total and the Amazon share come from aggregates now known to be unreliable.",
+    "how_censys_endpoint_recording_actually_works": {
+      "measured": "28,953 services in our pull carry a mean of 0.59 endpoints; 15,503 services have ZERO. Recorded paths concentrate hard: / 13541, /robots.txt 971, /login 529, /mcp 499, /sitemap.xml 336.",
+      "conclusion": "Censys does not crawl every path, and does not crawl /mcp on every host - but /mcp IS in its standard discovery set, ranking 4th internet-wide, above /sitemap.xml. The recorded endpoint essentially IS the classification: probe /mcp, and if it answers like MCP, store a metadata-only endpoint (null status, empty body) saying so.",
+      "why_this_matters_for_the_seed": "It means Censys has already done the MCP detection work on a large population, and exposes the result through a path we CAN query even though endpoint_type itself is 401 Not entitled."
+    },
+    "aggregate_reliability_MECHANISM_UNKNOWN": {
+      "known": "An aggregate over a nested-endpoint query returns bucket counts that contradict purchased records by ~10x, and the top-40 buckets summed to 111,851 against a stated population of 111,693 - a sum EXCEEDING the total, which is itself a tell.",
+      "not_guessed": "Two hypotheses have already been falsified on this exact field; a third is not being invented here. --count-by-level defaulting to a level other than the host, and nested-query scoping in aggregates, are both candidates.",
+      "the_cheap_diagnostic": "Re-run the sizing with --count-by-level '.' forced to the host/root level, and cross-check with a 100-record sample drawn from a range chosen independently of any aggregate (e.g. a dense non-Amazon block). 10 credits total. Do this BEFORE trusting any population figure in this file."
+    },
+    "what_to_do_next": {
+      "blocked_on": "Credit balance is 2. Every remaining step needs a top-up.",
+      "step_1_sizing_10_credits": "The corrected aggregate + independent sample above, to establish the real non-fleet /mcp population size.",
+      "step_2_the_seed_query": "host.services.endpoints: (path=\"/mcp\") minus the fleet. Exclude by the fleet's response signature, NOT by ASN - 120 of our 505 confirmed-MCP hosts are on Amazon, so an ASN exclusion would throw away real servers along with the bait.",
+      "step_3_pull_cost": "If the real population is ~21,000 hosts: 210 pages = ~1,050 credits at 5/page, plus per-shard partial-page waste across the 40+ shards the 500-cap forces. Budget ~1,200-1,500 credits.",
+      "supersedes": "answer_5's claim that 'no further body-term cleverness closes the gap' stands, but its conclusion that the crawl-coverage ceiling is binding does NOT - /mcp is in the crawl set, so the ceiling is much higher than stated. The jsonrpc+event-stream term remains a good 8th term; it is simply not the main lever."
+    }
   }
 }
