@@ -58,8 +58,14 @@ def shodan_download_credit_cost(result_count: int) -> int:
 # across thousands of distinct hosts, the global cap can be high without hammering
 # anyone. Keep it >= PROBE_CONCURRENCY so the bucket isn't the bottleneck.
 HTTP_RATE_LIMIT = 40  # requests/sec, global throttle
-# Distinct targets probed concurrently. Each target still walks its own host
-# sequentially with PER_HOST_DELAY, so no single host sees concurrent requests.
+# Path walks in flight at once. A walk is sequential with PER_HOST_DELAY between
+# its own requests, but that alone does NOT bound what one host sees: a target is
+# an (authority, port) pair, and the Censys seed cross-multiplies names by
+# services, so thousands of targets can share one machine (measured:
+# 46.62.235.178 backs 2,000 of the 18,838). s2_probe's _HostGate therefore takes
+# a per-address lock BEFORE this semaphore - 25 slots can never be 25 concurrent
+# requests to the same box, and a target queued on a busy address does not sit on
+# a slot while it waits.
 PROBE_CONCURRENCY = 25
 PER_HOST_DELAY = 1.0  # seconds, minimum gap between requests to the same host
 # Concurrent `claude` subprocesses in the LLM stage. Each is a heavyweight CLI

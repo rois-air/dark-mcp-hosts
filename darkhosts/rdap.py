@@ -44,6 +44,27 @@ async def _dns_registration_status(registrable_domain, resolver):
         return INCONCLUSIVE
 
 
+async def _tld_is_delegated(tld, resolver):
+    """Is `tld` in the DNS root at all? True / False / None (couldn't tell).
+
+    Absence from the IANA RDAP bootstrap only means "no RDAP service", which
+    is true of many perfectly registrable ccTLDs. A name whose TLD does not
+    exist is a different animal: nothing under `.proxy` or `.local` can ever
+    be registered, because there is no registry to register it with. Both
+    cases hand _dns_registration_status the same NXDOMAIN, so ask the root
+    once and tell them apart before reading NXDOMAIN as "free".
+    """
+    try:
+        return bool(await resolver.resolve(tld, "NS"))
+    except dns.resolver.NXDOMAIN:
+        return False
+    except dns.resolver.NoAnswer:
+        # Delegated, just no NS at this exact query - still a real TLD.
+        return True
+    except Exception:
+        return None
+
+
 async def fetch_bootstrap(client, contact, bucket=None):
     """Fetch the IANA RDAP bootstrap registry ONCE so many lookups can share it.
 
@@ -104,9 +125,13 @@ async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=Non
     if base is None:
         # No RDAP for this TLD. Fall back to a DNS delegation check when a
         # resolver is available; otherwise stay INCONCLUSIVE (never guess).
-        if resolver is not None:
-            return await _dns_registration_status(registrable_domain, resolver)
-        return INCONCLUSIVE
+        if resolver is None:
+            return INCONCLUSIVE
+        # ...but only once the TLD is known to exist. Unregistrable is not
+        # the same as unregistered, and only INCONCLUSIVE says so honestly.
+        if await _tld_is_delegated(tld, resolver) is not True:
+            return INCONCLUSIVE
+        return await _dns_registration_status(registrable_domain, resolver)
 
     try:
         resp = await _get(f"{base}/domain/{registrable_domain}")

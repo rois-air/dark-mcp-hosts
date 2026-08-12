@@ -2,8 +2,8 @@
 on (authority, port) instead of (ip, port) - see darkhosts.adapters for why.
 
 Every source is offline: "fetch it yourself, hand s1 the file" (a Shodan
-download export, dark-mcp-domains' cached crt.sh output, a saved registry
-page). Fans out then merges: each adapter emits one raw target per usable
+download export, a `censys search --streaming` NDJSON pull,
+dark-mcp-domains' cached crt.sh output, a saved registry page). Fans out then merges: each adapter emits one raw target per usable
 name (or one ip-target when a record has none), and merging by target_id
 here is what collapses a name seen by two sources - or fanned out from
 several raw Shodan lines - into one record with a unioned sources list.
@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 
 def run(input_path=None, output_path=None, drop_honeypots=True,
-        crtsh_path=None, registry_path=None, stats_path=None):
+        crtsh_path=None, registry_path=None, censys_path=None, stats_path=None):
     output_path = output_path or config.STAGE_FILES["01"]
     # Sibling of output_path by default (not unconditionally config.SEED_STATS_FILE):
     # an explicit output_path (as every test passes) must not silently also write
@@ -39,6 +39,10 @@ def run(input_path=None, output_path=None, drop_honeypots=True,
     if input_path:
         _add_all(adapters.shodan_export(input_path, drop_honeypots=drop_honeypots, stats=stats))
         sources_run.append("shodan")
+    if censys_path:
+        _add_all(adapters.censys_export(censys_path, drop_honeypots=drop_honeypots,
+                                        stats=stats))
+        sources_run.append("censys")
     if crtsh_path:
         _add_all(adapters.crtsh_domains(crtsh_path))
         sources_run.append("crtsh")

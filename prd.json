@@ -715,6 +715,67 @@
         "WHEN the CT findings are documented, THEN the 52-of-56 ground truth and the 7% recall figure are stated with their method"
       ],
       "passes": true
+    },
+    {
+      "id": "T24",
+      "title": "Censys as a second seed source, alongside Shodan (not replacing it)",
+      "priority": 2,
+      "depends_on": [
+        "T16"
+      ],
+      "status": "pending",
+      "description": "Add `adapters.censys_export(path)` reading NDJSON from `censys search --streaming`, plus CLI wiring, so a Censys pull merges into the same target set as the Shodan seed. The Shodan path is untouched. Record shape below was MEASURED against a real authenticated pull (data/censys-mcp-hits.jsonl, 27M, gitignored) - do not build from the documented schema, which lists record shape, header casing and hyphen tokenization as unvalidated. Reference material: tests/fixtures/censys_reference/{censys_seed.json,ADAPTATION.md} (the translated query + the code survey). NOTE: ADAPTATION.md predates the real pull and describes a separate 'web record' shape; the measured pull is host records only, so the details in THIS story win where the two disagree.",
+      "requirements": [
+        "Stages 2,3,4,5,6 need NO changes - verified by reading the code, do not re-litigate. They consume target_id/authority/port/connect_ips/paths only, and T16 already re-keyed the pipeline on (authority, port). `s6._source_coverage` (s6_output.py:200) is a generic groupby over sources[].source, so a new source name shows up in the run header for free. No stage reads seed `meta` at all (grepped) - it is carried for reporting only",
+        "`adapters._open_lines` already branches .gz vs plain; Censys `--streaming` output is plain NDJSON, so no decompression work",
+        "MEASURED record shape: one JSON object per line, shaped {\"host\": {...}}. host.{ip,service_count,services[],location.country_code,autonomous_system.{asn,name,description},whois,operating_system}. Each service: {port,protocol,transport_protocol,banner,labels[{value}],software[{product,vendor,type}],scan_time,endpoints[]}. Each endpoint: {path,hostname,port,endpoint_type,scan_time,http}. endpoint.http also carries {body,status_code,status_reason,uri,protocol,body_size,body_hash_sha256}",
+        "`host.matched_services[]` = [{port,protocol,transport_protocol}] is WHICH service matched the query - use it for target identity and do NOT fan out over all services. One verified host had 28 services and 1 matched",
+        "`endpoint.http.headers` is a MAP, not a list: {\"mcp-session-id\": {\"headers\": [\"<value>\"]}}. The QUERY syntax uses key:/value: but the RESPONSE is a map, and keys preserve the casing the server sent (one record carried both `Content-Length` and `content-length`). Look up case-insensitively",
+        "sources[].observed_at maps from services[].scan_time (ISO8601 Z, e.g. 2026-08-09T22:57:36Z). This one has teeth: `s6._days_since_last_seen` and the whole darkness-window bound read it",
+        "Do NOT route name extraction through `mcp_scanner.cert_names()` - that function exists only to decode Shodan's backslash-escaped ASN.1 SAN blob out of ssl.cert (MCP-Scanner/mcp_scanner.py:182-208) and gets nothing from a Censys record. Read cert names directly, but REUSE the existing filters in `_usable_names` (junk names, IP literals, wildcards, _CLOUD_PTR_SUFFIXES) by factoring the filter loop into a shared helper both adapters call. Do not duplicate the suffix lists",
+        "Name sources in order: endpoint.hostname (skip when it equals the IP), any DNS names on the host record, then cert names. A host with no usable name becomes one ip-target, same as shodan_export",
+        "meta key names MUST match `_meta()`'s existing names (org, isp, asn, tags, http_server, ...) because `merge_targets` shallow-merges meta across sources and mismatched names would silently double up. Map: org <- autonomous_system.name or whois org; asn <- autonomous_system.asn; tags <- [l['value'] for l in labels]; http_server <- the `server` header",
+        "Honeypots: keep dropping them offline via the existing `_is_honeypot`, feeding the same stats['dropped_honeypots'] out-param. Censys's label vocabulary is UNVERIFIED - do not add a query-side or label-based honeypot filter and claim it works",
+        "Wire it up: `s1_seed.run(censys_path=...)`, a `--seed-censys` flag mirroring `--seed-registry`, and add it to cli.py:313's 'at least one of' validation. ~6 mechanical lines. Stage 1 stays offline (fetch it yourself, hand s1 the file), so LIVE_STAGES_NEEDING_CONTACT stays {2,4} and the no-network-at-import guard stays green",
+        "DO NOT use endpoints.path as MCP evidence anywhere. Measured: a bare path term selects ~112,000 hosts with zero response-level MCP evidence. Path only carries meaning nested with a response condition",
+        "DO NOT change the Shodan adapter's behaviour or its existing test expectations, and DO NOT touch tests/fixtures/t20_reference/ (its artifacts are verified byte-identical elsewhere)",
+        "Fixtures must NOT contain real host identifiers: scrub IPs to 203.0.113.x (TEST-NET-3) and names to .example, matching the disclosure discipline FINDINGS.md already follows. Copy the STRUCTURE of the real pull, not the hosts",
+        "`endpoint.endpoint_type == \"MCP\"` is Censys's OWN native MCP classification and is present in returned records - carry it through as a high-value per-endpoint signal. It 401s \"Not entitled\" as a SEARCH SELECTOR on our tier, so read it out of records, never build a query around it",
+        "MCP-classified endpoint objects are METADATA-ONLY: status_code is null and the body is empty, and some have no `http` sub-object at all. An adapter that assumes every endpoint carries `http` will KeyError or silently skip exactly the endpoints Censys already identified as MCP - treat `http` as optional on every endpoint"
+      ],
+      "acceptance_criteria": [
+        "WHEN censys_export reads a host record whose service_count exceeds its matched_services length, THEN exactly the matched services become targets and the unmatched ones do not",
+        "WHEN a record's endpoint.http.headers carries the MCP header under non-canonical casing, THEN the lookup still finds it (case-insensitive) and the same target is produced as for canonical casing",
+        "WHEN a Censys target's name is also present in the Shodan seed, THEN merge_targets collapses them into one target with two sources[] entries and one shallow-merged meta (no duplicated org/asn keys)",
+        "WHEN a Censys host yields no usable name after the shared filter, THEN it becomes one ip-keyed target, identical in shape to what shodan_export produces for the same case",
+        "WHEN sources[].observed_at is read for a Censys target, THEN it equals that service's scan_time and `_days_since_last_seen` computes against it",
+        "WHEN the wildcard/junk/IP-literal/_CLOUD_PTR_SUFFIXES filter is exercised, THEN both adapters call the SAME helper - a suffix list appearing in two places fails review",
+        "WHEN --seed-censys is omitted and no other seed flag is given, THEN cli.py's 'at least one of' validation rejects the run",
+        "WHEN the full suite runs, THEN test_no_network_at_import and test_detection_only stay green and no committed fixture contains an address outside 203.0.113.0/24 or a name outside .example",
+        "WHEN an endpoint has endpoint_type == \"MCP\" but no `http` sub-object (or a null status_code and empty body), THEN it still yields a target and its MCP classification is carried onto the seed record - it must not KeyError and must not be silently dropped"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T25",
+      "title": "Per-source darkness window - the Shodan-only caveat goes silently wrong on a mixed seed",
+      "priority": 2,
+      "depends_on": [
+        "T24"
+      ],
+      "status": "pending",
+      "description": "FINDINGS.md bounds every darkness-age claim by SHODAN's refresh cycle (2026-07-03..2026-08-02, ~30 days) and asserts an age 'can never truthfully exceed that window's width'. Censys has its own, different observation window. `_sources_observed_at` takes the LATEST timestamp across sources, which is correct per record - but `_seed_window` then reports ONE min/max pair spanning both sources, so the FINDINGS caveat becomes quietly false for merged targets. Independent of the adapter itself; must land before any mixed-seed run is published.",
+      "requirements": [
+        "Report the seed window PER SOURCE in the run header, not one min/max spanning all sources",
+        "`_sources_observed_at` keeps taking the latest timestamp across sources - that is right per record and is not what this story changes",
+        "Rewrite the FINDINGS.md darkness-age caveat so it names which source's window bounds a given claim, and so a mixed-seed reader cannot mistake one source's window for the bound on the other"
+      ],
+      "acceptance_criteria": [
+        "WHEN a seed merges Shodan and Censys targets, THEN the run header reports a separate min/max observation window for each source name",
+        "WHEN a single-source run is produced, THEN the header's per-source window for that source equals the single window the previous code reported (no regression in the Shodan-only case)",
+        "WHEN FINDINGS.md states a darkness-age bound, THEN it names the source whose window bounds it"
+      ],
+      "passes": false
     }
   ]
 }

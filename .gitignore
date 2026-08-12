@@ -4,9 +4,16 @@ __pycache__/
 data/
 out/
 *.jsonl
+# ...except test fixtures. The blanket *.jsonl above exists to keep census
+# captures out of git, and it silently swallowed tests/fixtures/t24_reference/
+# too: the T24 tests read a fixture that was never committed, so they passed
+# locally and failed on any fresh checkout. Fixtures are scrubbed by
+# construction (TEST-NET-3 addresses, .example names) and a test enforces it.
+!tests/fixtures/**/*.jsonl
 .env
 *.json.gz
 ralph.lock
 *.log
 ralph.log
 dryrun/
+snapshots/

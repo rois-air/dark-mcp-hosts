@@ -45,9 +45,12 @@ verdict; live rows are tracked, not dropped.
   No brute forcing, no port scanning, no exploitation, no auth attempts. A source-level test
   (`test_detection_only`) enforces this.
 - **Always identifiable.** Every outbound request carries a User-Agent naming this as
-  security research **with a contact address**. `config.user_agent_for(contact)` is the only
-  way to build one and it rejects any contact without an `@`. `--contact` is required for
-  every stage that opens an outbound connection.
+  non-malicious security research. `config.user_agent_for(contact)` is the only way to build
+  one and it still rejects any contact without an `@`, but it deliberately does **not**
+  interpolate that address into the header — embedding it would spray a personal/team email
+  across thousands of third-party server logs. `--contact` remains required for every stage
+  that opens an outbound connection (operator record + RDAP); it just never goes on the wire.
+  Do not "restore" the contact to the UA to make an older test pass.
 - **The LLM is a narrator, never a decider.** Dark-state, resolution status, RDAP result,
   and platform fingerprint are deterministic and auditable. The LLM stage may add
   `is_plausibly_mcp` / `relevance_reason` / `priority` / `one_line_verdict` only.

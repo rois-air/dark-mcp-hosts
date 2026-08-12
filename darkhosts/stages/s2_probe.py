@@ -43,6 +43,19 @@ a server with DNS-rebinding protection rejects every Origin with a bare 403
 that carries no MCP evidence at all. Both are handled rather than traded off -
 see _origin_rejected, which re-sends that one request without the header.
 
+Per-host serialization: a target is an (authority, port) pair, so target
+identity says NOTHING about how many machines the run is aimed at. The
+Censys seed crosses every DNS name on a host with every matched service, so
+one address can back thousands of targets (measured: 46.62.235.178 backs
+2,000 - 100 authorities x 20 ports; the top 10 addresses back 23% of the
+18,838-target seed). A global fan-out bound alone would then put up to
+PROBE_CONCURRENCY simultaneous requests on ONE third-party machine, which
+the project's "at most one concurrent request per host" rule forbids.
+_HostGate closes that: every path walk holds a per-address lock for its
+whole duration, so requests to one address are strictly serialized while
+distinct addresses still run PROBE_CONCURRENCY-wide. See _HostGate for the
+lock/semaphore ordering and _host_key for what "one host" resolves to.
+
 Target identity (T16): a "target" is one authority (a name, or a bare IP
 when no usable name exists) at one port - see darkhosts.adapters. Host
 header and TLS SNI are the authority; connect_ips is a FALLBACK list of
@@ -58,6 +71,7 @@ signal, never the connect target - except for an ip-kind target, which has
 no name to resolve.
 """
 import asyncio
+import contextlib
 import contextvars
 import ipaddress
 import json
@@ -426,13 +440,28 @@ def _origin_rejected(headers, result):
     return any(marker in body for marker in _ORIGIN_REJECTION_MARKERS)
 
 
+# _with_stream's except clause classifies NETWORK outcomes, and these are never
+# network outcomes - they mean our own code is broken. Swallowing one records
+# the target as unreachable, which is indistinguishable from a genuinely dead
+# host and quietly deletes MCP evidence: exactly the direction that inflates a
+# "once served MCP, now absent" reading. It cannot fabricate a takeover verdict
+# (darkness is decided from the DNS dict alone, see s3_classify.host_dark_reason)
+# but it can bias the census toward its own thesis, invisibly. Adding
+# final_host/final_path is what surfaced this: three test doubles lacked
+# resp.url, and the AttributeError read as "host unreachable" instead of "the
+# probe is broken". Crash loudly instead.
+_OUR_BUG = (AttributeError, TypeError, NameError)
+
+
 async def _with_stream(client, insecure_client, bucket, method, url, headers,
                        json_body, handle, extensions=None):
     """Open a streamed request (chasing redirects, see _send_with_redirects) and
     run `handle(resp)`, retrying once with the non-verifying client on a
     TLS-cert error (a cert failure means the host is up, just untrusted).
-    Returns (handle_result, cert_valid, exc, cert_seen); handle_result is None
-    on a hard failure.
+    Returns (handle_result, cert_valid, exc, cert_seen, final_url); handle_result
+    is None on a hard failure. `final_url` is where the redirect chain actually
+    ended (None if no response was obtained) - the caller records it so a
+    followed hop can't credit the requested path with content served elsewhere.
 
     One further bounded retry, same shape as the cert one: if the reply is an
     Origin rejection (see _origin_rejected) the request is re-sent once with the
@@ -451,21 +480,25 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
         try:
             resp = await _send_with_redirects(client, bucket, method, url, **kw_attempt)
             try:
-                return await handle(resp), True, None, False
+                return await handle(resp), True, None, False, resp.url
             finally:
                 await resp.aclose()
+        except _OUR_BUG:
+            raise
         except Exception as exc:
             if insecure_client is not None and _is_cert_error(exc):
                 try:
                     resp = await _send_with_redirects(insecure_client, bucket, method, url,
                                                       **kw_attempt)
                     try:
-                        return await handle(resp), False, None, True
+                        return await handle(resp), False, None, True, resp.url
                     finally:
                         await resp.aclose()
+                except _OUR_BUG:
+                    raise
                 except Exception as exc2:
-                    return None, False, exc2, True
-            return None, True, exc, _is_cert_error(exc)
+                    return None, False, exc2, True, None
+            return None, True, exc, _is_cert_error(exc), None
 
     out = await attempt(headers)
     if _origin_rejected(headers, out[0]):
@@ -475,13 +508,22 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
 
 def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_result,
                      http_status, headers, body_snippet, tier, error,
-                     cert_valid=True):
+                     cert_valid=True, final_host=None, final_path=None):
+    """`path`/`host` are what was ASKED FOR; `final_path`/`final_host` are where
+    the redirect chain ended. They differ whenever a hop was followed, and a
+    followed hop leaves no 3xx behind - so without these two fields a path is
+    silently credited with another path's (or another host's) content, and any
+    per-path yield measurement built on that is wrong. None when the request
+    never reached HTTP at all.
+    """
     return {
         "target_id": target_id,
         "ip": ip,
         "port": port,
         "host": host,
         "path": path,
+        "final_host": final_host,
+        "final_path": final_path,
         "method": method,
         "layer_reached": layer_reached,
         "dns": dns_result,
@@ -495,6 +537,12 @@ def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_
     }
 
 
+def _final_fields(final_url):
+    """Where the redirect chain ended, as capture fields. (None, None) when no
+    response was obtained at all - there is no location to report."""
+    if final_url is None:
+        return {"final_host": None, "final_path": None}
+    return {"final_host": final_url.host, "final_path": final_url.path}
 async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, host_header=None,
                      sni=None, insecure_client=None):
     """Bare GET with the Streamable HTTP Accept header. Under the T14 ladder
@@ -514,14 +562,14 @@ async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, ho
     async def handle(resp):
         return await _read_reply(resp)
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "GET", url, kw["headers"], None, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, _ = result
@@ -543,7 +591,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, ho
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": mcp_scanner.best_tier(signals), "error": None,
-        "cert_valid": cert_valid,
+        "cert_valid": cert_valid, **_final_fields(final_url),
     }
 
 
@@ -560,21 +608,21 @@ async def probe_wellknown(client, url, user_agent, bucket, host_header=None, sni
     async def handle(resp):
         return await _read_reply(resp)
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "GET", url, kw["headers"], None, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, _ = result
     return {
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
-        "tier": None, "error": None, "cert_valid": cert_valid,
+        "tier": None, "error": None, "cert_valid": cert_valid, **_final_fields(final_url),
     }
 
 
@@ -604,14 +652,14 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
     async def handle(resp):
         return await _read_reply(resp, expect_id=init_request["id"])
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "POST", url, kw["headers"], init_request, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, payload = result
@@ -631,7 +679,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": mcp_scanner.best_tier(signals), "error": None,
-        "cert_valid": cert_valid,
+        "cert_valid": cert_valid, **_final_fields(final_url),
     }
 
 
@@ -736,14 +784,14 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
     async def handle(resp):
         return await _read_reply(resp, expect_id=request["id"])
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "POST", url, kw["headers"], request, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
             "modern_evidence": False, "supported_versions": None,
         }
 
@@ -773,12 +821,104 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": "high" if modern_evidence else None, "error": None,
-        "cert_valid": cert_valid, "modern_evidence": modern_evidence,
+        "cert_valid": cert_valid, **_final_fields(final_url), "modern_evidence": modern_evidence,
         "supported_versions": supported_versions,
     }
 
 
 # ---- orchestration -------------------------------------------------------
+
+def _host_key(connect, authority, dns_result):
+    """The single machine a path walk is about to put load on - the unit the
+    "at most one concurrent request per host" rule is written against.
+
+    Derived from the address actually DIALLED, never from target identity:
+    (authority, port) is the identity of a *service record*, and the Censys
+    seed emits thousands of those per machine. Port is deliberately NOT part
+    of the key either - 20 ports on one box is still one box.
+
+    Three shapes, in order:
+      - a connect_ips entry (`connect`): that literal address IS the dial
+        target, so it is the key. Every Censys name-target carries one, which
+        is the case this whole mechanism exists for: 100 authorities x 20
+        ports sharing an IP collapse to one key, hence one lane.
+      - no connect_ips: the lowest address the authority resolved to. An
+        ip-kind target lands here too and keys on itself, since _probe_target
+        synthesizes its dns_result as {"a": [authority]}. min() rather than
+        first() so round-robin answers that merely differ in ORDER still
+        share a key.
+      - nothing resolved: the authority name. Nothing will connect anyway, so
+        the lane is academic; distinct dead names simply stay distinct.
+
+    What this does NOT group: two name-only targets (crt.sh / the registry,
+    empty connect_ips) that share a machine but publish disjoint address sets
+    - a CDN name pair, or one name answering [A, B] and another [B]. They get
+    separate lanes and can be probed concurrently. The pre-DNS half of the
+    fix has no cure for that; the post-DNS half only sees the answer this
+    target got. Accepted because those two sources are name-per-host by
+    construction (no service fan-out), so they cannot pile thousands of
+    targets on one machine the way the Censys cross-product does.
+    """
+    if connect:
+        return connect
+    addresses = (dns_result.get("a") or []) + (dns_result.get("aaaa") or [])
+    return min(addresses) if addresses else authority
+
+
+class _HostGate:
+    """The two throttles stage 2 runs under, acquired in ONE fixed order.
+
+      1. a per-host asyncio.Lock, created on demand, held for a whole path
+         walk - the "at most one concurrent request per host" rule;
+      2. the global PROBE_CONCURRENCY semaphore - overall fan-out.
+
+    Order matters and is the whole design. Taking the semaphore FIRST (what
+    run() used to do, one level up) lets 2,000 targets that share an address
+    fill all 25 slots and then queue on each other's lock: 24 slots parked,
+    one request in flight, unrelated hosts starved behind a single slow
+    machine. Taking the lock first means a target waiting its turn on a busy
+    host holds nothing, so the semaphore only ever admits work that can
+    actually proceed.
+
+    That ordering is also why nothing can wedge: lock-then-semaphore is a
+    total order over the two resource classes, so no hold-and-wait cycle
+    exists. A semaphore holder always holds exactly one lock and waits on
+    nothing further, so it finishes and releases both; the semaphore drains
+    on its own. `fanout()` is the semaphore alone, for pre-walk work (DNS)
+    that must be bounded but is aimed at a resolver, not at the target host -
+    it must never be taken while a host lock is held.
+
+    Locks are kept, not reaped: one asyncio.Lock per distinct address, ~18k
+    entries at Censys seed scale, which is far cheaper than getting
+    refcounted teardown right under concurrent acquisition.
+    """
+
+    def __init__(self, concurrency):
+        self._sem = asyncio.Semaphore(concurrency)
+        self._locks = {}
+
+    def _lock_for(self, key):
+        # No await between the miss and the insert, so two tasks racing for
+        # the same new key cannot each build their own lock.
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = self._locks[key] = asyncio.Lock()
+        return lock
+
+    @contextlib.asynccontextmanager
+    async def hold(self, key):
+        """Exclusive use of one host, plus a global fan-out slot."""
+        async with self._lock_for(key):
+            async with self._sem:
+                yield
+
+    @contextlib.asynccontextmanager
+    async def fanout(self):
+        """A global fan-out slot only - for work that is not aimed at the
+        target host. Never call this while holding a host lock."""
+        async with self._sem:
+            yield
+
 
 def _capture_key(record):
     """Old captures (pre-T16) have no target_id: synthesize one from host (or
@@ -844,7 +984,9 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                   modern_result["layer_reached"], dns_result,
                                   modern_result["http_status"], modern_result["headers"],
                                   modern_result["body_snippet"], modern_result["tier"],
-                                  modern_result["error"], modern_result["cert_valid"])
+                                  modern_result["error"], modern_result["cert_valid"],
+                                  modern_result.get("final_host"),
+                                  modern_result.get("final_path"))
         if modern_result["supported_versions"] is not None:
             record["supported_versions"] = modern_result["supported_versions"]
         append_jsonl(output_path, record)
@@ -881,7 +1023,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                   post_result["layer_reached"], dns_result,
                                   post_result["http_status"], post_result["headers"],
                                   post_result["body_snippet"], post_result["tier"],
-                                  post_result["error"], post_result["cert_valid"])
+                                  post_result["error"], post_result["cert_valid"],
+                                  post_result.get("final_host"), post_result.get("final_path"))
         append_jsonl(output_path, record)
         existing_by_key[post_key] = record
     else:
@@ -906,7 +1049,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                       get_result["layer_reached"], dns_result,
                                       get_result["http_status"], get_result["headers"],
                                       get_result["body_snippet"], get_result["tier"],
-                                      get_result["error"], get_result["cert_valid"])
+                                      get_result["error"], get_result["cert_valid"],
+                                      get_result.get("final_host"), get_result.get("final_path"))
             append_jsonl(output_path, record)
             existing_by_key[get_key] = record
         else:
@@ -1011,7 +1155,9 @@ def _record_redirect_findings(sink, from_target_id, from_port, output_path, exis
 
 async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agent,
                          sleep_fn, output_path, existing_by_key, dns_cache,
-                         insecure_client=None):
+                         insecure_client=None, *, gate):
+    # gate is required, and keyword-only so it can't be lost among the trailing
+    # optionals: a caller that forgets it would probe with no throttle at all.
     target_id = target["target_id"]
     authority = target["authority"]
     port = target["port"]
@@ -1023,12 +1169,20 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     # so a name that has gone NXDOMAIN reads as dark even while a stale
     # connect_ips entry still answers. Keyed on the authority alone (T16): the
     # answer is a function of the name, not of which target/port recorded it.
+    #
+    # Resolution runs under the fan-out semaphore but under NO host lock: the
+    # load lands on a recursive resolver, not on the target machine, and the
+    # answer is what _host_key needs to pick the lock for a name-only target -
+    # so it has to happen first. Taking a lock later, after this slot is
+    # released, is what keeps the acquisition order lock-then-semaphore (see
+    # _HostGate).
     dns_result = dns_cache.get(authority)
     if dns_result is None:
         if is_ip:
             dns_result = {"status": "LITERAL", "a": [authority], "aaaa": [], "cname_chain": []}
         else:
-            dns_result = await resolve_host(authority, resolver, sleep_fn)
+            async with gate.fanout():
+                dns_result = await resolve_host(authority, resolver, sleep_fn)
         dns_cache[authority] = dns_result
 
     host_header = None if is_ip else authority
@@ -1050,12 +1204,19 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     # capture's `ip`, not None). A name-only target (empty connect_ips, kind
     # "name") has no recorded address at all: dial the authority directly and
     # let httpx resolve it - `ip` stays None, since no literal address is known.
+    #
+    # One host lock per WALK, not per target: a walk aims every one of its
+    # requests at exactly one address, and advancing to the next connect_ips
+    # entry aims them at a different machine, which is a different lane. A
+    # lock spanning the whole target would hold the first address's lane
+    # while probing the second's, and leave the second unserialized.
     candidates = target.get("connect_ips") or ([authority] if is_ip else [None])
     for connect in candidates:
-        found_high, hard_tcp_fail = await _walk_paths(
-            target_id, connect, authority, port, host_header, sni, scheme,
-            dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
-            output_path, existing_by_key, insecure_client, list(extra_paths))
+        async with gate.hold(_host_key(connect, authority, dns_result)):
+            found_high, hard_tcp_fail = await _walk_paths(
+                target_id, connect, authority, port, host_header, sni, scheme,
+                dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+                output_path, existing_by_key, insecure_client, list(extra_paths))
         if not hard_tcp_fail:
             break
 
@@ -1098,7 +1259,12 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
         }
 
     resolver = resolver or dns.asyncresolver.Resolver()
-    bucket = TokenBucket(config.HTTP_RATE_LIMIT)
+    # Same injected clock the DNS retries and PER_HOST_DELAY use. In production
+    # sleep_fn IS asyncio.sleep, so the global rate limit is unchanged; under an
+    # offline test it stops the bucket spacing requests on REAL time, which
+    # otherwise makes every stage-2 test wait 1/HTTP_RATE_LIMIT per request and
+    # hides all concurrency behind that gap (CLAUDE.md: inject the clock).
+    bucket = TokenBucket(config.HTTP_RATE_LIMIT, sleep_fn=sleep_fn)
 
     owns_client = client is None
     if owns_client:
@@ -1114,20 +1280,30 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
         if insecure_client is None:
             insecure_client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT, verify=False)
 
-    # Probe distinct targets concurrently; the semaphore bounds fan-out. Appends
-    # and the shared dedup dicts carry no `await`, so within one event loop they are
-    # atomic — no lock needed. Per-target errors are isolated so one bad host cannot
-    # abort a census of thousands.
-    sem = asyncio.Semaphore(config.PROBE_CONCURRENCY)
+    # Probe distinct targets concurrently. The gate bounds fan-out AND serializes
+    # per host - it is taken inside _probe_target rather than around it, because
+    # the host lock can only be chosen once DNS has answered, and because a target
+    # queued behind a busy host must not be sitting on a fan-out slot while it
+    # waits (see _HostGate). Appends and the shared dedup dicts carry no `await`,
+    # so within one event loop they are atomic — no lock needed. Per-target errors
+    # are isolated so one bad host cannot abort a census of thousands.
+    gate = _HostGate(config.PROBE_CONCURRENCY)
 
     async def _one(target):
-        async with sem:
-            try:
-                await _probe_target(target, mcp_scanner, resolver, client,
-                                     bucket, user_agent, sleep_fn, output_path,
-                                     existing_by_key, dns_cache, insecure_client)
-            except Exception:
-                logger.exception("probe failed for %s", target.get("target_id"))
+        try:
+            await _probe_target(target, mcp_scanner, resolver, client,
+                                 bucket, user_agent, sleep_fn, output_path,
+                                 existing_by_key, dns_cache, insecure_client,
+                                 gate=gate)
+        except _OUR_BUG:
+            # Same reasoning as _with_stream's guard, one level up and with a
+            # worse failure: this target produces NO captures at all, and a
+            # census of thousands hides the log line. Isolating a bad HOST is
+            # the point of this handler; isolating a bug in our own code just
+            # shrinks the census silently.
+            raise
+        except Exception:
+            logger.exception("probe failed for %s", target.get("target_id"))
 
     async def _main():
         try:

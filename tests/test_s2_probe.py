@@ -4,6 +4,7 @@ import os
 
 import dns.resolver
 import httpx
+import pytest
 
 from darkhosts import config
 from darkhosts.stages import s2_probe
@@ -103,6 +104,15 @@ class FakeClient:
         return _FakeRequest(method, url, headers=headers, json=json, extensions=extensions)
 
     async def send(self, request, stream=True, follow_redirects=False):
+        # Real httpx stamps the response with the request that produced it, and
+        # production reads resp.url to record where a redirect chain ended.
+        # Stamped here, at the one exit, so a new early return inside _send
+        # can't quietly ship an unstamped response again.
+        resp = await self._send(request)
+        resp.url = httpx.URL(request.url)
+        return resp
+
+    async def _send(self, request):
         method, url = request.method, request.url
         headers = dict(request.headers or {})
         host = headers.get("Host")
@@ -762,7 +772,9 @@ def test_redirect_hops_are_bounded_and_each_one_throttled(tmp_path, monkeypatch)
 
     class CountingBucket(s2_probe.TokenBucket):
         def __init__(self, *args, **kwargs):
-            super().__init__(*args, sleep_fn=NO_SLEEP, **kwargs)
+            # run() now hands the bucket the stage's own injected sleep_fn
+            # (NO_SLEEP here), so this no longer has to force one in.
+            super().__init__(*args, **kwargs)
             self.enters = 0
             created_buckets.append(self)
 
@@ -835,6 +847,133 @@ def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
     assert cap["tier"] == "high"
 
 
+def test_capture_records_where_the_redirect_chain_actually_ended(tmp_path):
+    """A followed redirect leaves no 3xx behind, so a capture written under the
+    REQUESTED path silently credits that path with another path's content.
+
+    Measured on the 2026-08-10 census: path='/' scored 542 medium and 18 high
+    tiers while only 13 3xx were recorded across all 11,798 captures, because
+    every same-host redirect off '/' was folded into '/'s score. PRIMARY_PATHS
+    is ordered by "measured yield" and '/' sits third in it. Record where the
+    chain ended so the next yield measurement means what it says.
+    """
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+
+    def handler(request):
+        if request.url.path == "/mcp":
+            return httpx.Response(307, headers={"Location": "/mcp_endpoint/"})
+        return httpx.Response(
+            406, headers={"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2",
+                          "content-type": "application/json"}, content=b"{}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                               follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=_alive_resolver(), client=client, sleep_fn=NO_SLEEP)
+
+    cap = next(c for c in read_jsonl(str(out_path)) if c["path"] == "/mcp")
+    assert cap["http_status"] == 406              # the final response
+    assert cap["final_path"] == "/mcp_endpoint/"  # ...and where it came from
+    assert cap["final_host"] == "1.2.3.4"         # same host: no cross-host hop
+
+
+def test_capture_without_a_redirect_reports_the_path_it_asked_for(tmp_path):
+    # No redirect: final_* must equal what was requested, so a reader can tell
+    # "went nowhere" from "went somewhere" without a special case for null.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(404)),
+        follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=_alive_resolver(), client=client, sleep_fn=NO_SLEEP)
+
+    checked = 0
+    for cap in read_jsonl(str(out_path)):
+        if cap["layer_reached"] == "http":
+            assert cap["final_path"] == cap["path"]
+            assert cap["final_host"] == cap["ip"]
+            checked += 1
+    assert checked, "no HTTP-layer capture to check"
+
+
+def test_followed_cross_host_redirect_names_the_other_host(tmp_path):
+    # The same bug one level up: a cross-host hop that IS followed writes
+    # another host's content under this target's path. final_host must say so.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+
+    def handler(request):
+        if request.url.host == "1.2.3.4":
+            return httpx.Response(
+                301, headers={"Location": "https://mcp-moved.example.com/elsewhere"})
+        return httpx.Response(
+            406, headers={"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2",
+                          "content-type": "application/json"}, content=b"{}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                               follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
+    resolver = FakeResolver({
+        ("mcp.example.com", "A"): ["1.2.3.4"],
+        ("mcp.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp.example.com", "CNAME"): dns.resolver.NoAnswer(),
+        ("mcp-moved.example.com", "A"): ["5.6.7.8"],
+        ("mcp-moved.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp-moved.example.com", "CNAME"): dns.resolver.NoAnswer(),
+    })
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    cap = next(c for c in read_jsonl(str(out_path)) if c["ip"] == "1.2.3.4")
+    assert cap["final_host"] == "mcp-moved.example.com"
+    assert cap["final_path"] == "/elsewhere"
+
+
+def test_a_bug_in_our_own_code_crashes_instead_of_reading_as_unreachable(tmp_path):
+    """_with_stream classifies NETWORK outcomes. An AttributeError/TypeError/
+    NameError is not one - it means the probe is broken - and swallowing it
+    records the target as unreachable, which no reader can tell apart from a
+    genuinely dead host. That silently deletes MCP evidence, biasing the census
+    toward its own "once served MCP, now absent" thesis.
+
+    This is not hypothetical: adding final_host/final_path made production read
+    resp.url, three test doubles didn't model it, and the resulting
+    AttributeError surfaced as "connection refused" across 15 tests.
+    """
+    class BrokenClient(FakeClient):
+        async def send(self, request, stream=True, follow_redirects=False):
+            raise AttributeError("'FakeStreamResponse' object has no attribute 'url'")
+
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    with pytest.raises(AttributeError):
+        s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                     resolver=_alive_resolver(), client=BrokenClient({}), sleep_fn=NO_SLEEP)
+
+
+def test_a_real_network_failure_is_still_recorded_not_raised(tmp_path):
+    # The guard above must not turn genuine transport errors into crashes -
+    # a dead host is the single most common thing this probe encounters.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=_alive_resolver(), client=FakeClient({}), sleep_fn=NO_SLEEP)
+    caps = read_jsonl(str(out_path))
+    assert caps and all(c["tier"] is None for c in caps)
+    assert any(c["error"] == "ConnectError" for c in caps)
+
+
 def test_redirect_to_dangling_host_is_recorded_as_candidate_not_followed(tmp_path):
     # A live, registered host that 301s to a host which no longer resolves: the
     # probe must NOT chase the dead hop, and must surface the dangling target as
@@ -904,11 +1043,10 @@ class OriginValidatingClient(FakeClient):
         super().__init__(plan, default=default)
         self._reject_body = body
 
-    async def send(self, request, stream=True, follow_redirects=False):
+    async def _send(self, request):
         headers = dict(request.headers or {})
         if "Origin" not in headers:
-            return await super().send(request, stream=stream,
-                                      follow_redirects=follow_redirects)
+            return await super()._send(request)
         self.calls.append((request.method, request.url, headers.get("Host"),
                            (request.extensions or {}).get("sni_hostname")))
         self.sent_headers.append((request.method, request.url, headers))
@@ -1133,3 +1271,214 @@ def test_trimmed_path_list_cuts_projected_request_volume_by_30_percent():
         open(os.path.join(_T15_REFERENCE_DIR, "volume_projection.json")))
     assert projection["reduction"] >= 0.30
     assert projection["projected_total_requests"] < projection["baseline_total_requests"]
+
+
+# ---- per-host serialization ----------------------------------------------
+#
+# A target is an (authority, port) pair, so PROBE_CONCURRENCY bounds targets in
+# flight, NOT machines in flight. The Censys seed crosses every name on a host
+# with every matched service, so one address can back thousands of targets
+# (46.62.235.178 backs 2,000 of the 18,838) - which used to mean up to 25
+# simultaneous requests at one third-party machine, against the project's "at
+# most one concurrent request per host" rule. These tests assert the observed
+# interleaving of real in-flight requests, not the existence of a lock object.
+
+
+class TracingClient:
+    """Records an enter/exit event around every in-flight request and yields to
+    the event loop in between, so any concurrency the gate permits actually
+    interleaves and shows up in the trace. `slow` names addresses whose requests
+    yield extra times, to model a host that answers slowly.
+
+    Every send gets a FRESH response object: FakeClient's plan reuses one
+    instance per (method, url), which is fine serially but would let two
+    genuinely concurrent reads share stream state.
+    """
+
+    def __init__(self, status=404, yields=2, slow=()):
+        self.events = []
+        self._status = status
+        self._yields = yields
+        self._slow = set(slow)
+
+    def build_request(self, method, url, headers=None, json=None, extensions=None):
+        return _FakeRequest(method, url, headers=headers, json=json, extensions=extensions)
+
+    async def send(self, request, stream=True, follow_redirects=False):
+        url = httpx.URL(request.url)
+        event = {
+            "addr": url.host,
+            "authority": (request.headers or {}).get("Host") or url.host,
+            "port": url.port,
+        }
+        self.events.append(dict(event, phase="enter"))
+        for _ in range(self._yields * (3 if url.host in self._slow else 1)):
+            await asyncio.sleep(0)
+        self.events.append(dict(event, phase="exit"))
+        resp = FakeStreamResponse(self._status, {"content-type": "text/plain"},
+                                  body=b"not found")
+        resp.url = url
+        return resp
+
+
+def _peak_inflight(events, key):
+    """Highest number of requests simultaneously in flight for each key, and
+    overall. key maps an event dict to its bucket."""
+    per_key = {}
+    live = {}
+    total = peak_total = 0
+    for e in events:
+        bucket = key(e)
+        if e["phase"] == "enter":
+            live[bucket] = live.get(bucket, 0) + 1
+            total += 1
+        else:
+            live[bucket] -= 1
+            total -= 1
+        per_key[bucket] = max(per_key.get(bucket, 0), live[bucket])
+        peak_total = max(peak_total, total)
+    return per_key, peak_total
+
+
+def _walk_runs(events, key):
+    """Consecutive-run count per host: how many separate, non-interleaved
+    stretches of requests each address saw. One run per walk means the walks
+    were serialized end to end; more means they were shuffled together."""
+    runs = {}
+    last = {}
+    for e in events:
+        if e["phase"] != "enter":
+            continue
+        addr = e["addr"]
+        who = key(e)
+        if last.get(addr) != who:
+            runs[addr] = runs.get(addr, 0) + 1
+            last[addr] = who
+    return runs
+
+
+def _run_seed(tmp_path, seed, resolver, client):
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    return str(out_path)
+
+
+def _resolver_for(names, address="9.9.9.9"):
+    plan = {}
+    for name in names:
+        plan[(name, "A")] = [address]
+        plan[(name, "AAAA")] = dns.resolver.NoAnswer()
+        plan[(name, "CNAME")] = dns.resolver.NoAnswer()
+    return FakeResolver(plan)
+
+
+def test_targets_sharing_one_address_are_probed_one_at_a_time(tmp_path):
+    # The Censys shape in miniature: 3 DNS names x 2 ports, all one machine.
+    names = [f"vhost{i}.example.com" for i in range(3)]
+    seed = [_target(name, port=port, connect_ips=["9.9.9.9"])
+            for name in names for port in (443, 8443)]
+    client = TracingClient()
+
+    _run_seed(tmp_path, seed, _resolver_for(names), client)
+
+    per_addr, _ = _peak_inflight(client.events, lambda e: e["addr"])
+    # THE invariant: never two requests at 9.9.9.9 at the same moment.
+    assert per_addr == {"9.9.9.9": 1}
+    # ...and not merely one-at-a-time-by-luck: each of the 6 walks ran as one
+    # uninterrupted stretch, because the lock is held for a whole walk.
+    assert _walk_runs(client.events, lambda e: (e["authority"], e["port"])) == {"9.9.9.9": 6}
+    # The trace is non-trivial - every target really did issue its full walk:
+    # three requests per path (the always-on modern probe, then the legacy
+    # POST, then the GET fallback this plan's 404 default provokes).
+    assert len([e for e in client.events if e["phase"] == "enter"]) == 6 * 3 * len(
+        s2_probe.PRIMARY_PATHS)
+
+
+def test_name_only_targets_are_grouped_by_the_address_they_resolve_to(tmp_path):
+    # crt.sh / registry shape: no connect_ips at all, so the lock key can only
+    # come from the DNS answer - the URL still carries the NAME, and keying on
+    # that would leave these three free to hammer one box in parallel.
+    names = [f"tenant{i}.example.com" for i in range(3)]
+    seed = [_target(name) for name in names]
+    client = TracingClient()
+
+    _run_seed(tmp_path, seed, _resolver_for(names, "7.7.7.7"), client)
+
+    per_name, _ = _peak_inflight(client.events, lambda e: e["addr"])
+    assert set(per_name) == set(names)          # dialled by name, as httpx would
+    assert max(per_name.values()) == 1
+    # All three names are one machine: at most one request to it, ever.
+    _, peak_total = _peak_inflight(client.events, lambda e: "7.7.7.7")
+    assert peak_total == 1
+
+
+def test_targets_on_distinct_addresses_still_run_concurrently(tmp_path):
+    # The fix must not collapse the census into a single lane.
+    seed = [_target(f"h{i}.example.com", connect_ips=[f"9.9.9.{i}"]) for i in range(5)]
+    client = TracingClient()
+
+    _run_seed(tmp_path, seed, _resolver_for([f"h{i}.example.com" for i in range(5)]), client)
+
+    per_addr, peak_total = _peak_inflight(client.events, lambda e: e["addr"])
+    assert set(per_addr) == {f"9.9.9.{i}" for i in range(5)}
+    assert max(per_addr.values()) == 1     # still one at a time per address
+    assert peak_total == 5                 # but all five addresses at once
+
+
+def test_a_busy_address_does_not_park_the_global_fanout_slots(tmp_path, monkeypatch):
+    # Ordering test - the per-host lock is taken BEFORE the fan-out semaphore.
+    # Reverse the two and the three targets queued behind 9.9.9.9 each block
+    # while SITTING ON a fan-out slot, so the unrelated host last in the seed
+    # is stuck behind them in the semaphore's FIFO queue: one slow machine
+    # setting the pace for the whole census, which is the head-of-line stall
+    # this ordering exists to prevent.
+    #
+    # Peak concurrency alone does NOT catch that (it still reaches 2 once the
+    # queue eventually drains) - what catches it is WHEN the unrelated host
+    # gets to start. Measured over this seed: 1 request to the busy address
+    # before it starts with the lock first, 37 with the semaphore first.
+    monkeypatch.setattr(config, "PROBE_CONCURRENCY", 2)
+    crowded = [f"vhost{i}.example.com" for i in range(4)]
+    seed = [_target(name, connect_ips=["9.9.9.9"]) for name in crowded]
+    seed.append(_target("elsewhere.example.com", connect_ips=["8.8.8.8"]))
+    client = TracingClient(slow=("9.9.9.9",))
+
+    resolver = _resolver_for(crowded + ["elsewhere.example.com"])
+    _run_seed(tmp_path, seed, resolver, client)
+
+    per_addr, peak_total = _peak_inflight(client.events, lambda e: e["addr"])
+    assert per_addr["9.9.9.9"] == 1     # the invariant still holds under contention
+    assert peak_total == 2              # ...without collapsing to a single lane
+
+    enters = [e["addr"] for e in client.events if e["phase"] == "enter"]
+    one_full_walk = 2 * len(s2_probe.PRIMARY_PATHS)   # POST + GET fallback per path
+    assert enters.index("8.8.8.8") < one_full_walk
+
+
+def test_host_key_shapes():
+    resolved = {"status": "OK", "a": ["1.1.1.1", "2.2.2.2"], "aaaa": []}
+
+    # A connect_ips entry is the address dialled, so it IS the key - the same
+    # key for every (name, port) the Censys cross-product hangs off that IP.
+    assert s2_probe._host_key("1.2.3.4", "a.example.com", resolved) == "1.2.3.4"
+    assert (s2_probe._host_key("1.2.3.4", "a.example.com", resolved)
+            == s2_probe._host_key("1.2.3.4", "b.example.com", resolved))
+
+    # No connect_ips: the resolved address, chosen order-independently so a
+    # round-robin answer doesn't hand two names different lanes.
+    assert s2_probe._host_key(None, "a.example.com", resolved) == "1.1.1.1"
+    assert s2_probe._host_key(
+        None, "b.example.com", {"a": ["2.2.2.2", "1.1.1.1"], "aaaa": []}) == "1.1.1.1"
+
+    # ip-kind: _probe_target synthesizes a LITERAL dns_result, so it keys on
+    # itself without a special case.
+    literal = {"status": "LITERAL", "a": ["9.9.9.9"], "aaaa": [], "cname_chain": []}
+    assert s2_probe._host_key(None, "9.9.9.9", literal) == "9.9.9.9"
+
+    # Nothing resolved: nothing will connect either, so distinct dead names
+    # just stay in distinct (idle) lanes.
+    dead = {"status": "NXDOMAIN", "a": [], "aaaa": []}
+    assert s2_probe._host_key(None, "gone.example.com", dead) == "gone.example.com"
