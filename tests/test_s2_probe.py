@@ -4,6 +4,7 @@ import os
 
 import dns.resolver
 import httpx
+import pytest
 
 from darkhosts import config
 from darkhosts.stages import s2_probe
@@ -862,6 +863,44 @@ def test_followed_cross_host_redirect_names_the_other_host(tmp_path):
     cap = next(c for c in read_jsonl(str(out_path)) if c["ip"] == "1.2.3.4")
     assert cap["final_host"] == "mcp-moved.example.com"
     assert cap["final_path"] == "/elsewhere"
+
+
+def test_a_bug_in_our_own_code_crashes_instead_of_reading_as_unreachable(tmp_path):
+    """_with_stream classifies NETWORK outcomes. An AttributeError/TypeError/
+    NameError is not one - it means the probe is broken - and swallowing it
+    records the target as unreachable, which no reader can tell apart from a
+    genuinely dead host. That silently deletes MCP evidence, biasing the census
+    toward its own "once served MCP, now absent" thesis.
+
+    This is not hypothetical: adding final_host/final_path made production read
+    resp.url, three test doubles didn't model it, and the resulting
+    AttributeError surfaced as "connection refused" across 15 tests.
+    """
+    class BrokenClient(FakeClient):
+        async def send(self, request, stream=True, follow_redirects=False):
+            raise AttributeError("'FakeStreamResponse' object has no attribute 'url'")
+
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    with pytest.raises(AttributeError):
+        s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                     resolver=_alive_resolver(), client=BrokenClient({}), sleep_fn=NO_SLEEP)
+
+
+def test_a_real_network_failure_is_still_recorded_not_raised(tmp_path):
+    # The guard above must not turn genuine transport errors into crashes -
+    # a dead host is the single most common thing this probe encounters.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=_alive_resolver(), client=FakeClient({}), sleep_fn=NO_SLEEP)
+    caps = read_jsonl(str(out_path))
+    assert caps and all(c["tier"] is None for c in caps)
+    assert any(c["error"] == "ConnectError" for c in caps)
 
 
 def test_redirect_to_dangling_host_is_recorded_as_candidate_not_followed(tmp_path):

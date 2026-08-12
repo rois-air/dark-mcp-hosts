@@ -386,6 +386,19 @@ async def _send_with_redirects(client, bucket, method, url, **kw):
         hop += 1
 
 
+# _with_stream's except clause classifies NETWORK outcomes, and these are never
+# network outcomes - they mean our own code is broken. Swallowing one records
+# the target as unreachable, which is indistinguishable from a genuinely dead
+# host and quietly deletes MCP evidence: exactly the direction that inflates a
+# "once served MCP, now absent" reading. It cannot fabricate a takeover verdict
+# (darkness is decided from the DNS dict alone, see s3_classify.host_dark_reason)
+# but it can bias the census toward its own thesis, invisibly. Adding
+# final_host/final_path is what surfaced this: three test doubles lacked
+# resp.url, and the AttributeError read as "host unreachable" instead of "the
+# probe is broken". Crash loudly instead.
+_OUR_BUG = (AttributeError, TypeError, NameError)
+
+
 async def _with_stream(client, insecure_client, bucket, method, url, headers,
                        json_body, handle, extensions=None):
     """Open a streamed request (chasing redirects, see _send_with_redirects) and
@@ -407,6 +420,8 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
             return await handle(resp), True, None, False, resp.url
         finally:
             await resp.aclose()
+    except _OUR_BUG as exc:
+        raise
     except Exception as exc:
         if insecure_client is not None and _is_cert_error(exc):
             try:
@@ -415,6 +430,8 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
                     return await handle(resp), False, None, True, resp.url
                 finally:
                     await resp.aclose()
+            except _OUR_BUG:
+                raise
             except Exception as exc2:
                 return None, False, exc2, True, None
         return None, True, exc, _is_cert_error(exc), None
@@ -1020,6 +1037,13 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
                 await _probe_target(target, mcp_scanner, resolver, client,
                                      bucket, user_agent, sleep_fn, output_path,
                                      existing_by_key, dns_cache, insecure_client)
+            except _OUR_BUG:
+                # Same reasoning as _with_stream's guard, one level up and with a
+                # worse failure: this target produces NO captures at all, and a
+                # census of thousands hides the log line. Isolating a bad HOST is
+                # the point of this handler; isolating a bug in our own code just
+                # shrinks the census silently.
+                raise
             except Exception:
                 logger.exception("probe failed for %s", target.get("target_id"))
 
