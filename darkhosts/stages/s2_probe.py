@@ -391,8 +391,10 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
     """Open a streamed request (chasing redirects, see _send_with_redirects) and
     run `handle(resp)`, retrying once with the non-verifying client on a
     TLS-cert error (a cert failure means the host is up, just untrusted).
-    Returns (handle_result, cert_valid, exc, cert_seen); handle_result is None
-    on a hard failure.
+    Returns (handle_result, cert_valid, exc, cert_seen, final_url); handle_result
+    is None on a hard failure. `final_url` is where the redirect chain actually
+    ended (None if no response was obtained) - the caller records it so a
+    followed hop can't credit the requested path with content served elsewhere.
     """
     kw = {"headers": headers}
     if json_body is not None:
@@ -402,7 +404,7 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
     try:
         resp = await _send_with_redirects(client, bucket, method, url, **kw)
         try:
-            return await handle(resp), True, None, False
+            return await handle(resp), True, None, False, resp.url
         finally:
             await resp.aclose()
     except Exception as exc:
@@ -410,23 +412,32 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
             try:
                 resp = await _send_with_redirects(insecure_client, bucket, method, url, **kw)
                 try:
-                    return await handle(resp), False, None, True
+                    return await handle(resp), False, None, True, resp.url
                 finally:
                     await resp.aclose()
             except Exception as exc2:
-                return None, False, exc2, True
-        return None, True, exc, _is_cert_error(exc)
+                return None, False, exc2, True, None
+        return None, True, exc, _is_cert_error(exc), None
 
 
 def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_result,
                      http_status, headers, body_snippet, tier, error,
-                     cert_valid=True):
+                     cert_valid=True, final_host=None, final_path=None):
+    """`path`/`host` are what was ASKED FOR; `final_path`/`final_host` are where
+    the redirect chain ended. They differ whenever a hop was followed, and a
+    followed hop leaves no 3xx behind - so without these two fields a path is
+    silently credited with another path's (or another host's) content, and any
+    per-path yield measurement built on that is wrong. None when the request
+    never reached HTTP at all.
+    """
     return {
         "target_id": target_id,
         "ip": ip,
         "port": port,
         "host": host,
         "path": path,
+        "final_host": final_host,
+        "final_path": final_path,
         "method": method,
         "layer_reached": layer_reached,
         "dns": dns_result,
@@ -440,6 +451,12 @@ def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_
     }
 
 
+def _final_fields(final_url):
+    """Where the redirect chain ended, as capture fields. (None, None) when no
+    response was obtained at all - there is no location to report."""
+    if final_url is None:
+        return {"final_host": None, "final_path": None}
+    return {"final_host": final_url.host, "final_path": final_url.path}
 async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, host_header=None,
                      sni=None, insecure_client=None):
     """Bare GET with the Streamable HTTP Accept header. Under the T14 ladder
@@ -459,14 +476,14 @@ async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, ho
     async def handle(resp):
         return await _read_reply(resp)
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "GET", url, kw["headers"], None, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, _ = result
@@ -488,7 +505,7 @@ async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, ho
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": mcp_scanner.best_tier(signals), "error": None,
-        "cert_valid": cert_valid,
+        "cert_valid": cert_valid, **_final_fields(final_url),
     }
 
 
@@ -505,21 +522,21 @@ async def probe_wellknown(client, url, user_agent, bucket, host_header=None, sni
     async def handle(resp):
         return await _read_reply(resp)
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "GET", url, kw["headers"], None, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, _ = result
     return {
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
-        "tier": None, "error": None, "cert_valid": cert_valid,
+        "tier": None, "error": None, "cert_valid": cert_valid, **_final_fields(final_url),
     }
 
 
@@ -549,14 +566,14 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
     async def handle(resp):
         return await _read_reply(resp, expect_id=init_request["id"])
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "POST", url, kw["headers"], init_request, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, payload = result
@@ -576,7 +593,7 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": mcp_scanner.best_tier(signals), "error": None,
-        "cert_valid": cert_valid,
+        "cert_valid": cert_valid, **_final_fields(final_url),
     }
 
 
@@ -625,14 +642,14 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
     async def handle(resp):
         return await _read_reply(resp, expect_id=request["id"])
 
-    result, cert_valid, exc, cert_seen = await _with_stream(
+    result, cert_valid, exc, cert_seen, final_url = await _with_stream(
         client, insecure_client, bucket, "POST", url, kw["headers"], request, handle,
         extensions=kw.get("extensions"))
     if result is None:
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid,
+            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
             "modern_evidence": False, "supported_versions": None,
         }
 
@@ -654,7 +671,7 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
         "layer_reached": "http", "http_status": status,
         "headers": headers_dict, "body_snippet": text[:config.BODY_SNIPPET_MAX],
         "tier": "high" if modern_evidence else None, "error": None,
-        "cert_valid": cert_valid, "modern_evidence": modern_evidence,
+        "cert_valid": cert_valid, **_final_fields(final_url), "modern_evidence": modern_evidence,
         "supported_versions": supported_versions,
     }
 
@@ -725,7 +742,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                       modern_result["layer_reached"], dns_result,
                                       modern_result["http_status"], modern_result["headers"],
                                       modern_result["body_snippet"], modern_result["tier"],
-                                      modern_result["error"], modern_result["cert_valid"])
+                                      modern_result["error"], modern_result["cert_valid"],
+                                      modern_result.get("final_host"), modern_result.get("final_path"))
             if modern_result["supported_versions"] is not None:
                 record["supported_versions"] = modern_result["supported_versions"]
             append_jsonl(output_path, record)
@@ -755,7 +773,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                   post_result["layer_reached"], dns_result,
                                   post_result["http_status"], post_result["headers"],
                                   post_result["body_snippet"], post_result["tier"],
-                                  post_result["error"], post_result["cert_valid"])
+                                  post_result["error"], post_result["cert_valid"],
+                                  post_result.get("final_host"), post_result.get("final_path"))
         append_jsonl(output_path, record)
         existing_by_key[post_key] = record
     else:
@@ -780,7 +799,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                       get_result["layer_reached"], dns_result,
                                       get_result["http_status"], get_result["headers"],
                                       get_result["body_snippet"], get_result["tier"],
-                                      get_result["error"], get_result["cert_valid"])
+                                      get_result["error"], get_result["cert_valid"],
+                                      get_result.get("final_host"), get_result.get("final_path"))
             append_jsonl(output_path, record)
             existing_by_key[get_key] = record
         else:

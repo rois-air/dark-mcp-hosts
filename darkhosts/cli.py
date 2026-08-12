@@ -180,9 +180,13 @@ class _DryRunProbeClient:
 
     async def send(self, request, stream=True, follow_redirects=False):
         try:
-            return self._plan[(request.method, request.url)]
+            resp = self._plan[(request.method, request.url)]
         except KeyError:
             raise httpx.ConnectError("connection refused")
+        # Real httpx stamps the response with the request that produced it;
+        # stage 2 reads resp.url to record where a redirect chain ended.
+        resp.url = httpx.URL(request.url)
+        return resp
 
 
 class _DryRunTakeoverClient:

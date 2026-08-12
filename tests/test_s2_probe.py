@@ -112,6 +112,9 @@ class FakeClient:
         resp = self._plan.get((method, url), self._default)
         if resp is None:
             raise httpx.ConnectError("connection refused")
+        # Real httpx stamps the response with the request that produced it;
+        # production reads resp.url to record where a redirect chain ended.
+        resp.url = httpx.URL(url)
         return resp
 
 
@@ -770,6 +773,95 @@ def test_probe_follows_a_redirect_and_records_the_final_response(tmp_path):
     assert requested == ["https://1.2.3.4/mcp", "https://mcp-moved.example.com/mcp"]
     assert cap["http_status"] == 406       # the final response, not the 301
     assert cap["tier"] == "high"
+
+
+def test_capture_records_where_the_redirect_chain_actually_ended(tmp_path):
+    """A followed redirect leaves no 3xx behind, so a capture written under the
+    REQUESTED path silently credits that path with another path's content.
+
+    Measured on the 2026-08-10 census: path='/' scored 542 medium and 18 high
+    tiers while only 13 3xx were recorded across all 11,798 captures, because
+    every same-host redirect off '/' was folded into '/'s score. PRIMARY_PATHS
+    is ordered by "measured yield" and '/' sits third in it. Record where the
+    chain ended so the next yield measurement means what it says.
+    """
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+
+    def handler(request):
+        if request.url.path == "/mcp":
+            return httpx.Response(307, headers={"Location": "/mcp_endpoint/"})
+        return httpx.Response(
+            406, headers={"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2",
+                          "content-type": "application/json"}, content=b"{}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                               follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=_alive_resolver(), client=client, sleep_fn=NO_SLEEP)
+
+    cap = next(c for c in read_jsonl(str(out_path)) if c["path"] == "/mcp")
+    assert cap["http_status"] == 406              # the final response
+    assert cap["final_path"] == "/mcp_endpoint/"  # ...and where it came from
+    assert cap["final_host"] == "1.2.3.4"         # same host: no cross-host hop
+
+
+def test_capture_without_a_redirect_reports_the_path_it_asked_for(tmp_path):
+    # No redirect: final_* must equal what was requested, so a reader can tell
+    # "went nowhere" from "went somewhere" without a special case for null.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+    client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda r: httpx.Response(404)),
+        follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=_alive_resolver(), client=client, sleep_fn=NO_SLEEP)
+
+    checked = 0
+    for cap in read_jsonl(str(out_path)):
+        if cap["layer_reached"] == "http":
+            assert cap["final_path"] == cap["path"]
+            assert cap["final_host"] == cap["ip"]
+            checked += 1
+    assert checked, "no HTTP-layer capture to check"
+
+
+def test_followed_cross_host_redirect_names_the_other_host(tmp_path):
+    # The same bug one level up: a cross-host hop that IS followed writes
+    # another host's content under this target's path. final_host must say so.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"])]
+
+    def handler(request):
+        if request.url.host == "1.2.3.4":
+            return httpx.Response(
+                301, headers={"Location": "https://mcp-moved.example.com/elsewhere"})
+        return httpx.Response(
+            406, headers={"mcp-session-id": "8db85e5c7d254f7cbfe0c3bca112a3b2",
+                          "content-type": "application/json"}, content=b"{}")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler),
+                               follow_redirects=True, max_redirects=config.MAX_REDIRECTS)
+    resolver = FakeResolver({
+        ("mcp.example.com", "A"): ["1.2.3.4"],
+        ("mcp.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp.example.com", "CNAME"): dns.resolver.NoAnswer(),
+        ("mcp-moved.example.com", "A"): ["5.6.7.8"],
+        ("mcp-moved.example.com", "AAAA"): dns.resolver.NoAnswer(),
+        ("mcp-moved.example.com", "CNAME"): dns.resolver.NoAnswer(),
+    })
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    cap = next(c for c in read_jsonl(str(out_path)) if c["ip"] == "1.2.3.4")
+    assert cap["final_host"] == "mcp-moved.example.com"
+    assert cap["final_path"] == "/elsewhere"
 
 
 def test_redirect_to_dangling_host_is_recorded_as_candidate_not_followed(tmp_path):

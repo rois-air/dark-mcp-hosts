@@ -268,6 +268,9 @@ class FakeClient:
         resp = self._plan.get((request.method, request.url))
         if resp is None:
             raise httpx.ConnectError("connection refused")
+        # Real httpx stamps the response with the request that produced it;
+        # production reads resp.url to record where a redirect chain ended.
+        resp.url = httpx.URL(request.url)
         return resp
 
 
