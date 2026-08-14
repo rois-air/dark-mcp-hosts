@@ -11,3 +11,7 @@ ralph.lock
 ralph.log
 dryrun/
 snapshots/
+# DARKHOSTS_RUN_DIR targets: live stage output for a scoped run (a smoke test, a
+# single seed arm). Ignored for the same reason data/ and out/ are - real host names.
+smoke-run/
+runs/

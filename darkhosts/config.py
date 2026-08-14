@@ -4,8 +4,13 @@ import os
 import pathlib
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
-DATA_DIR = str(BASE_DIR / "data")
-OUT_DIR = str(BASE_DIR / "out")
+# DARKHOSTS_RUN_DIR redirects every stage file and the stage-6 output somewhere
+# else, so a LIVE partial run (a smoke test over a handful of harvested names)
+# cannot clobber the frozen census in data/. --dry-run has DRYRUN_DIR for the
+# offline case; this is the same protection for a run that really does probe.
+_RUN_DIR = os.environ.get("DARKHOSTS_RUN_DIR")
+DATA_DIR = _RUN_DIR or str(BASE_DIR / "data")
+OUT_DIR = _RUN_DIR or str(BASE_DIR / "out")
 # --dry-run writes every stage's output here instead of DATA_DIR/OUT_DIR, so a
 # dry-run can never read or clobber the live pipeline cache (the frozen census
 # lives in DATA_DIR). Persisted between runs for inspection; wiped fresh at the

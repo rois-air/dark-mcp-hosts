@@ -26,11 +26,13 @@ def test_only_the_two_permitted_ct_queries_exist_beyond_the_historical_one():
     # CT pipeline" this story forbids, and this assertion fails review on it.
     src = (PACKAGE_DIR / "adapters.py").read_text()
     query_constants = set(re.findall(r"^([A-Z_]+_QUERY)\s*=", src, re.M))
-    # REGISTRY_QUERY and (T24) CENSYS_QUERY are not CT queries at all - they
-    # are caught by the same regex and whitelisted here, so the assertion
-    # keeps its teeth: any UNKNOWN new query constant still fails review.
+    # REGISTRY_QUERY, (T24) CENSYS_QUERY and CENSYS_WEB_QUERY are not CT queries
+    # at all - they are caught by the same regex and whitelisted here, so the
+    # assertion keeps its teeth: any UNKNOWN new query constant still fails
+    # review. CENSYS_WEB_QUERY is CENSYS_QUERY re-rooted at the `web.` dataset;
+    # it reads names out of Censys's own HTTP scan, never out of CT.
     assert query_constants == {"CRTSH_QUERY", "FLYDEV_CLUSTER_QUERY", "PAGES_DEV_QUERY",
-                               "REGISTRY_QUERY", "CENSYS_QUERY"}
+                               "REGISTRY_QUERY", "CENSYS_QUERY", "CENSYS_WEB_QUERY"}
 
     def_names = set(re.findall(r"^def (\w+)\(", src, re.M))
     ct_related = {n for n in def_names if "crtsh" in n or "flydev" in n or "pages_dev" in n or n == "_ct_names"}
