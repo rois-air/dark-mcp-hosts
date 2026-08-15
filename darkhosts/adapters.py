@@ -44,6 +44,7 @@ EOL_TAG = "eol-product"
 # this project's own code runs are the two narrow, EXACT-cluster ones below.
 CRTSH_QUERY = "https://crt.sh/?identity=%25mcp%25&output=json"
 REGISTRY_QUERY = "https://registry.modelcontextprotocol.io/v0/servers?version=latest"
+REGISTRY_SCRAPE_QUERY = "air/tools/registry_scrape.py --source all"
 
 # T23: the only two CT queries that pay for the PaaS tier - both a fixed
 # prefix/suffix cluster, never a general infix scan. 52 of 56 real PaaS MCP
@@ -195,6 +196,9 @@ def _meta(rec):
     }
 
 
+_HOSTNAME_CHARS = re.compile(r"[a-z0-9._-]+")
+
+
 def filter_usable_names(candidates):
     """The one name filter, shared by every adapter (T24 factored it out of
     `_usable_names` so the Censys adapter could not fork a second copy of the
@@ -208,7 +212,11 @@ def filter_usable_names(candidates):
     names, seen = [], set()
     for raw in candidates:
         name = (raw or "").strip().lower().rstrip(".")
-        if not name or "." not in name or "*" in name or "{" in name:
+        # Any character a hostname cannot hold means this is a placeholder, not
+        # a name: wildcards (*.foo), template braces ({tenant}.foo), and the
+        # angle-bracket form the registry survey carries HTML-escaped
+        # (&lt;device&gt;.&lt;tailnet&gt;.ts.net). One char class, not three tests.
+        if not name or "." not in name or not _HOSTNAME_CHARS.fullmatch(name):
             continue
         if is_ip_literal(name) or name in _HOST_JUNK:
             continue
@@ -824,7 +832,45 @@ def mcp_registry(path):
     return targets
 
 
+def registry_scrape(path):
+    """Read air/tools/registry_scrape.py's JSONL - one
+    {"hostname","url","source","server_name"} per line, already deduped by
+    (hostname, source) across eight registries/directories - and emit one
+    target per row. Same shape as mcp_registry, different provenance: that one
+    reads the official registry's own API pages, this one the multi-registry
+    survey, so the per-row `source` (official/pulsemcp/smithery/glama/mcpso/
+    mcpservers/docker/awesome) is kept as `registry:<name>` and merge_targets
+    unions them - a host in four registries stays one target with four sources.
+    """
+    targets = []
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            url = row.get("url") or ""
+            parsed = urlsplit(url)
+            names = filter_usable_names([parsed.hostname or row.get("hostname")])
+            if not names:
+                continue
+            hostname = names[0]
+            targets.append(make_target(
+                authority=hostname, port=parsed.port or (80 if parsed.scheme == "http" else 443),
+                kind="name", paths=[parsed.path or "/"],
+                source="registry:%s" % (row.get("source") or "unknown"), observed_at=None,
+                evidence="registry survey: %s" % (row.get("server_name") or hostname),
+                query=REGISTRY_SCRAPE_QUERY,
+                meta={
+                    "paas_suffix": paas_suffix(hostname),
+                    "ephemeral_tunnel": is_ephemeral_tunnel(hostname),
+                },
+            ))
+    return targets
+
+
 ADAPTERS = {
+    "registry_scrape": registry_scrape,
     "shodan_export": shodan_export,
     "censys_export": censys_export,
     "crtsh_domains": crtsh_domains,

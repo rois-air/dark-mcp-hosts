@@ -52,6 +52,14 @@ Useful flags:
   `censys search --streaming` NDJSON pull), `--seed-crtsh PATH` and
   `--seed-registry PATH`. They merge into one target set — a name seen by two
   sources stays one target, with both sources recorded on it.
+- `--seed-registry-scrape PATH` — the multi-registry survey arm: the JSONL that
+  `air/tools/registry_scrape.py` writes (one
+  `{"hostname","url","source","server_name"}` per line, deduped by
+  `(hostname, source)` across eight registries/directories). Distinct from
+  `--seed-registry`, which reads the official registry's own API pages: this one
+  keeps the per-row registry as `registry:<name>`, so a host published in four
+  directories is one target carrying four sources. The current pull is 14,009
+  rows → 9,769 targets, ~4,000 of them multi-registry.
 - `--from-stage N` — start at stage N regardless of what already exists
 - `--only-stage N` — run exactly stage N
 - `--force` — ignore existing intermediates and start from stage 1

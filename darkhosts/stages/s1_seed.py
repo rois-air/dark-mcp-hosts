@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 def run(input_path=None, output_path=None, drop_honeypots=True,
         crtsh_path=None, registry_path=None, censys_path=None, stats_path=None,
-        censys_web_paths=None):
+        censys_web_paths=None, registry_scrape_path=None):
     output_path = output_path or config.STAGE_FILES["01"]
     # Sibling of output_path by default (not unconditionally config.SEED_STATS_FILE):
     # an explicit output_path (as every test passes) must not silently also write
@@ -53,6 +53,9 @@ def run(input_path=None, output_path=None, drop_honeypots=True,
     if registry_path:
         _add_all(adapters.mcp_registry(registry_path))
         sources_run.append("registry")
+    if registry_scrape_path:
+        _add_all(adapters.registry_scrape(registry_scrape_path))
+        sources_run.append("registry_scrape")
 
     records = sorted(merged.values(), key=lambda t: t["target_id"])
     logger.info(
