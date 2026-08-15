@@ -43,10 +43,12 @@ one address can back thousands of targets (measured: 46.62.235.178 backs
 18,838-target seed). A global fan-out bound alone would then put up to
 PROBE_CONCURRENCY simultaneous requests on ONE third-party machine, which
 the project's "at most one concurrent request per host" rule forbids.
-_HostGate closes that: every path walk holds a per-address lock for its
-whole duration, so requests to one address are strictly serialized while
-distinct addresses still run PROBE_CONCURRENCY-wide. See _HostGate for the
-lock/semaphore ordering and _host_key for what "one host" resolves to.
+_HostGate closes that: every path walk holds a per-server lock - keyed
+(address, authority) - for its whole duration, under a per-address semaphore
+of config.LANE_WIDTH permits, so one server is never touched concurrently and
+one address is never touched more than LANE_WIDTH-wide, while distinct
+addresses still run PROBE_CONCURRENCY-wide. See _HostGate for the ordering of
+the three and _host_key for what "one address" resolves to.
 
 Target identity (T16): a "target" is one authority (a name, or a bare IP
 when no usable name exists) at one port - see darkhosts.adapters. Host
@@ -747,51 +749,72 @@ def _host_key(connect, authority, dns_result):
 
 
 class _HostGate:
-    """The two throttles stage 2 runs under, acquired in ONE fixed order.
+    """The three throttles stage 2 runs under, acquired in ONE fixed order.
 
-      1. a per-host asyncio.Lock, created on demand, held for a whole path
-         walk - the "at most one concurrent request per host" rule;
-      2. the global PROBE_CONCURRENCY semaphore - overall fan-out.
+      1. a per-SERVER asyncio.Lock, keyed (address, authority), created on
+         demand and held for a whole path walk - the "at most one concurrent
+         request per host" rule;
+      2. a per-ADDRESS semaphore of config.LANE_WIDTH permits - the ceiling on
+         what one address sees no matter how many names sit behind it;
+      3. the global PROBE_CONCURRENCY semaphore - overall fan-out.
 
-    Order matters and is the whole design. Taking the semaphore FIRST (what
-    run() used to do, one level up) lets 2,000 targets that share an address
-    fill all 25 slots and then queue on each other's lock: 24 slots parked,
-    one request in flight, unrelated hosts starved behind a single slow
+    Why the lock is not on the address alone (what it used to be): _host_key
+    resolves a name to the address dialled, on the reasoning that "20 ports on
+    one box is still one box". True for a box, false for a shared frontend.
+    Measured on the web-property arm, 1,855 distinct hostnames dial
+    142.250.75.147 and 1,295 dial 188.114.96.7; four such addresses carried 40%
+    of the run, so 40% of the work ran single-file against endpoints that were
+    never one server. Resource 1 keeps the real guarantee - a given server is
+    still touched once at a time - and resource 2 keeps the protection the
+    address key was reaching for, now with an explicit, tunable width instead
+    of an accidental one. LANE_WIDTH = 1 reproduces the old behaviour exactly.
+
+    Order matters and is the whole design. Taking the global semaphore FIRST
+    (what run() used to do, one level up) lets 2,000 targets that share an
+    address fill all 25 slots and then queue on each other's lock: 24 slots
+    parked, one request in flight, unrelated hosts starved behind a single slow
     machine. Taking the lock first means a target waiting its turn on a busy
     host holds nothing, so the semaphore only ever admits work that can
-    actually proceed.
+    actually proceed. The lane sits between them for the same reason: it is the
+    narrower resource, so it must be acquired before the wider one.
 
-    That ordering is also why nothing can wedge: lock-then-semaphore is a
-    total order over the two resource classes, so no hold-and-wait cycle
-    exists. A semaphore holder always holds exactly one lock and waits on
-    nothing further, so it finishes and releases both; the semaphore drains
-    on its own. `fanout()` is the semaphore alone, for pre-walk work (DNS)
-    that must be bounded but is aimed at a resolver, not at the target host -
-    it must never be taken while a host lock is held.
+    That ordering is also why nothing can wedge: lock -> lane -> semaphore is a
+    total order over the three resource classes, so no hold-and-wait cycle
+    exists. A holder always waits on nothing further down, so it finishes and
+    releases all three; the semaphore drains on its own. `fanout()` is the
+    global semaphore alone, for pre-walk work (DNS) that must be bounded but is
+    aimed at a resolver, not at the target host - it must never be taken while
+    a host lock is held.
 
-    Locks are kept, not reaped: one asyncio.Lock per distinct address, ~18k
-    entries at Censys seed scale, which is far cheaper than getting
-    refcounted teardown right under concurrent acquisition.
+    Locks and lanes are kept, not reaped: one entry per distinct server and per
+    distinct address, ~18k at Censys seed scale, which is far cheaper than
+    getting refcounted teardown right under concurrent acquisition.
     """
 
-    def __init__(self, concurrency):
+    def __init__(self, concurrency, lane_width=None):
         self._sem = asyncio.Semaphore(concurrency)
+        self._width = config.LANE_WIDTH if lane_width is None else lane_width
         self._locks = {}
+        self._lanes = {}
 
-    def _lock_for(self, key):
+    @staticmethod
+    def _get(store, key, make):
         # No await between the miss and the insert, so two tasks racing for
-        # the same new key cannot each build their own lock.
-        lock = self._locks.get(key)
-        if lock is None:
-            lock = self._locks[key] = asyncio.Lock()
-        return lock
+        # the same new key cannot each build their own.
+        item = store.get(key)
+        if item is None:
+            item = store[key] = make()
+        return item
 
     @contextlib.asynccontextmanager
-    async def hold(self, key):
-        """Exclusive use of one host, plus a global fan-out slot."""
-        async with self._lock_for(key):
-            async with self._sem:
-                yield
+    async def hold(self, key, authority):
+        """Exclusive use of one server, a slot on its address, and a global
+        fan-out slot."""
+        async with self._get(self._locks, (key, authority), asyncio.Lock):
+            async with self._get(self._lanes, key,
+                                 lambda: asyncio.Semaphore(self._width)):
+                async with self._sem:
+                    yield
 
     @contextlib.asynccontextmanager
     async def fanout(self):
@@ -1085,7 +1108,7 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     # while probing the second's, and leave the second unserialized.
     candidates = target.get("connect_ips") or ([authority] if is_ip else [None])
     for connect in candidates:
-        async with gate.hold(_host_key(connect, authority, dns_result)):
+        async with gate.hold(_host_key(connect, authority, dns_result), authority):
             found_high, hard_tcp_fail = await _walk_paths(
                 target_id, connect, authority, port, host_header, sni, scheme,
                 dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,

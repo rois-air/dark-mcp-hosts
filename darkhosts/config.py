@@ -68,10 +68,22 @@ HTTP_RATE_LIMIT = 40  # requests/sec, global throttle
 # an (authority, port) pair, and the Censys seed cross-multiplies names by
 # services, so thousands of targets can share one machine (measured:
 # 46.62.235.178 backs 2,000 of the 18,838). s2_probe's _HostGate therefore takes
-# a per-address lock BEFORE this semaphore - 25 slots can never be 25 concurrent
-# requests to the same box, and a target queued on a busy address does not sit on
-# a slot while it waits.
+# a per-server lock and a per-address lane BEFORE this semaphore - 25 slots can
+# never be 25 concurrent requests to the same box, and a target queued on a busy
+# address does not sit on a slot while it waits.
 PROBE_CONCURRENCY = 25
+# Requests allowed in flight against ONE address. The lock above is keyed on the
+# address alone, which is right when an address is a machine and wrong when it is
+# a shared SNI frontend: measured on the web-property arm, 142.250.75.147 backs
+# 1,855 distinct hostnames and 188.114.96.7 backs 1,295, so 40% of that run
+# serialises behind four addresses that are not four servers. Splitting the lock
+# to (address, authority) and capping the address with a semaphore of this width
+# keeps "one request at a time per SERVER" exact while letting a frontend carry
+# several names at once.
+# 1 == today's behaviour exactly (a 1-permit semaphore serialises what the old
+# single lock serialised), so this ships dark. Raise it only deliberately: names
+# behind one CDN may share a hidden origin, so W is the amplification ceiling.
+LANE_WIDTH = 1
 PER_HOST_DELAY = 1.0  # seconds, minimum gap between requests to the same host
 # Concurrent `claude` subprocesses in the LLM stage. Each is a heavyweight CLI
 # process, so keep this modest; the calls are blocking I/O parallelised by threads.

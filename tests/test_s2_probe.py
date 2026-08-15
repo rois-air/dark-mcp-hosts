@@ -1221,6 +1221,48 @@ def test_a_busy_address_does_not_park_the_global_fanout_slots(tmp_path, monkeypa
     assert enters.index("8.8.8.8") < one_full_walk
 
 
+def test_lane_width_frees_names_behind_one_frontend_but_not_one_server(tmp_path,
+                                                                      monkeypatch):
+    # The shared-frontend shape: many DIFFERENT names dialling one address,
+    # which is what the web-property arm actually hits (1,855 hostnames on one
+    # Google address, 1,295 on one Cloudflare address). Keying the lock on the
+    # address alone made those 1,855 strictly single-file; keying it on
+    # (address, authority) under a LANE_WIDTH-permit lane lets the frontend
+    # carry several at once while the guarantee that matters survives.
+    monkeypatch.setattr(config, "LANE_WIDTH", 3)
+    names = [f"vhost{i}.example.com" for i in range(6)]
+    # vhost0 twice, on two ports: same name AND same address, so it is one
+    # server however wide the lane is opened.
+    seed = [_target(name, connect_ips=["9.9.9.9"]) for name in names]
+    seed.append(_target("vhost0.example.com", port=8443, connect_ips=["9.9.9.9"]))
+    client = TracingClient()
+
+    _run_seed(tmp_path, seed, _resolver_for(names), client)
+
+    per_addr, _ = _peak_inflight(client.events, lambda e: e["addr"])
+    per_server, _ = _peak_inflight(client.events, lambda e: (e["addr"], e["authority"]))
+    # The lane is a real ceiling on the address...
+    assert per_addr["9.9.9.9"] == 3
+    # ...and no server is ever touched twice at once - vhost0's two ports
+    # serialize against each other even though the lane had room.
+    assert max(per_server.values()) == 1
+
+
+def test_lane_width_one_is_the_old_single_lane(tmp_path, monkeypatch):
+    # The shipped default must be a no-op, so this change can land while a run
+    # is in flight: a 1-permit lane serializes exactly what one address-keyed
+    # lock used to.
+    monkeypatch.setattr(config, "LANE_WIDTH", 1)
+    names = [f"vhost{i}.example.com" for i in range(4)]
+    client = TracingClient()
+
+    _run_seed(tmp_path, [_target(n, connect_ips=["9.9.9.9"]) for n in names],
+              _resolver_for(names), client)
+
+    per_addr, _ = _peak_inflight(client.events, lambda e: e["addr"])
+    assert per_addr == {"9.9.9.9": 1}
+
+
 def test_host_key_shapes():
     resolved = {"status": "OK", "a": ["1.1.1.1", "2.2.2.2"], "aaaa": []}
 
