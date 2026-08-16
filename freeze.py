@@ -76,6 +76,7 @@ def main(run_dir, name, why):
         llm_note = (f"RAN, {bad}/{len(llm)} rows have is_plausibly_mcp=null"
                     + (" - treat as if stage 5 did not run" if bad == len(llm) else ""))
 
+    src_counts = Counter(s["source"] for t in seed for s in t["sources"])
     man = {
         "snapshot": name,
         "taken_at": subprocess.run(["date", "-I"], capture_output=True, text=True).stdout.strip(),
@@ -90,7 +91,12 @@ def main(run_dir, name, why):
             "targets": len(seed),
             "distinct_names": len({t["authority"] for t in seed}),
             "ports": dict(Counter(t["port"] for t in seed).most_common()),
-            "sources": dict(Counter(s["source"] for t in seed for s in t["sources"]).most_common()),
+            # `sources` stays a LIST of names, matching 08-13 and 08-16, because
+            # that is the key readers derive the arm from - emitting the counts
+            # here instead would have been a fourth incompatible shape (08-10
+            # already uses a bare string under `source`). Counts go beside it.
+            "sources": sorted(src_counts),
+            "source_counts": dict(src_counts.most_common()),
         },
         "run_header": hdr,
         "mcp_state_histogram": dict(Counter(t.get("mcp_state") for t in state).most_common()),

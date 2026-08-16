@@ -64,10 +64,15 @@ def test_freeze_writes_a_verifiable_read_only_snapshot(tmp_path):
     assert check.stdout.count(": OK") == 10
 
     man = json.loads((snap / "MANIFEST.json").read_text())
+    # `sources` must stay a LIST of names: it is what a reader derives the arm
+    # from, and 08-13/08-16 already publish it that way. Counts live beside it.
+    # (08-10 predates the plural key and uses a bare `source` string - readers
+    # need that fallback, but nothing new should add a shape.)
     assert man["seed"] == {
         "targets": 2, "distinct_names": 2,
         "ports": {"443": 1, "80": 1},
-        "sources": {"censys_web": 1, "registry:official": 1},
+        "sources": ["censys_web", "registry:official"],
+        "source_counts": {"censys_web": 1, "registry:official": 1},
     }
     assert man["mcp_state_histogram"] == {"MCP_OPEN": 1, "UNREACHABLE": 1}
     assert man["takeover"]["takeoverable_names"] == ["b.example"]
