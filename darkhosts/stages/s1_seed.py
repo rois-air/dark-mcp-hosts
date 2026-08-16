@@ -18,7 +18,8 @@ logger = logging.getLogger(__name__)
 
 
 def run(input_path=None, output_path=None, drop_honeypots=True,
-        crtsh_path=None, registry_path=None, censys_path=None, stats_path=None):
+        crtsh_path=None, registry_path=None, censys_path=None, stats_path=None,
+        censys_web_paths=None):
     output_path = output_path or config.STAGE_FILES["01"]
     # Sibling of output_path by default (not unconditionally config.SEED_STATS_FILE):
     # an explicit output_path (as every test passes) must not silently also write
@@ -43,6 +44,9 @@ def run(input_path=None, output_path=None, drop_honeypots=True,
         _add_all(adapters.censys_export(censys_path, drop_honeypots=drop_honeypots,
                                         stats=stats))
         sources_run.append("censys")
+    if censys_web_paths:
+        _add_all(adapters.censys_web_names(censys_web_paths))
+        sources_run.append("censys_web")
     if crtsh_path:
         _add_all(adapters.crtsh_domains(crtsh_path))
         sources_run.append("crtsh")

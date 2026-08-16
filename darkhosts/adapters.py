@@ -667,6 +667,56 @@ def crtsh_domains(path):
     return targets
 
 
+CENSYS_WEB_QUERY = CENSYS_QUERY.replace("host.services.", "web.")
+
+# Ports to seed a harvested web name on. vocab-port.json (2026-08-14) measured
+# 443=20,416 80=2,433 8443=4 1807=1 9443=1 across the whole web arm, so these
+# two carry 99.97% and the rest are not worth a probe each.
+CENSYS_WEB_PORTS = (443, 80)
+
+
+def censys_web_names(path):
+    """Read `censys aggregate ... web.hostname` bucket JSON - a list of
+    {"key": hostname, "count": n} - and seed each name on 443 and 80.
+
+    Why an adapter rather than reusing censys_export: a web property is keyed by
+    hostname+port and carries NO ip field, so censys_export's `host.ip`
+    requirement can never be met. And why not crtsh_domains, which already has
+    the right name-only shape: it would stamp source="crtsh" and "certificate
+    transparency name match" on names that came from a Censys HTTP scan, and
+    that provenance is reported in FINDINGS.
+
+    Accepts one path or several - the harvest writes one file per leaf, and the
+    leaves are disjoint by construction, so concatenating them needs no dedup
+    (s1 merges by target_id regardless).
+
+    ponytail: both ports for every name, ~2 targets each. Which port a name
+    answers on is exactly what the aggregate dropped, and stage 2 fails a closed
+    port cheaply; asking Censys per name would double the credits.
+    """
+    paths = [path] if isinstance(path, str) else list(path)
+    targets = []
+    for p in paths:
+        with open(p) as f:
+            data = json.load(f)
+        buckets = data if isinstance(data, list) else (data.get("buckets") or [])
+        for bucket in buckets:
+            raw = bucket.get("key") if isinstance(bucket, dict) else bucket
+            name = (raw or "").strip().lower().rstrip(".")
+            if not name or "." not in name or "*" in name or "{" in name:
+                continue
+            if is_ip_literal(name):
+                continue
+            for port in CENSYS_WEB_PORTS:
+                targets.append(make_target(
+                    authority=name, port=port, kind="name",
+                    source="censys_web", observed_at=None,
+                    evidence="censys web property matched an MCP header or body marker",
+                    query=CENSYS_WEB_QUERY,
+                ))
+    return targets
+
+
 def _ct_names(path):
     """Every distinct hostname in a locally-saved crt.sh JSON result - crt.sh's
     own output shape is a list of {"name_value": "...", ...} cert rows (one
@@ -778,6 +828,7 @@ ADAPTERS = {
     "shodan_export": shodan_export,
     "censys_export": censys_export,
     "crtsh_domains": crtsh_domains,
+    "censys_web_names": censys_web_names,
     "mcp_registry": mcp_registry,
     "flydev_mcp_cluster": flydev_mcp_cluster,
     "pages_dev_mcp": pages_dev_mcp,

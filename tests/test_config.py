@@ -1,6 +1,28 @@
+import importlib
+import os
+
 import pytest
 
 from darkhosts import config
+
+
+def test_run_dir_env_redirects_every_stage_file_away_from_the_census(tmp_path):
+    """A live partial run (a smoke test over a few harvested names) must not be
+    able to write into data/ - that is how a census was lost once already
+    (see the comment at cli.py's dry-run branch).
+    """
+    os.environ["DARKHOSTS_RUN_DIR"] = str(tmp_path)
+    try:
+        reloaded = importlib.reload(config)
+        assert reloaded.DATA_DIR == str(tmp_path)
+        assert reloaded.OUT_DIR == str(tmp_path)
+        for path in reloaded.STAGE_FILES.values():
+            assert path.startswith(str(tmp_path)), path
+        assert reloaded.SEED_STATS_FILE.startswith(str(tmp_path))
+    finally:
+        del os.environ["DARKHOSTS_RUN_DIR"]
+        importlib.reload(config)
+    assert config.DATA_DIR.endswith("/data")
 
 
 def test_no_default_contact_or_user_agent_exists():

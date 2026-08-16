@@ -60,6 +60,9 @@ def build_parser():
     parser.add_argument("--seed-censys",
                          help="path to a `censys search --streaming` NDJSON pull "
                               "(one {\"host\": {...}} object per line)")
+    parser.add_argument("--seed-censys-web", action="append", metavar="PATH",
+                         help="path to a `censys aggregate ... web.hostname` bucket JSON "
+                              "(repeatable - the harvest writes one file per leaf)")
     parser.add_argument("--from-stage", type=int, choices=range(1, 7),
                          help="start at this stage number, ignoring the resume check")
     parser.add_argument("--only-stage", type=int, choices=range(1, 7),
@@ -77,12 +80,13 @@ def build_parser():
 def _run_stage(n, contact, seed, force, resolver=None, client=None,
                takeover_client=None, verdict_fn=None, sleep_fn=None,
                rdap_bootstrap=None, timings=None, drop_honeypots=True,
-               seed_crtsh=None, seed_registry=None, seed_censys=None):
+               seed_crtsh=None, seed_registry=None, seed_censys=None,
+               seed_censys_web=None):
     timings = timings if timings is not None else {}
     if n == 1:
         s1_seed.run(input_path=seed, drop_honeypots=drop_honeypots,
                     crtsh_path=seed_crtsh, registry_path=seed_registry,
-                    censys_path=seed_censys)
+                    censys_path=seed_censys, censys_web_paths=seed_censys_web)
     elif n == 2:
         s2_probe.run(contact=contact, resolver=resolver, client=client, sleep_fn=sleep_fn)
     elif n == 3:
@@ -265,7 +269,8 @@ def _dry_run_seams(seed_path):
 
 
 def _execute(stages, contact, seed, force, seams, drop_honeypots=True,
-             seed_crtsh=None, seed_registry=None, seed_censys=None):
+             seed_crtsh=None, seed_registry=None, seed_censys=None,
+             seed_censys_web=None):
     timings = {}
     for n in stages:
         t0 = time.perf_counter()
@@ -276,7 +281,7 @@ def _execute(stages, contact, seed, force, seams, drop_honeypots=True,
             sleep_fn=seams["sleep_fn"], rdap_bootstrap=seams["rdap_bootstrap"],
             timings=timings, drop_honeypots=drop_honeypots,
             seed_crtsh=seed_crtsh, seed_registry=seed_registry,
-            seed_censys=seed_censys,
+            seed_censys=seed_censys, seed_censys_web=seed_censys_web,
         )
         timings[f"stage_{n:02d}"] = round(time.perf_counter() - t0, 3)
     logger.info("darkhosts: completed stage(s) %s", stages)
@@ -320,10 +325,11 @@ def main(argv=None):
 
     contact, seed = args.contact, args.seed
     if 1 in stages and not (seed or args.seed_crtsh or args.seed_registry
-                            or args.seed_censys):
+                            or args.seed_censys or args.seed_censys_web):
         print(
             "darkhosts: at least one of --seed / --seed-crtsh / --seed-registry "
-            "/ --seed-censys is required to run stage 1", file=sys.stderr,
+            "/ --seed-censys / --seed-censys-web is required to run stage 1",
+            file=sys.stderr,
         )
         sys.exit(2)
     if not contact and any(n in LIVE_STAGES_NEEDING_CONTACT for n in stages):
@@ -337,7 +343,7 @@ def main(argv=None):
              "verdict_fn": None, "sleep_fn": None, "rdap_bootstrap": None}
     _execute(stages, contact, seed, args.force, seams, drop_honeypots=args.drop_honeypots,
              seed_crtsh=args.seed_crtsh, seed_registry=args.seed_registry,
-             seed_censys=args.seed_censys)
+             seed_censys=args.seed_censys, seed_censys_web=args.seed_censys_web)
 
 
 if __name__ == "__main__":
