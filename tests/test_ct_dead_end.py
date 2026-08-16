@@ -31,8 +31,11 @@ def test_only_the_two_permitted_ct_queries_exist_beyond_the_historical_one():
     # assertion keeps its teeth: any UNKNOWN new query constant still fails
     # review. CENSYS_WEB_QUERY is CENSYS_QUERY re-rooted at the `web.` dataset;
     # it reads names out of Censys's own HTTP scan, never out of CT.
+    # REGISTRY_SCRAPE_QUERY likewise: it names the offline registry-survey tool
+    # that produced a seed file, not any query issued from here.
     assert query_constants == {"CRTSH_QUERY", "FLYDEV_CLUSTER_QUERY", "PAGES_DEV_QUERY",
-                               "REGISTRY_QUERY", "CENSYS_QUERY", "CENSYS_WEB_QUERY"}
+                               "REGISTRY_QUERY", "REGISTRY_SCRAPE_QUERY",
+                               "CENSYS_QUERY", "CENSYS_WEB_QUERY"}
 
     def_names = set(re.findall(r"^def (\w+)\(", src, re.M))
     ct_related = {n for n in def_names if "crtsh" in n or "flydev" in n or "pages_dev" in n or n == "_ct_names"}
