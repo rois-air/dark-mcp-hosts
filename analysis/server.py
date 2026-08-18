@@ -12,8 +12,9 @@ import html
 import http.server
 import os
 import sqlite3
+from urllib.parse import urlsplit
 
-from . import load
+from . import load, targets
 
 DEFAULT_PORT = 8765
 
@@ -133,7 +134,6 @@ _ROUTES = {
 
 _PLACEHOLDER_BODY = {
     "funnel": '<section id="funnel"><h2>Funnel</h2><p>Seed &rarr; confidence &rarr; live/dark &rarr; takeoverable.</p></section>',
-    "targets": '<section id="targets"><h2>Targets</h2><p>One row per host, filterable.</p></section>',
     "runs": '<section id="runs"><h2>Runs</h2><p>Per-run composition and diff.</p></section>',
     "drill": (
         '<section id="drill"><h2>Drilldown &amp; chat</h2>'
@@ -153,14 +153,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        path = self.path.split("?", 1)[0]
-        tab = _ROUTES.get(path)
+        split = urlsplit(self.path)
+        tab = _ROUTES.get(split.path)
         if tab is None:
             self._send(404, "not found")
             return
         data = banner_data(self.server.db_path, self.server.snapshots_root)
-        body = render_page(tab, render_banner(data), _PLACEHOLDER_BODY[tab])
-        self._send(200, body)
+        if tab == "targets":
+            conn = load_readonly_connection(self.server.db_path)
+            try:
+                body = targets.render_body(conn, split.query)
+            finally:
+                conn.close()
+        else:
+            body = _PLACEHOLDER_BODY[tab]
+        page = render_page(tab, render_banner(data), body)
+        self._send(200, page)
 
     def _send(self, status, body):
         encoded = body.encode("utf-8")

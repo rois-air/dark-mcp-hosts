@@ -59,6 +59,23 @@ def _domain_class_case_sql(authority_col="authority", kind_col="kind"):
     )
 
 
+# Public alias - D09's targets.py needs the same CASE text on the host grain
+# and shouldn't have to reach into another module's underscore-prefixed name
+# to get it.
+domain_class_case_sql = _domain_class_case_sql
+
+
+def paas_zone_case_sql(authority_col="authority"):
+    """The PAAS_ZONES entry `authority` matches, or NULL - mirrors
+    classify.paas_zone's "longest match wins" rule (a host can end both
+    '.up.railway.app' and the bare '.railway.app' zone; the CASE tries
+    zones longest-first so the same one wins here as in Python)."""
+    norm = f"lower(rtrim({authority_col}, '.'))"
+    zones_by_len_desc = sorted(classify.PAAS_ZONES, key=len, reverse=True)
+    branches = " ".join(f"WHEN {norm} LIKE '%.{zone}' THEN '{zone}'" for zone in zones_by_len_desc)
+    return f"CASE {branches} ELSE NULL END"
+
+
 def evidence_tier_by_target(conn):
     """The "2,113 targets answered HTTP but showed no MCP" card
     (mockup.html #funnel): highest evidence tier PER TARGET among

@@ -1,0 +1,266 @@
+import http.client
+import os
+import sqlite3
+import threading
+
+import pytest
+
+from analysis import derive, inventory, load, server, targets
+
+HERE = os.path.dirname(__file__)
+FIXTURE = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
+NOW = "2026-08-18T00:00:00+00:00"
+
+
+@pytest.fixture
+def conn(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    c = sqlite3.connect(db_path)
+    inventory.ensure_views(c)
+    derive.ensure_view(c)
+    yield c
+    c.close()
+
+
+def _hosts(rows):
+    return sorted(r["host"] for r in rows)
+
+
+# --- filtering ---------------------------------------------------------------
+
+def test_no_filter_returns_every_distinct_host(conn):
+    rows, total = targets.query_targets(conn, {}, now=NOW)
+    assert total == 8  # 9 seed rows, multi.example's two ports collapse to one host
+    assert len(rows) == total
+    assert _hosts(rows) == [
+        "203.0.113.9", "dark1.example", "dark2.example", "dead1.example",
+        "gated.example", "listed.example", "multi.example", "stale.example",
+    ]
+
+
+def test_mcp_confidence_filter_narrows_to_confirmed_rows_only(conn):
+    rows, total = targets.query_targets(conn, {"mcp_confidence": "CONFIRMED"}, now=NOW)
+    assert total == 3
+    assert _hosts(rows) == ["203.0.113.9", "gated.example", "multi.example"]
+
+
+def test_access_filter_narrows_to_auth_gated(conn):
+    rows, total = targets.query_targets(conn, {"access": "AUTH_GATED"}, now=NOW)
+    assert _hosts(rows) == ["gated.example"]
+    assert total == 1
+
+
+def test_kind_filter_narrows_to_ip_literal_row(conn):
+    rows, total = targets.query_targets(conn, {"kind": "ip"}, now=NOW)
+    assert total == 1
+    assert rows[0]["host"] == "203.0.113.9"
+
+
+def test_takeover_filter_narrows_to_takeoverable_only(conn):
+    rows, total = targets.query_targets(conn, {"takeover": "takeoverable"}, now=NOW)
+    assert total == 1
+    assert rows[0]["host"] == "dark1.example"
+
+
+def test_last_seen_live_never_filter_narrows_to_null_rows(conn):
+    rows, total = targets.query_targets(conn, {"last_seen_live": "never"}, now=NOW)
+    assert total == 2
+    assert _hosts(rows) == ["listed.example", "stale.example"]
+
+
+def test_last_seen_live_24h_filter_narrows_relative_to_injected_now(conn):
+    # gated.example was probed 2026-08-16T00:00:00Z; multi.example a day earlier.
+    rows, total = targets.query_targets(
+        conn, {"last_seen_live": "24h"}, now="2026-08-16T12:00:00+00:00",
+    )
+    assert total == 1
+    assert rows[0]["host"] == "gated.example"
+
+
+def test_domain_class_filter_narrows_to_ip_literal(conn):
+    rows, total = targets.query_targets(conn, {"domain_class": "IP_LITERAL"}, now=NOW)
+    assert total == 1
+    assert rows[0]["host"] == "203.0.113.9"
+
+
+def test_paging_limits_rows_returned_without_changing_the_total(conn):
+    rows, total = targets.query_targets(conn, {}, page=1, page_size=3, now=NOW)
+    assert total == 8
+    assert len(rows) == 3
+
+    rows_page2, total_page2 = targets.query_targets(conn, {}, page=2, page_size=3, now=NOW)
+    assert total_page2 == 8
+    assert len(rows_page2) == 3
+    assert {r["host"] for r in rows}.isdisjoint({r["host"] for r in rows_page2})
+
+
+def test_combining_filters_narrows_further_than_either_alone(conn):
+    _, confirmed_total = targets.query_targets(conn, {"mcp_confidence": "CONFIRMED"}, now=NOW)
+    _, combined_total = targets.query_targets(
+        conn, {"mcp_confidence": "CONFIRMED", "kind": "name"}, now=NOW,
+    )
+    assert combined_total < confirmed_total
+
+
+# --- provenance: ABSENT is a first-class filter value -------------------------
+
+def test_provenance_absent_covers_rows_with_no_verdict_and_rows_with_a_null_provenance(conn):
+    rows, total = targets.query_targets(conn, {"provenance": "ABSENT"}, now=NOW)
+    hosts = _hosts(rows)
+    # gated.example was never sent to stage 4 at all (no verdict row).
+    assert "gated.example" in hosts
+    # dead1.example DID get a verdict (review flag) but provenance is null on it.
+    assert "dead1.example" in hosts
+    # dark1/dark2 carry a real provenance value and must never appear here.
+    assert "dark1.example" not in hosts
+    assert "dark2.example" not in hosts
+
+
+def test_provenance_real_value_never_returns_an_absent_row(conn):
+    rows, total = targets.query_targets(conn, {"provenance": "PUBLISHED_LISTING"}, now=NOW)
+    assert total == 1
+    assert rows[0]["host"] == "dark1.example"
+
+
+# --- takeover cell: four states, never blank ----------------------------------
+
+def test_every_takeover_cell_is_one_of_the_four_named_states(conn):
+    rows, _ = targets.query_targets(conn, {}, now=NOW)
+    for row in rows:
+        cell = targets.takeover_cell(row["takeover_code"])
+        assert cell in targets.TAKEOVER_LABELS.values()
+        assert cell.strip() != ""
+
+
+def test_ip_keyed_row_reads_na_kind_ip_regardless_of_verdict_state(conn):
+    rows, _ = targets.query_targets(conn, {"kind": "ip"}, now=NOW)
+    assert targets.takeover_cell(rows[0]["takeover_code"]) == "n/a - kind=ip"
+
+
+def test_dark_takeoverable_row_reads_takeoverable(conn):
+    rows, _ = targets.query_targets(conn, {}, now=NOW)
+    row = next(r for r in rows if r["host"] == "dark1.example")
+    assert targets.takeover_cell(row["takeover_code"]) == "takeoverable"
+
+
+def test_dark_not_takeoverable_row_reads_judged_not_takeoverable(conn):
+    rows, _ = targets.query_targets(conn, {}, now=NOW)
+    row = next(r for r in rows if r["host"] == "dark2.example")
+    assert targets.takeover_cell(row["takeover_code"]) == "judged, not takeoverable"
+
+
+def test_never_dark_row_reads_never_checked(conn):
+    rows, _ = targets.query_targets(conn, {}, now=NOW)
+    row = next(r for r in rows if r["host"] == "multi.example")
+    assert targets.takeover_cell(row["takeover_code"]) == "never checked"
+
+
+# --- NULL last_seen_live always shows its reason ------------------------------
+
+def test_null_last_seen_live_renders_its_reason_code_never_blank(conn):
+    rows, _ = targets.query_targets(conn, {}, now=NOW)
+    stale = next(r for r in rows if r["host"] == "stale.example")
+    listed = next(r for r in rows if r["host"] == "listed.example")
+    assert stale["last_seen_live"] is None
+    assert targets.last_seen_cell(stale["last_seen_live"], stale["last_seen_live_reason"]) \
+        == "never — SOURCE_HAS_NO_TIMESTAMP"
+    assert targets.last_seen_cell(listed["last_seen_live"], listed["last_seen_live_reason"]) \
+        == "never — SOURCE_IS_A_LISTING"
+
+
+# --- host/port expand ----------------------------------------------------------
+
+def test_expanding_a_multi_port_host_reveals_one_row_per_port(conn):
+    rows = targets.port_rows(conn, "multi.example")
+    assert [r["port"] for r in rows] == [443, 8080]
+    assert rows[0]["mcp_state"] == "MCP_OPEN"
+    assert rows[1]["mcp_state"] == "NOT_MCP_UNVERIFIED"
+
+
+def test_rendered_body_shows_port_rows_only_for_the_expanded_host(conn):
+    body = targets.render_body(conn, "expand=multi.example", now=NOW)
+    assert ":443 &rarr; MCP_OPEN" in body or ":443 → MCP_OPEN" in body
+    assert ":8080" in body
+    # a non-expanded host's ports must not appear as sub-rows
+    assert body.count('class="sub"') == 2
+
+
+# --- URL state round-trips exactly --------------------------------------------
+
+def test_filter_state_round_trips_through_a_url_query_string():
+    original = {"mcp_confidence": "CONFIRMED", "access": "OPEN", "kind": "ip"}
+    qs = targets.filters_to_query_string(original)
+    assert targets.parse_query_string(qs) == original
+
+
+def test_empty_filter_values_are_dropped_from_the_url_not_encoded_as_any():
+    qs = targets.filters_to_query_string({"mcp_confidence": "CONFIRMED", "access": ""})
+    assert "access" not in qs
+    assert "mcp_confidence=CONFIRMED" in qs
+
+
+# --- parameterisation: a quote must never be interpolated into the SQL -------
+
+def test_filter_value_containing_a_quote_returns_zero_rows_not_an_error(conn):
+    rows, total = targets.query_targets(conn, {"arm": "' OR '1'='1"}, now=NOW)
+    assert (rows, total) == ([], 0)
+
+
+def test_filter_value_containing_a_quote_does_not_widen_the_result_set(conn):
+    # A naive f-string WHERE clause built from this value would turn into
+    # `arm = '' OR '1'='1'` - true for every row. Parameterised binding must
+    # not.
+    rows, total = targets.query_targets(conn, {"provenance": "x' OR '1'='1"}, now=NOW)
+    assert (rows, total) == ([], 0)
+
+
+# --- row count matches what's displayed ---------------------------------------
+
+def test_caveat_names_both_reason_codes_and_the_ip_keyed_row_figures(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    assert "SOURCE_HAS_NO_TIMESTAMP" in body
+    assert "SOURCE_IS_A_LISTING" in body
+    assert "1,608" in body
+    assert "1,072" in body
+    assert "305" in body
+
+
+def test_displayed_count_in_rendered_body_matches_the_query_total(conn):
+    body = targets.render_body(conn, "mcp_confidence=CONFIRMED", now=NOW)
+    _, total = targets.query_targets(conn, {"mcp_confidence": "CONFIRMED"}, now=NOW)
+    assert f"{total} host row" in body
+
+
+# --- server wiring -------------------------------------------------------------
+
+def _running_server(db_path):
+    srv = server.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent")
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv
+
+
+def _get(srv, path):
+    conn = http.client.HTTPConnection(*srv.server_address)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode("utf-8")
+    finally:
+        conn.close()
+
+
+def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)  # no manual ensure_views/ensure_view call
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets?kind=ip")
+        assert status == 200
+        assert "203.0.113.9" in body
+        assert "gated.example" not in body
+        assert "n/a - kind=ip" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()

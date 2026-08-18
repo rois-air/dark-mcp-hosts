@@ -73,6 +73,8 @@ base AS (
         v.verdict_platform AS verdict_platform,
         v.verdict_confidence AS verdict_confidence,
         v.verdict_review AS verdict_review,
+        v.provenance AS provenance,
+        v.checked_at AS checked_at,
         pt.probe_at AS probe_at
     FROM seed s
     JOIN state st ON st.target_id = s.target_id AND st.snapshot = s.snapshot
@@ -98,37 +100,48 @@ SELECT
     r.resolution_status, r.liveness, r.mcp_state, r.framework, r.cors_scope,
     r.evidence, r.dark_hosts, r.rdap_status, r.verdict_takeoverable,
     r.verdict_method, r.verdict_platform, r.verdict_confidence,
-    r.verdict_review, r.probe_at, u.sources, u.snapshots_seen
+    r.verdict_review, r.provenance, r.checked_at, r.probe_at, u.sources,
+    u.snapshots_seen
 FROM ranked r
 JOIN unioned u ON u.host = r.host AND u.port = r.port
 WHERE r.rn = 1
 """
 
-INVENTORY_HOST_VIEW_SQL = f"""
-CREATE VIEW inventory_host AS
+# Shared host-grain rollup shape, parameterised only on the kind filter - the
+# real-name grain (D03's own inventory_host) and the IP-literal grain (D09's
+# inventory_ip_host, needed so the Targets screen can show IP-keyed rows
+# host-grain too, per DASHBOARD.md's "kept and flagged, never dropped") are
+# otherwise identical: same ranking, same port_count, same column list.
+def _host_rollup_sql(view_name, kind_filter):
+    return f"""
+CREATE VIEW {view_name} AS
 WITH ranked AS (
     SELECT *, ROW_NUMBER() OVER (
         PARTITION BY host ORDER BY {_STATE_STRENGTH_SQL} DESC, port
     ) AS host_rn
     FROM inventory
-    WHERE kind != 'ip'
+    WHERE {kind_filter}
 ),
 counts AS (
     SELECT host, COUNT(*) AS port_count
     FROM inventory
-    WHERE kind != 'ip'
+    WHERE {kind_filter}
     GROUP BY host
 )
-SELECT r.target_id, r.host, r.port, r.authority, r.arm, r.snapshot,
+SELECT r.target_id, r.host, r.port, r.authority, r.kind, r.arm, r.snapshot,
        r.resolution_status, r.liveness, r.mcp_state, r.framework,
        r.cors_scope, r.evidence, r.dark_hosts, r.rdap_status,
        r.verdict_takeoverable, r.verdict_method, r.verdict_platform,
-       r.verdict_confidence, r.verdict_review, r.probe_at, r.sources,
-       r.snapshots_seen, c.port_count
+       r.verdict_confidence, r.verdict_review, r.provenance, r.checked_at,
+       r.probe_at, r.sources, r.snapshots_seen, c.port_count
 FROM ranked r
 JOIN counts c ON c.host = r.host
 WHERE r.host_rn = 1
 """
+
+
+INVENTORY_HOST_VIEW_SQL = _host_rollup_sql("inventory_host", "kind != 'ip'")
+INVENTORY_IP_HOST_VIEW_SQL = _host_rollup_sql("inventory_ip_host", "kind = 'ip'")
 
 INVENTORY_EXCLUDED_IP_VIEW_SQL = f"""
 CREATE VIEW inventory_excluded_ip AS
@@ -137,7 +150,7 @@ FROM inventory
 WHERE kind = 'ip'
 """
 
-_VIEWS = ("inventory_excluded_ip", "inventory_host", "inventory")
+_VIEWS = ("inventory_excluded_ip", "inventory_ip_host", "inventory_host", "inventory")
 
 
 def ensure_views(conn):
@@ -150,4 +163,5 @@ def ensure_views(conn):
         conn.execute(f"DROP VIEW IF EXISTS {name}")
     conn.execute(INVENTORY_VIEW_SQL)
     conn.execute(INVENTORY_HOST_VIEW_SQL)
+    conn.execute(INVENTORY_IP_HOST_VIEW_SQL)
     conn.execute(INVENTORY_EXCLUDED_IP_VIEW_SQL)

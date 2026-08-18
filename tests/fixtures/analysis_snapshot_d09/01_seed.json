@@ -1,0 +1,183 @@
+[
+  {
+    "aliases": [],
+    "authority": "multi.example",
+    "connect_ips": [
+      "203.0.113.10"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-01T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "multi.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "multi.example",
+    "connect_ips": [
+      "203.0.113.10"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 8080,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-01T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "multi.example:8080"
+  },
+  {
+    "aliases": [],
+    "authority": "gated.example",
+    "connect_ips": [
+      "203.0.113.11"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-01T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "gated.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "stale.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": null,
+        "query": "censys web aggregate",
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "stale.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "listed.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": "registry crawl",
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "listed.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dark1.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-01T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dark1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dark2.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-01T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dark2.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dead1.example",
+    "connect_ips": [
+      "203.0.113.12"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-01T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dead1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "203.0.113.9",
+    "connect_ips": [
+      "203.0.113.9"
+    ],
+    "kind": "ip",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "high: censys_mcp_endpoint",
+        "observed_at": "2026-08-02T00:00:00Z",
+        "query": "ip scan",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "203.0.113.9:443"
+  }
+]

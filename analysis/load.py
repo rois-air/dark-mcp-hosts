@@ -24,6 +24,8 @@ import os
 import sqlite3
 import tempfile
 
+from . import derive, inventory
+
 SNAPSHOTS_ROOT = "snapshots"
 DB_DIR = "analysis-db"
 DB_PATH = os.path.join(DB_DIR, "census.sqlite")
@@ -48,6 +50,11 @@ VERDICT_KEYS = {
     "target_id", "host", "resolution_status", "rdap_status", "judged_host",
     "verdict",
 }
+# Landed by the peer session after D01 shipped (s4_takeover.py's own
+# provenance/checked_at fields) - optional rather than required so every
+# already-committed 04_verdicts.json fixture keeps loading unchanged; a row
+# missing either simply gets NULL in the verdicts table, not a LoadError.
+VERDICT_OPTIONAL_KEYS = {"provenance", "checked_at"}
 VERDICT_SUBKEYS = {"takeoverable", "method", "platform", "confidence", "review"}
 CAPTURES_KEYS = {
     "target_id", "ip", "port", "host", "path", "final_host", "final_path",
@@ -211,11 +218,11 @@ def _load_json(path, context):
         return json.load(f)
 
 
-def _check_keys(row, required, unknown_acc, context):
+def _check_keys(row, required, unknown_acc, context, allowed=None):
     missing = required - row.keys()
     if missing:
         raise LoadError(f"{context} missing required key(s): {', '.join(sorted(missing))}")
-    unknown_acc.update(row.keys() - required)
+    unknown_acc.update(row.keys() - (allowed or required))
 
 
 def _j(value):
@@ -248,7 +255,8 @@ def _create_schema(conn):
             target_id TEXT, host TEXT, resolution_status TEXT,
             rdap_status TEXT, judged_host TEXT, verdict_takeoverable INTEGER,
             verdict_method TEXT, verdict_platform TEXT, verdict_confidence TEXT,
-            verdict_review INTEGER, arm TEXT, snapshot TEXT,
+            verdict_review INTEGER, provenance TEXT, checked_at TEXT,
+            arm TEXT, snapshot TEXT,
             PRIMARY KEY (snapshot, target_id)
         )"""
     )
@@ -366,7 +374,10 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
     for row in state_rows:
         _check_keys(row, STATE_KEYS, unknown["03_state.json"], "03_state.json row")
     for row in verdict_rows:
-        _check_keys(row, VERDICT_KEYS, unknown["04_verdicts.json"], "04_verdicts.json row")
+        _check_keys(
+            row, VERDICT_KEYS, unknown["04_verdicts.json"], "04_verdicts.json row",
+            allowed=VERDICT_KEYS | VERDICT_OPTIONAL_KEYS,
+        )
         _check_keys(
             row["verdict"], VERDICT_SUBKEYS, unknown["04_verdicts.json"],
             "04_verdicts.json row.verdict",
@@ -409,14 +420,15 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
             ],
         )
         conn.executemany(
-            "INSERT INTO verdicts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO verdicts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
                 (
                     r["target_id"], r["host"], r["resolution_status"],
                     r["rdap_status"], r["judged_host"],
                     int(r["verdict"]["takeoverable"]), r["verdict"]["method"],
                     r["verdict"]["platform"], r["verdict"]["confidence"],
-                    int(r["verdict"]["review"]), arm, snapshot_id,
+                    int(r["verdict"]["review"]), r.get("provenance"),
+                    r.get("checked_at"), arm, snapshot_id,
                 )
                 for r in verdict_rows
             ],
@@ -432,6 +444,12 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
             "INSERT INTO provenance VALUES (?,?,?,?,?)",
             [(kind, key, value, status, snapshot_id) for kind, key, value, status in report.provenance],
         )
+        # Every screen queries the inventory/derived views, never the raw
+        # tables directly - (re)create them here so the persisted database a
+        # real `python -m analysis load` produces is immediately queryable,
+        # not just the in-test connections that call these by hand.
+        inventory.ensure_views(conn)
+        derive.ensure_view(conn)
         conn.commit()
     except BaseException:
         conn.rollback()

@@ -154,19 +154,25 @@ def _reason_case_sql(family_expr):
     return f"CASE {branches} END"
 
 
-INVENTORY_DERIVED_VIEW_SQL = f"""
-CREATE VIEW inventory_derived AS
+def _derived_view_sql(view_name, base_view):
+    """Same shape for any host- or port-grain base view: D09's targets table
+    needs the mcp_confidence/access/last_seen_* columns at the host grain too
+    (both the real-name grain and the IP-literal grain, so IP-keyed rows can
+    still be shown - see inventory.inventory_ip_host), not just D03's
+    port-grain `inventory`."""
+    return f"""
+CREATE VIEW {view_name} AS
 WITH seed_seen AS (
     SELECT i.target_id,
            MAX(json_extract(s.value,'$.observed_at')) AS max_seed_date
-    FROM inventory i, json_each(i.sources) s
+    FROM {base_view} i, json_each(i.sources) s
     WHERE json_extract(s.value,'$.observed_at') IS NOT NULL
     GROUP BY i.target_id
 ),
 seed_reason AS (
     SELECT i.target_id,
            MIN({_reason_case_sql(_FAMILY_EXPR)}) AS reason
-    FROM inventory i, json_each(i.sources) s
+    FROM {base_view} i, json_each(i.sources) s
     GROUP BY i.target_id
 )
 SELECT
@@ -188,17 +194,27 @@ SELECT
         WHEN ss.max_seed_date IS NOT NULL THEN NULL
         ELSE sr.reason
     END AS last_seen_live_reason
-FROM inventory i
+FROM {base_view} i
 LEFT JOIN seed_seen ss ON ss.target_id = i.target_id
 LEFT JOIN seed_reason sr ON sr.target_id = i.target_id
 """
 
 
+INVENTORY_DERIVED_VIEW_SQL = _derived_view_sql("inventory_derived", "inventory")
+INVENTORY_HOST_DERIVED_VIEW_SQL = _derived_view_sql("inventory_host_derived", "inventory_host")
+INVENTORY_IP_HOST_DERIVED_VIEW_SQL = _derived_view_sql("inventory_ip_host_derived", "inventory_ip_host")
+
+_DERIVED_VIEWS = ("inventory_derived", "inventory_host_derived", "inventory_ip_host_derived")
+
+
 def ensure_view(conn):
-    """(Re)create `inventory_derived` on `conn`. Safe to call again after a
+    """(Re)create every `*_derived` view on `conn`. Safe to call again after a
     reload - DROP VIEW IF EXISTS first, same pattern as inventory.ensure_views."""
-    conn.execute("DROP VIEW IF EXISTS inventory_derived")
+    for name in _DERIVED_VIEWS:
+        conn.execute(f"DROP VIEW IF EXISTS {name}")
     conn.execute(INVENTORY_DERIVED_VIEW_SQL)
+    conn.execute(INVENTORY_HOST_DERIVED_VIEW_SQL)
+    conn.execute(INVENTORY_IP_HOST_DERIVED_VIEW_SQL)
 
 
 def assert_partitions(conn):

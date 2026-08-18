@@ -1,0 +1,29 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D09 targets screen synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "censys": 1,
+      "censys_web": 1,
+      "ip": 1,
+      "registry": 1,
+      "shodan": 5
+    },
+    "sources": [
+      "shodan",
+      "censys",
+      "censys_web",
+      "registry"
+    ],
+    "targets": 9
+  },
+  "snapshot": "analysis_snapshot_d09",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-18",
+  "why": "Synthetic fixture for the Targets screen (D09) - scrubbed by construction (.example hostnames, TEST-NET-3 addresses)."
+}
