@@ -1,0 +1,202 @@
+import ast
+import html
+import os
+import re
+import sqlite3
+
+import pytest
+
+from analysis import cards, derivations, derive, inventory, load, sql
+
+HERE = os.path.dirname(__file__)
+FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
+FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_REGISTRY, path)
+    load.load_snapshot(FIXTURE_WEB, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        derive.ensure_view(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+@pytest.fixture
+def conn(db_path):
+    c = sqlite3.connect(db_path)
+    yield c
+    c.close()
+
+
+def _visible_text(rendered_html):
+    """Strip every tag (and therefore every attribute, including an anchor
+    id) so a check against the remainder is a check against what a reader
+    actually sees, never against markup."""
+    return re.sub(r"<[^>]+>", " ", rendered_html)
+
+
+def _extract_sql(rendered_html):
+    match = re.search(r"<pre>(.*?)</pre>", rendered_html, re.DOTALL)
+    assert match, "no <pre> SQL block found in rendered card"
+    return html.unescape(match.group(1))
+
+
+# --- structure ----------------------------------------------------------------
+
+def test_section_has_h2_and_card_has_h3(conn):
+    card = derivations.domain_shape(conn)
+    card_html = cards.render_card(
+        "6 distinct domain shapes seen across the union", "Shape of the hostnames probed.", card,
+    )
+    section_html = cards.render_section("funnel", "The funnel", "counts only", [card_html])
+    assert "<h2>" in section_html
+    assert "<h3>" in section_html
+
+
+def test_no_topic_code_in_visible_text_but_anchor_id_may_carry_one(conn):
+    card = derivations.evidence_tier_by_target(conn)
+    rendered = cards.render_card(
+        "2,113 targets answered HTTP but showed no MCP",
+        "A scanner saw a marker, not a server.",
+        card,
+        anchor="T-F",
+    )
+    assert 'id="T-F"' in rendered
+    assert not re.search(r"\bT-[A-Z]\b", _visible_text(rendered))
+
+
+# --- heading must name the number ----------------------------------------------
+
+def test_heading_without_a_number_is_rejected(conn):
+    card = derivations.domain_shape(conn)
+    with pytest.raises(ValueError):
+        cards.render_card("Domain shape by class", "Shape of the hostnames probed.", card)
+
+
+def test_heading_with_a_number_renders(conn):
+    card = derivations.domain_shape(conn)
+    rendered = cards.render_card(
+        "13 hostnames split across 5 domain shapes", "Shape of the hostnames probed.", card,
+    )
+    assert re.search(r"\d", rendered.split("</h3>")[0])
+
+
+# --- the SQL rendered is the SQL that produced the rows ------------------------
+
+def test_rendered_sql_reproduces_the_cards_rows_via_d05(conn, db_path):
+    card = derivations.evidence_tier_by_target(conn)
+    rendered = cards.render_card(
+        "2,113 targets answered HTTP but showed no MCP",
+        "A scanner saw a marker, not a server.",
+        card,
+        numeric_columns={"targets"},
+    )
+    extracted_sql = _extract_sql(rendered)
+    assert extracted_sql == card.sql
+    result = sql.run_sql(extracted_sql, db_path=db_path)
+    assert result.columns == card.columns
+    assert list(result.rows) == list(card.rows)
+
+
+# --- partition sum ---------------------------------------------------------------
+
+def test_partition_card_renders_a_visible_total_row_matching_the_sum(conn):
+    card = derivations.evidence_tier_by_target(conn)
+    total = sum(targets for _, targets in card.rows)
+    rendered = cards.render_card(
+        "2,113 targets answered HTTP but showed no MCP",
+        "A scanner saw a marker, not a server.",
+        card,
+        numeric_columns={"targets"},
+        partition=cards.PartitionSpec(column="targets", expected_total=total, label="Highest tier per target"),
+    )
+    assert "<tfoot>" in rendered
+    tfoot = re.search(r"<tfoot>.*?</tfoot>", rendered, re.DOTALL).group(0)
+    assert f">{total}<" in tfoot
+
+
+def test_partition_card_with_an_injected_gap_fails_naming_the_card():
+    fake = derivations.Card(("bucket", "count"), [("a", 1), ("b", 2)], "SELECT 1")
+    with pytest.raises(cards.PartitionMismatch) as excinfo:
+        cards.render_card(
+            "3 items in the fake bucket",
+            "A synthetic card used only to prove the gap check.",
+            fake,
+            partition=cards.PartitionSpec(column="count", expected_total=999, label="total"),
+        )
+    assert "3 items in the fake bucket" in str(excinfo.value)
+
+
+# --- caveat placement / overstatement variant -----------------------------------
+
+def test_overstatement_caveat_renders_adjacent_to_the_number_not_as_a_footnote(conn):
+    card = derivations.domain_shape(conn)
+    rendered = cards.render_card(
+        "13 hostnames split across 5 domain shapes",
+        "Shape of the hostnames probed.",
+        card,
+        caveat="This overstates what is actionable.",
+        overstate=True,
+        followups=["Why does this overstate?"],
+    )
+    assert '<div class="caveat danger">' in rendered
+    table_end = rendered.index("</table>")
+    caveat_pos = rendered.index('<div class="caveat danger">')
+    details_pos = rendered.index("<details>")
+    followups_pos = rendered.index('<div class="followups">')
+    assert table_end < caveat_pos < details_pos < followups_pos
+
+
+def test_plain_caveat_has_no_danger_class(conn):
+    card = derivations.domain_shape(conn)
+    rendered = cards.render_card(
+        "13 hostnames split across 5 domain shapes",
+        "Shape of the hostnames probed.",
+        card,
+        caveat="A zero here means never looked, not empty.",
+    )
+    assert '<div class="caveat">' in rendered
+    assert "danger" not in rendered
+
+
+# --- gloss on first use ----------------------------------------------------------
+
+def test_enum_value_glossed_only_on_first_use():
+    fake = derivations.Card(
+        ("mcp_state", "host"),
+        [("MCP_AUTH_PROTECTED", "a.example"), ("MCP_AUTH_PROTECTED", "b.example")],
+        "SELECT 1",
+    )
+    rendered = cards.render_card(
+        "2 hosts confirmed MCP, gated behind auth",
+        "Two hosts confirmed MCP, both behind auth.",
+        fake,
+        gloss={"mcp_state": {"MCP_AUTH_PROTECTED": "confirmed MCP, behind auth"}},
+    )
+    assert rendered.count("confirmed MCP, behind auth") == 1
+    assert rendered.count("MCP_AUTH_PROTECTED") == 2
+
+
+# --- source-level guard -----------------------------------------------------------
+
+def test_cards_opens_no_path_and_no_network():
+    path = os.path.join(os.path.dirname(HERE), "analysis", "cards.py")
+    with open(path) as f:
+        source = f.read()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            assert name != "open", "cards.py must not open files"
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name not in ("socket", "httpx", "requests", "urllib", "subprocess", "sqlite3")
+        if isinstance(node, ast.ImportFrom):
+            assert node.module not in ("socket", "httpx", "requests", "urllib", "subprocess", "sqlite3")

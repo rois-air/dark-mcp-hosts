@@ -1,0 +1,144 @@
+"""D10: the card renderer used by every finding on every screen.
+
+The previous layer's report was 24 headings, 23 tables, 26 collapsed
+<details> and ZERO <h2> - "attach the query to the number" was implemented
+thoroughly, "say what the number means" was never specified. This module is
+the fix: one shape, used everywhere.
+
+A card is, in this order: h3 heading naming the FINDING with its number in
+it (never the axis) -> one plain-language .means sentence -> the table ->
+an optional .caveat, placed here so it sits next to the number it qualifies,
+never as a footnote below the query -> the SQL that produced the rows,
+collapsed in <details> -> optional follow-up questions.
+
+`heading`/`meaning`/`caveat` are trusted HTML authored by the caller (same
+convention as targets.py's static caveat block) - they are Python string
+literals written by a developer, never request data. Table CELL VALUES come
+from the database and are always escaped.
+
+Two invariants are enforced by `render_card` itself, so every caller gets
+them for free rather than by discipline: a heading with no digit in it is
+rejected (a heading is required to name the finding's number, not just its
+axis), and a `partition` whose declared external total disagrees with the
+sum of the rendered rows raises instead of rendering a silently wrong table.
+
+stdlib only: html + re + collections. No file I/O, no network.
+"""
+import collections
+import html as html_lib
+import re
+
+PartitionSpec = collections.namedtuple("PartitionSpec", ["column", "expected_total", "label"])
+
+# The previous layer's internal topic codes (T-A .. T-J) - meaningless
+# without RUN-2026-08-13.md open beside them. They may live on as anchor
+# ids (not checked here) but must never appear in heading/meaning text.
+_TOPIC_CODE_RE = re.compile(r"\bT-[A-Z]\b")
+
+
+class PartitionMismatch(Exception):
+    """A partition card's declared external total disagrees with the sum
+    of its own rows - raised instead of rendering a table that claims to
+    partition something it doesn't."""
+
+
+def _e(value):
+    return html_lib.escape(str(value)) if value is not None else ""
+
+
+def _check_visible_text(heading, meaning):
+    if not any(ch.isdigit() for ch in heading):
+        raise ValueError(f"card heading carries no number: {heading!r}")
+    for text in (heading, meaning):
+        if text and _TOPIC_CODE_RE.search(text):
+            raise ValueError(f"card text names an internal topic code: {text!r}")
+
+
+def _render_table(card, headers, numeric_columns, gloss, partition):
+    seen_gloss = collections.defaultdict(set)
+
+    def cell(col_name, value):
+        cls = ' class="n"' if col_name in numeric_columns else ""
+        text = _e(value)
+        col_gloss = gloss.get(col_name) if gloss else None
+        if col_gloss and value in col_gloss:
+            rendered = f"<code>{text}</code>"
+            if value not in seen_gloss[col_name]:
+                seen_gloss[col_name].add(value)
+                rendered += f' <span class="gloss">— {_e(col_gloss[value])}</span>'
+            return f"<td{cls}>{rendered}</td>"
+        return f"<td{cls}>{text}</td>"
+
+    thead = "<tr>" + "".join(f"<th>{_e(h)}</th>" for h in headers) + "</tr>"
+    body = "".join(
+        "<tr>" + "".join(cell(col, val) for col, val in zip(card.columns, row)) + "</tr>"
+        for row in card.rows
+    )
+
+    tfoot = ""
+    if partition is not None:
+        idx = card.columns.index(partition.column)
+        actual = sum(row[idx] for row in card.rows)
+        if actual != partition.expected_total:
+            raise PartitionMismatch(
+                f"partition column {partition.column!r} sums to {actual}, "
+                f"expected {partition.expected_total}"
+            )
+        colspan = max(len(card.columns) - 1, 1)
+        tfoot = (
+            "<tfoot><tr>"
+            f'<td colspan="{colspan}">{_e(partition.label)}</td>'
+            f'<td class="n">{actual}</td>'
+            "</tr></tfoot>"
+        )
+
+    return f"<table><thead>{thead}</thead><tbody>{body}</tbody>{tfoot}</table>"
+
+
+def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
+                 gloss=None, partition=None, caveat=None, overstate=False,
+                 followups=None, anchor=None):
+    """Render one finding card from a `derivations.Card`.
+
+    Raises `ValueError` if `heading`/`meaning` fail the visible-text checks
+    (no number in the heading, or a topic code leaking into either), and
+    `PartitionMismatch` (naming the mismatch) if `partition` is given and its
+    `expected_total` disagrees with the sum of the rendered rows - both
+    named in the exception so the failure points at the offending card.
+    """
+    _check_visible_text(heading, meaning)
+    try:
+        table_html = _render_table(card, headers or card.columns, set(numeric_columns), gloss, partition)
+    except PartitionMismatch as exc:
+        raise PartitionMismatch(f'card "{heading}": {exc}') from exc
+
+    caveat_html = ""
+    if caveat:
+        variant = " danger" if overstate else ""
+        caveat_html = f'<div class="caveat{variant}">{caveat}</div>'
+
+    sql_html = f'<details><summary>show the query</summary><pre>{_e(card.sql)}</pre></details>'
+
+    followups_html = ""
+    if followups:
+        links = "".join(f'<a href="#">{_e(q)}</a>' for q in followups)
+        followups_html = f'<div class="followups"><div class="lbl">Ask about this</div>{links}</div>'
+
+    anchor_attr = f' id="{_e(anchor)}"' if anchor else ""
+    return (
+        f'<div class="card"{anchor_attr}>'
+        f"<h3>{heading}</h3>"
+        f'<p class="means">{meaning}</p>'
+        f"{table_html}"
+        f"{caveat_html}"
+        f"{sql_html}"
+        f"{followups_html}"
+        "</div>"
+    )
+
+
+def render_section(section_id, title, subtitle, card_html_list):
+    """Wrap rendered cards in one <section><h2> - the real hierarchy the
+    previous layer never had (24 headings, 26 <details>, zero <h2>)."""
+    sub = f' <span class="n">{subtitle}</span>' if subtitle else ""
+    return f'<section id="{_e(section_id)}"><h2>{title}{sub}</h2>' + "".join(card_html_list) + "</section>"
