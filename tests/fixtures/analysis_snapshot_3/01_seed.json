@@ -1,0 +1,86 @@
+[
+  {
+    "aliases": [],
+    "authority": "shared.example",
+    "connect_ips": [
+      "203.0.113.80"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-25T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "shared.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "duo.example",
+    "connect_ips": [
+      "203.0.113.90"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-25T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "duo.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "duo.example",
+    "connect_ips": [
+      "203.0.113.90"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 80,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-25T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "duo.example:80"
+  },
+  {
+    "aliases": [],
+    "authority": "198.51.100.7",
+    "connect_ips": [
+      "198.51.100.7"
+    ],
+    "kind": "ip",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-25T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "198.51.100.7:443"
+  }
+]

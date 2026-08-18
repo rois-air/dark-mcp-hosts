@@ -1,0 +1,23 @@
+[
+  {
+    "aliases": [],
+    "authority": "shared.example",
+    "connect_ips": [
+      "203.0.113.80"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": "2026-08-10T00:00:00Z",
+        "query": "host.services.endpoints.http.body: \"modelcontextprotocol\"",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "shared.example:443"
+  }
+]

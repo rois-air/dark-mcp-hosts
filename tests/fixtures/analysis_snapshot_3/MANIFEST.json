@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D03 inventory view synthetic snapshot (run 1)",
+  "seed": {
+    "source_counts": {
+      "shodan": 4
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 4
+  },
+  "snapshot": "analysis_snapshot_3",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-01",
+  "why": "First of a paired synthetic snapshot fixture for D03's inventory view tests - scrubbed by construction (.example hostnames, TEST-NET-3 addresses)."
+}

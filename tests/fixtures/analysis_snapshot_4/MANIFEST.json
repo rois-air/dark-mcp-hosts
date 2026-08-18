@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D03 inventory view synthetic snapshot (run 2)",
+  "seed": {
+    "source_counts": {
+      "censys": 1
+    },
+    "sources": [
+      "censys"
+    ],
+    "targets": 1
+  },
+  "snapshot": "analysis_snapshot_4",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-10",
+  "why": "Second of a paired synthetic snapshot fixture for D03's inventory view tests - scrubbed by construction (.example hostnames)."
+}

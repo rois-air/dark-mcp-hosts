@@ -1,0 +1,23 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "high-tier MCP capture on /mcp"
+    },
+    "framework": null,
+    "host": "shared.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "shared.example:443"
+  }
+]
