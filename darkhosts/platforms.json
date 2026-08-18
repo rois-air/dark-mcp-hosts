@@ -1,506 +1,749 @@
 [
-  {
-    "platform": "Amazon S3",
-    "cname_patterns": ["*.s3.amazonaws.com", "*.s3-website*.amazonaws.com", "*.s3.*.amazonaws.com"],
-    "body_fingerprint": "The specified bucket does not exist",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Heroku",
-    "cname_patterns": ["*.herokuapp.com", "*.herokudns.com", "*.herokussl.com"],
-    "body_fingerprint": "There's nothing here, yet.",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": "Heroku app names are account/region-bound; confirm the app is actually claimable before reporting a match as takeoverable."
-  },
-  {
-    "platform": "GitHub Pages",
-    "cname_patterns": ["*.github.io"],
-    "body_fingerprint": "There isn't a GitHub Pages site here",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": "GitHub verifies custom domains added after 2019; the takeoverable case is an older unverified name."
-  },
-  {
-    "platform": "Vercel",
-    "cname_patterns": ["*.vercel.app", "*.vercel-dns.com"],
-    "body_fingerprint": "The deployment could not be found on Vercel",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Azure App Service",
-    "cname_patterns": ["*.azurewebsites.net"],
-    "body_fingerprint": "404 Web Site not found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": "Azure has served several variants of this page ('Error 404 - Web app not found.'); confirm the body by hand if the fingerprint is the only evidence."
-  },
-  {
-    "platform": "Surge",
-    "cname_patterns": ["*.surge.sh"],
-    "body_fingerprint": "project not found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Bitbucket",
-    "cname_patterns": ["*.bitbucket.io"],
-    "body_fingerprint": "Repository not found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Ghost",
-    "cname_patterns": ["*.ghost.io"],
-    "body_fingerprint": "Site unavailable",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "WordPress",
-    "cname_patterns": ["*.wordpress.com"],
-    "body_fingerprint": "Do you want to register",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Pantheon",
-    "cname_patterns": ["*.pantheonsite.io"],
-    "body_fingerprint": "404 error unknown site!",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "ReadMe",
-    "cname_patterns": ["*.readme.io"],
-    "body_fingerprint": "The creators of this project are still working on making everything perfect!",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Read the Docs",
-    "cname_patterns": ["*.readthedocs.io"],
-    "body_fingerprint": "The link you have followed or the URL that you entered does not exist",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Helpjuice",
-    "cname_patterns": ["*.helpjuice.com"],
-    "body_fingerprint": "We could not find what you're looking for",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Help Scout",
-    "cname_patterns": ["*.helpscoutdocs.com"],
-    "body_fingerprint": "No settings were found for this company",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "UptimeRobot",
-    "cname_patterns": ["*.uptimerobot.com"],
-    "body_fingerprint": "page not found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": "'page not found' is a generic string; a body-only match here is weak evidence."
-  },
-  {
-    "platform": "Strikingly",
-    "cname_patterns": ["*.strikinglydns.com"],
-    "body_fingerprint": "PAGE NOT FOUND.",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "ngrok",
-    "cname_patterns": ["*.ngrok.io", "*.ngrok-free.app"],
-    "body_fingerprint": "ngrok.io not found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": "ngrok tunnels are ephemeral by design; a dangling CNAME here is usually a stale record, not a durable takeover."
-  },
-  {
-    "platform": "Fury",
-    "cname_patterns": ["*.furyns.com"],
-    "body_fingerprint": "404: This page could not be found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Hatena Blog",
-    "cname_patterns": ["*.hatenablog.com"],
-    "body_fingerprint": "404 Blog is not found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "YouTrack",
-    "cname_patterns": ["*.youtrack.cloud", "*.myjetbrains.com"],
-    "body_fingerprint": "is not a registered InCloud YouTrack",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Agile CRM",
-    "cname_patterns": ["*.agilecrm.com"],
-    "body_fingerprint": "Sorry, this page is no longer available",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Anima",
-    "cname_patterns": ["*.animaapp.io"],
-    "body_fingerprint": "The page you were looking for does not exist",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Campaign Monitor",
-    "cname_patterns": ["*.createsend.com"],
-    "body_fingerprint": "Trying to access your account?",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Canny",
-    "cname_patterns": ["*.canny.io"],
-    "body_fingerprint": "Company Not Found",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "SurveySparrow",
-    "cname_patterns": ["*.surveysparrow.com"],
-    "body_fingerprint": "Account not found.",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Uberflip",
-    "cname_patterns": ["*.read.uberflip.com"],
-    "body_fingerprint": "The URL you've accessed does not provide a hub",
-    "confirmation": "body",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Cargo Collective",
-    "cname_patterns": ["*.cargocollective.com"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "No stable body string for an unclaimed Cargo site; confirm by hand."
-  },
-  {
-    "platform": "Helprace",
-    "cname_patterns": ["*.helprace.com"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Unclaimed Helprace targets 301-redirect to setup rather than serving a signature body; confirm by hand."
-  },
-  {
-    "platform": "Discourse",
-    "cname_patterns": ["*.trydiscourse.com"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "AWS Elastic Beanstalk",
-    "cname_patterns": ["*.elasticbeanstalk.com"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": "Beanstalk environment names are re-creatable by any account in the same region; confirm the region in the CNAME."
-  },
-  {
-    "platform": "Azure Cloud Service",
-    "cname_patterns": ["*.cloudapp.net"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Azure VM",
-    "cname_patterns": ["*.cloudapp.azure.com"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Azure CDN",
-    "cname_patterns": ["*.azureedge.net"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Azure Blob Storage",
-    "cname_patterns": ["*.blob.core.windows.net"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Azure API Management",
-    "cname_patterns": ["*.azure-api.net"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Azure HDInsight",
-    "cname_patterns": ["*.azurehdinsight.net"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Azure Service Bus",
-    "cname_patterns": ["*.servicebus.windows.net"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": null
-  },
-  {
-    "platform": "Netlify",
-    "cname_patterns": ["*.netlify.app", "*.netlify.com"],
-    "body_fingerprint": "Not Found - Request ID",
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Takeable only when the name is released on the platform; a suffix match alone never confirms it."
-  },
-  {
-    "platform": "Shopify",
-    "cname_patterns": ["*.myshopify.com"],
-    "body_fingerprint": "Sorry, this shop is currently unavailable",
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Shopify requires domain verification before serving a custom domain; needs manual confirmation."
-  },
-  {
-    "platform": "Tumblr",
-    "cname_patterns": ["domains.tumblr.com", "*.tumblr.com"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Takeable only when the blog name is released; confirm by hand."
-  },
-  {
-    "platform": "Tilda",
-    "cname_patterns": ["*.tilda.ws"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Requires the name to be released on the platform; confirm by hand."
-  },
-  {
-    "platform": "Webflow",
-    "cname_patterns": ["proxy.webflow.com", "*.webflow.io"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Webflow verifies the custom domain in-project; confirm by hand."
-  },
-  {
-    "platform": "Intercom",
-    "cname_patterns": ["custom.intercom.help", "*.intercom.help"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Requires the workspace to release the custom domain; confirm by hand."
-  },
-  {
-    "platform": "Wix",
-    "cname_patterns": ["*.wixdns.net"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Wix verifies domain ownership; confirm by hand."
-  },
-  {
-    "platform": "Azure Traffic Manager",
-    "cname_patterns": ["*.trafficmanager.net"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "No reliable body signature exists for an unclaimed Traffic Manager profile; confirm by hand."
-  },
-  {
-    "platform": "Statuspage",
-    "cname_patterns": ["*.statuspage.io"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "Atlassian verifies the domain against the Statuspage account; confirm by hand before reporting."
-  },
-  {
-    "platform": "Fastly",
-    "cname_patterns": ["*.fastly.net", "*.fastlylb.net"],
-    "body_fingerprint": "Fastly error: unknown domain",
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "Fastly verifies domain ownership before serving a service, so this error page is NOT a takeover signal - a suffix match is a false positive for takeover. Label only."
-  },
-  {
-    "platform": "Amazon CloudFront",
-    "cname_patterns": ["*.cloudfront.net"],
-    "body_fingerprint": "The request could not be satisfied",
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "CloudFront refuses an alternate domain name already claimed elsewhere and requires certificate proof. Label only."
-  },
-  {
-    "platform": "AWS Elastic Load Balancer",
-    "cname_patterns": ["*.elb.amazonaws.com", "*.elb.*.amazonaws.com"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "ELB/ALB hostnames embed an account-scoped random suffix that another account cannot re-create, so a dangling ELB CNAME is record hygiene, not a takeover. Label only."
-  },
-  {
-    "platform": "Google Cloud Storage",
-    "cname_patterns": ["*.storage.googleapis.com", "c.storage.googleapis.com"],
-    "body_fingerprint": "NoSuchBucket",
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "GCS requires Search Console domain verification before a bucket can carry the name. Label only."
-  },
-  {
-    "platform": "Firebase",
-    "cname_patterns": ["*.firebaseapp.com", "*.web.app"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "Firebase Hosting verifies the custom domain via a TXT challenge. Label only."
-  },
-  {
-    "platform": "GitLab Pages",
-    "cname_patterns": ["*.gitlab.io"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "GitLab requires a TXT verification record for Pages custom domains. Label only."
-  },
-  {
-    "platform": "Fly.io",
-    "cname_patterns": ["*.fly.dev"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "Fly validates certificate issuance for the custom hostname. Label only."
-  },
-  {
-    "platform": "Zendesk",
-    "cname_patterns": ["*.zendesk.com"],
-    "body_fingerprint": "Help Center Closed",
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "Zendesk host mapping must be configured by the subdomain owner. Label only."
-  },
-  {
-    "platform": "Squarespace",
-    "cname_patterns": ["ext-cust.squarespace.com", "*.squarespace.com"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "Squarespace verifies the domain in-account. Label only."
-  },
-  {
-    "platform": "HubSpot",
-    "cname_patterns": ["*.hs-sites.com", "*.hubspot.net"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "HubSpot requires domain verification. Label only."
-  },
-  {
-    "platform": "Unbounce",
-    "cname_patterns": ["*.unbouncepages.com"],
-    "body_fingerprint": "The requested URL was not found on this server",
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "Unbounce validates the domain against the account. Label only."
-  },
-  {
-    "platform": "UserVoice",
-    "cname_patterns": ["*.uservoice.com"],
-    "body_fingerprint": "This UserVoice subdomain is currently available",
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "UserVoice no longer permits claiming an arbitrary host-mapped domain. Label only."
-  },
-  {
-    "platform": "DuckDNS",
-    "cname_patterns": ["*.duckdns.org"],
-    "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "vulnerable": true,
-    "caveat": "Free open-registration dynamic DNS: once a subdomain stops resolving, anyone can register the same name at duckdns.org and point it at their own IP."
-  },
-  {
-    "platform": "Azure Container Apps",
-    "cname_patterns": ["*.azurecontainerapps.io"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "The default FQDN embeds the Container Apps environment's unguessable hash (e.g. bluestone-1842589c.westeurope...); a stranger cannot recreate the same name, so this is a platform label only, not a takeover. Contrast *.cloudapp.azure.com, whose DNS label IS user-chosen."
-  },
-  {
-    "platform": "Cloudflare Pages",
-    "cname_patterns": ["*.pages.dev"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "A deleted Pages project frees its <project>.pages.dev name, re-registerable by creating a project with that name, but Cloudflare reserves some names. Confirm by hand; label only here."
-  },
-  {
-    "platform": "Cloudflare Workers",
-    "cname_patterns": ["*.workers.dev"],
-    "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "vulnerable": false,
-    "caveat": "Names are <worker>.<account-subdomain>.workers.dev; the account subdomain is account-scoped and not blindly reclaimable. Label only."
-  },
-  {
-    "platform": "Render",
-    "cname_patterns": ["*.onrender.com"],
-    "body_fingerprint": null,
-    "confirmation": "manual",
-    "vulnerable": false,
-    "caveat": "A deleted Render service frees its <service>.onrender.com name; re-registerable by creating a service with that name, but needs a human to confirm availability. Label only here."
-  }
+ {
+  "platform": "Amazon S3",
+  "cname_patterns": [
+   "*.s3.amazonaws.com",
+   "*.s3-website*.amazonaws.com",
+   "*.s3.*.amazonaws.com"
+  ],
+  "body_fingerprint": "The specified bucket does not exist",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Heroku",
+  "cname_patterns": [
+   "*.herokuapp.com",
+   "*.herokudns.com",
+   "*.herokussl.com"
+  ],
+  "body_fingerprint": "There's nothing here, yet.",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": "Heroku app names are account/region-bound; confirm the app is actually claimable before reporting a match as takeoverable."
+ },
+ {
+  "platform": "GitHub Pages",
+  "cname_patterns": [
+   "*.github.io"
+  ],
+  "body_fingerprint": "There isn't a GitHub Pages site here",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": "GitHub verifies custom domains added after 2019; the takeoverable case is an older unverified name."
+ },
+ {
+  "platform": "Vercel",
+  "cname_patterns": [
+   "*.vercel.app",
+   "*.vercel-dns.com"
+  ],
+  "body_fingerprint": "The deployment could not be found on Vercel",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Azure App Service",
+  "cname_patterns": [
+   "*.azurewebsites.net"
+  ],
+  "body_fingerprint": "404 Web Site not found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": "Azure has served several variants of this page ('Error 404 - Web app not found.'); confirm the body by hand if the fingerprint is the only evidence."
+ },
+ {
+  "platform": "Surge",
+  "cname_patterns": [
+   "*.surge.sh"
+  ],
+  "body_fingerprint": "project not found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Bitbucket",
+  "cname_patterns": [
+   "*.bitbucket.io"
+  ],
+  "body_fingerprint": "Repository not found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Ghost",
+  "cname_patterns": [
+   "*.ghost.io"
+  ],
+  "body_fingerprint": "Site unavailable",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "WordPress",
+  "cname_patterns": [
+   "*.wordpress.com"
+  ],
+  "body_fingerprint": "Do you want to register",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Pantheon",
+  "cname_patterns": [
+   "*.pantheonsite.io"
+  ],
+  "body_fingerprint": "404 error unknown site!",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "ReadMe",
+  "cname_patterns": [
+   "*.readme.io"
+  ],
+  "body_fingerprint": "The creators of this project are still working on making everything perfect!",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Read the Docs",
+  "cname_patterns": [
+   "*.readthedocs.io"
+  ],
+  "body_fingerprint": "The link you have followed or the URL that you entered does not exist",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Helpjuice",
+  "cname_patterns": [
+   "*.helpjuice.com"
+  ],
+  "body_fingerprint": "We could not find what you're looking for",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Help Scout",
+  "cname_patterns": [
+   "*.helpscoutdocs.com"
+  ],
+  "body_fingerprint": "No settings were found for this company",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "UptimeRobot",
+  "cname_patterns": [
+   "*.uptimerobot.com"
+  ],
+  "body_fingerprint": "page not found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": "'page not found' is a generic string; a body-only match here is weak evidence."
+ },
+ {
+  "platform": "Strikingly",
+  "cname_patterns": [
+   "*.strikinglydns.com"
+  ],
+  "body_fingerprint": "PAGE NOT FOUND.",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "ngrok",
+  "cname_patterns": [
+   "*.ngrok.io",
+   "*.ngrok-free.app"
+  ],
+  "body_fingerprint": "ngrok.io not found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": "ngrok tunnels are ephemeral by design; a dangling CNAME here is usually a stale record, not a durable takeover."
+ },
+ {
+  "platform": "Fury",
+  "cname_patterns": [
+   "*.furyns.com"
+  ],
+  "body_fingerprint": "404: This page could not be found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Hatena Blog",
+  "cname_patterns": [
+   "*.hatenablog.com"
+  ],
+  "body_fingerprint": "404 Blog is not found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "YouTrack",
+  "cname_patterns": [
+   "*.youtrack.cloud",
+   "*.myjetbrains.com"
+  ],
+  "body_fingerprint": "is not a registered InCloud YouTrack",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Agile CRM",
+  "cname_patterns": [
+   "*.agilecrm.com"
+  ],
+  "body_fingerprint": "Sorry, this page is no longer available",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Anima",
+  "cname_patterns": [
+   "*.animaapp.io"
+  ],
+  "body_fingerprint": "The page you were looking for does not exist",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Campaign Monitor",
+  "cname_patterns": [
+   "*.createsend.com"
+  ],
+  "body_fingerprint": "Trying to access your account?",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Canny",
+  "cname_patterns": [
+   "*.canny.io"
+  ],
+  "body_fingerprint": "Company Not Found",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "SurveySparrow",
+  "cname_patterns": [
+   "*.surveysparrow.com"
+  ],
+  "body_fingerprint": "Account not found.",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Uberflip",
+  "cname_patterns": [
+   "*.read.uberflip.com"
+  ],
+  "body_fingerprint": "The URL you've accessed does not provide a hub",
+  "confirmation": "body",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Cargo Collective",
+  "cname_patterns": [
+   "*.cargocollective.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "No stable body string for an unclaimed Cargo site; confirm by hand."
+ },
+ {
+  "platform": "Helprace",
+  "cname_patterns": [
+   "*.helprace.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Unclaimed Helprace targets 301-redirect to setup rather than serving a signature body; confirm by hand."
+ },
+ {
+  "platform": "Discourse",
+  "cname_patterns": [
+   "*.trydiscourse.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "AWS Elastic Beanstalk",
+  "cname_patterns": [
+   "*.elasticbeanstalk.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": "Beanstalk environment names are re-creatable by any account in the same region; confirm the region in the CNAME."
+ },
+ {
+  "platform": "Azure Cloud Service",
+  "cname_patterns": [
+   "*.cloudapp.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Azure VM",
+  "cname_patterns": [
+   "*.cloudapp.azure.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Azure CDN",
+  "cname_patterns": [
+   "*.azureedge.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Azure Blob Storage",
+  "cname_patterns": [
+   "*.blob.core.windows.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Azure API Management",
+  "cname_patterns": [
+   "*.azure-api.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Azure HDInsight",
+  "cname_patterns": [
+   "*.azurehdinsight.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Azure Service Bus",
+  "cname_patterns": [
+   "*.servicebus.windows.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": null
+ },
+ {
+  "platform": "Netlify",
+  "cname_patterns": [
+   "*.netlify.app",
+   "*.netlify.com"
+  ],
+  "body_fingerprint": "Not Found - Request ID",
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Takeable only when the name is released on the platform; a suffix match alone never confirms it."
+ },
+ {
+  "platform": "Shopify",
+  "cname_patterns": [
+   "*.myshopify.com"
+  ],
+  "body_fingerprint": "Sorry, this shop is currently unavailable",
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Shopify requires domain verification before serving a custom domain; needs manual confirmation."
+ },
+ {
+  "platform": "Tumblr",
+  "cname_patterns": [
+   "domains.tumblr.com",
+   "*.tumblr.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Takeable only when the blog name is released; confirm by hand."
+ },
+ {
+  "platform": "Tilda",
+  "cname_patterns": [
+   "*.tilda.ws"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Requires the name to be released on the platform; confirm by hand."
+ },
+ {
+  "platform": "Webflow",
+  "cname_patterns": [
+   "proxy.webflow.com",
+   "*.webflow.io"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Webflow verifies the custom domain in-project; confirm by hand."
+ },
+ {
+  "platform": "Intercom",
+  "cname_patterns": [
+   "custom.intercom.help",
+   "*.intercom.help"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Requires the workspace to release the custom domain; confirm by hand."
+ },
+ {
+  "platform": "Wix",
+  "cname_patterns": [
+   "*.wixdns.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Wix verifies domain ownership; confirm by hand."
+ },
+ {
+  "platform": "Azure Traffic Manager",
+  "cname_patterns": [
+   "*.trafficmanager.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "No reliable body signature exists for an unclaimed Traffic Manager profile; confirm by hand."
+ },
+ {
+  "platform": "Statuspage",
+  "cname_patterns": [
+   "*.statuspage.io"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Atlassian verifies the domain against the Statuspage account; confirm by hand before reporting."
+ },
+ {
+  "platform": "Fastly",
+  "cname_patterns": [
+   "*.fastly.net",
+   "*.fastlylb.net"
+  ],
+  "body_fingerprint": "Fastly error: unknown domain",
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "Fastly verifies domain ownership before serving a service, so this error page is NOT a takeover signal - a suffix match is a false positive for takeover. Label only."
+ },
+ {
+  "platform": "Amazon CloudFront",
+  "cname_patterns": [
+   "*.cloudfront.net"
+  ],
+  "body_fingerprint": "The request could not be satisfied",
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "CloudFront refuses an alternate domain name already claimed elsewhere and requires certificate proof. Label only."
+ },
+ {
+  "platform": "AWS Elastic Load Balancer",
+  "cname_patterns": [
+   "*.elb.amazonaws.com",
+   "*.elb.*.amazonaws.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "ELB/ALB hostnames embed an account-scoped random suffix that another account cannot re-create, so a dangling ELB CNAME is record hygiene, not a takeover. Label only."
+ },
+ {
+  "platform": "Google Cloud Storage",
+  "cname_patterns": [
+   "*.storage.googleapis.com",
+   "c.storage.googleapis.com"
+  ],
+  "body_fingerprint": "NoSuchBucket",
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "GCS requires Search Console domain verification before a bucket can carry the name. Label only."
+ },
+ {
+  "platform": "Firebase",
+  "cname_patterns": [
+   "*.firebaseapp.com",
+   "*.web.app"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "Firebase Hosting verifies the custom domain via a TXT challenge. Label only."
+ },
+ {
+  "platform": "GitLab Pages",
+  "cname_patterns": [
+   "*.gitlab.io"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "GitLab requires a TXT verification record for Pages custom domains. Label only."
+ },
+ {
+  "platform": "Fly.io",
+  "cname_patterns": [
+   "*.fly.dev"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "Fly validates certificate issuance for the custom hostname. Label only."
+ },
+ {
+  "platform": "Zendesk",
+  "cname_patterns": [
+   "*.zendesk.com"
+  ],
+  "body_fingerprint": "Help Center Closed",
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "Zendesk host mapping must be configured by the subdomain owner. Label only."
+ },
+ {
+  "platform": "Squarespace",
+  "cname_patterns": [
+   "ext-cust.squarespace.com",
+   "*.squarespace.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "Squarespace verifies the domain in-account. Label only."
+ },
+ {
+  "platform": "HubSpot",
+  "cname_patterns": [
+   "*.hs-sites.com",
+   "*.hubspot.net"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "HubSpot requires domain verification. Label only."
+ },
+ {
+  "platform": "Unbounce",
+  "cname_patterns": [
+   "*.unbouncepages.com"
+  ],
+  "body_fingerprint": "The requested URL was not found on this server",
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "Unbounce validates the domain against the account. Label only."
+ },
+ {
+  "platform": "UserVoice",
+  "cname_patterns": [
+   "*.uservoice.com"
+  ],
+  "body_fingerprint": "This UserVoice subdomain is currently available",
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "UserVoice no longer permits claiming an arbitrary host-mapped domain. Label only."
+ },
+ {
+  "platform": "DuckDNS",
+  "cname_patterns": [
+   "*.duckdns.org"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "target_nxdomain",
+  "vulnerable": true,
+  "caveat": "Free open-registration dynamic DNS: once a subdomain stops resolving, anyone can register the same name at duckdns.org and point it at their own IP."
+ },
+ {
+  "platform": "Azure Container Apps",
+  "cname_patterns": [
+   "*.azurecontainerapps.io"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "The default FQDN embeds the Container Apps environment's unguessable hash (e.g. bluestone-1842589c.westeurope...); a stranger cannot recreate the same name, so this is a platform label only, not a takeover. Contrast *.cloudapp.azure.com, whose DNS label IS user-chosen."
+ },
+ {
+  "platform": "Cloudflare Pages",
+  "cname_patterns": [
+   "*.pages.dev"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "A deleted Pages project frees its <project>.pages.dev name, re-registerable by creating a project with that name, but Cloudflare reserves some names. Confirm by hand; label only here."
+ },
+ {
+  "platform": "Cloudflare Workers",
+  "cname_patterns": [
+   "*.workers.dev"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "not_claimable",
+  "vulnerable": false,
+  "caveat": "Names are <worker>.<account-subdomain>.workers.dev; the account subdomain is account-scoped and not blindly reclaimable. Label only."
+ },
+ {
+  "platform": "Render",
+  "cname_patterns": [
+   "*.onrender.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "A deleted Render service frees its <service>.onrender.com name; re-registerable by creating a service with that name, but needs a human to confirm availability. Label only here."
+ },
+ {
+  "platform": "Railway",
+  "cname_patterns": [
+   "*.up.railway.app"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Zeabur",
+  "cname_patterns": [
+   "*.zeabur.app"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Google Cloud Run",
+  "cname_patterns": [
+   "*.run.app"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Hugging Face Spaces",
+  "cname_patterns": [
+   "*.hf.space"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Scalingo",
+  "cname_patterns": [
+   "*.scalingo.io"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Northflank",
+  "cname_patterns": [
+   "*.northflank.app"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Replit",
+  "cname_patterns": [
+   "*.replit.app"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Koyeb",
+  "cname_patterns": [
+   "*.koyeb.app"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Modal",
+  "cname_patterns": [
+   "*.modal.run"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ },
+ {
+  "platform": "Google App Engine",
+  "cname_patterns": [
+   "*.appspot.com"
+  ],
+  "body_fingerprint": null,
+  "confirmation": "manual",
+  "vulnerable": false,
+  "caveat": "Zone measured in this census with no platforms.json pattern. The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'."
+ }
 ]
