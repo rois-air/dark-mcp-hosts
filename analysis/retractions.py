@@ -32,8 +32,14 @@ def _verdict_signature(row):
 
 
 def _verdict_label(row):
+    """`method · confidence` when a takeover method fired; otherwise the
+    `rdap_status` (method=NONE's own confidence describes the NONE verdict,
+    not the RDAP finding — e.g. demografix.proxy: RDAP_UNREGISTERED/high ->
+    INCONCLUSIVE, not "NONE")."""
     verdict = row.get("verdict") or {}
     method = verdict.get("method") or "NONE"
+    if method == "NONE":
+        return row.get("rdap_status") or "NONE"
     confidence = verdict.get("confidence")
     return f"{method} · {confidence}" if confidence else method
 

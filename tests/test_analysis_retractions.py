@@ -32,7 +32,7 @@ def test_host_with_differing_verdict_in_both_runs_is_retracted(runs_pair):
     assert hosts == {"unchanged.example"}
     row = retracted[0]
     assert row["verdict_a"] == "RDAP_UNREGISTERED · high"
-    assert row["verdict_b"] == "NONE"
+    assert row["verdict_b"] == "INCONCLUSIVE"
     assert row["commit_a"] == "aaa1111"
     assert row["commit_b"] == "bbb2222"
     assert row["date_a"] == "2026-08-10"
@@ -63,6 +63,7 @@ def test_card_html_shows_both_verdicts_and_both_commits(runs_pair):
     html = retractions.render_retracted_card_html(run_a, run_b)
     assert "unchanged.example" in html
     assert "RDAP_UNREGISTERED · high" in html
+    assert "INCONCLUSIVE" in html
     assert "aaa1111" in html
     assert "bbb2222" in html
     assert "2026-08-10" in html
