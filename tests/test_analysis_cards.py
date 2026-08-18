@@ -94,6 +94,41 @@ def test_topic_code_in_followups_is_rejected(conn):
         )
 
 
+def test_topic_code_in_gloss_value_is_rejected():
+    fake = derivations.Card(
+        ("mcp_state", "host"), [("MCP_AUTH_PROTECTED", "a.example")], "SELECT 1",
+    )
+    with pytest.raises(ValueError):
+        cards.render_card(
+            "1 host confirmed MCP",
+            "One host confirmed MCP.",
+            fake,
+            gloss={"mcp_state": {"MCP_AUTH_PROTECTED": "see T-A for background"}},
+        )
+
+
+def test_topic_code_in_partition_label_is_rejected():
+    fake = derivations.Card(("bucket", "count"), [("a", 3)], "SELECT 1")
+    with pytest.raises(ValueError):
+        cards.render_card(
+            "3 items in the fake bucket",
+            "A synthetic card used only to prove the gap check.",
+            fake,
+            partition=cards.PartitionSpec(column="count", expected_total=3, label="See T-C for reasoning"),
+        )
+
+
+def test_topic_code_in_headers_override_is_rejected(conn):
+    card = derivations.domain_shape(conn)
+    with pytest.raises(ValueError):
+        cards.render_card(
+            "13 hostnames split across 5 domain shapes",
+            "Shape of the hostnames probed.",
+            card,
+            headers=["T-Z bucket", "count"],
+        )
+
+
 # --- heading must name the number ----------------------------------------------
 
 def test_heading_without_a_number_is_rejected(conn):
