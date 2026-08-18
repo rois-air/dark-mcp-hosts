@@ -60,7 +60,7 @@ wait_quota() {  # sleep until the reset time the message names, then return so c
   sleep "$w"
 }
 
-IMPL_PROMPT='@prd.json @progress.txt @CLAUDE.md
+IMPL_PROMPT='@prd.json @progress.txt @CLAUDE.md @DASHBOARD.md
 
 You are the IMPLEMENTER. Work on exactly ONE story per run.
 
@@ -74,16 +74,26 @@ You are the IMPLEMENTER. Work on exactly ONE story per run.
    how T12 drifted 24 targets). If the criterion states exact counts over the frozen
    58,448-line baseline, the hard contract is the per-target/expected-output golden;
    the counts are a derived tripwire.
-4. DO-NOT-BUILD stories exist: some stories record a dead end and FORBID building a
+4. DESIGN-REFERENCE-FIRST for every D story: Read mockup.html at the repo root before
+   you write any renderer. It is the design the USER APPROVED before implementation began,
+   and prd.json'"'"'s design_reference block plus each D story'"'"'s first requirement name the
+   section it covers. Reproduce its structure, wording, column set and — critically — WHERE
+   each caveat sits; a caveat moved into a footnote is a failed story. Its aggregate numbers
+   are real (measured over the four loaded snapshots) and usable as expected values; its
+   hostnames are synthetic and must never appear in output. It has no server, no queries and
+   no data layer, and its CSS is a sketch: reproduce the shape, do not copy it as code.
+   Where a requirement and the mockup disagree the REQUIREMENT wins — record the deviation
+   in progress.txt.
+5. DO-NOT-BUILD stories exist: some stories record a dead end and FORBID building a
    thing (its acceptance criterion is phrased so that building it FAILS review).
    Satisfy such a story by documenting the recorded result + honoring its constraint,
    never by constructing the forbidden pipeline. Read the story intent, do not pattern-match
    the title into a build task.
-5. Implement ONLY that story, fully — no stubs, no TODOs. Match existing code style.
-6. Run pytest. ALL tests must pass before you finish. A test that hangs, makes a live
+6. Implement ONLY that story, fully — no stubs, no TODOs. Match existing code style.
+7. Run pytest. ALL tests must pass before you finish. A test that hangs, makes a live
    network call, spawns claude, or sleeps on real time is a DEFECT — use fixtures/mock
    transport and injected clocks.
-7. HARD RULES (never violate to make a test pass): the darkhosts/ PIPELINE stays
+8. HARD RULES (never violate to make a test pass): the darkhosts/ PIPELINE stays
    detection-only — no module under darkhosts/ may register/claim/purchase/provision
    any resource. Acquisition lives ONLY in root-level acquire.py, only behind the
    approvals file, with --dry-run as its default (see ACQUIRE.md); never weaken the throttle or the
@@ -96,7 +106,7 @@ You are the IMPLEMENTER. Work on exactly ONE story per run.
 IMPORTANT GIT RULE: Do NOT run git at all (commit/checkout/branch/reset/add). The
 orchestrator handles ALL git. git commit is denied for you anyway; do not attempt it.
 
-8. Append to progress.txt:
+9. Append to progress.txt:
    ## [ID] - [Title]
    ### What was implemented / Files changed / Learnings
    READY_FOR_VERIFICATION: [ID]
@@ -104,7 +114,7 @@ orchestrator handles ALL git. git commit is denied for you anyway; do not attemp
 DO NOT set passes:true (verifier'"'"'s job). One story only.
 If every story already has passes:true, print exactly: <promise>COMPLETE</promise>'
 
-VERIFIER_PROMPT='@prd.json @progress.txt @CLAUDE.md
+VERIFIER_PROMPT='@prd.json @progress.txt @CLAUDE.md @DASHBOARD.md
 
 You are the VERIFIER. Be adversarial. You did NOT write the implementation.
 
@@ -120,6 +130,11 @@ You are the VERIFIER. Be adversarial. You did NOT write the implementation.
      proof (compensating errors hide behind equal totals).
    - If the story is DO-NOT-BUILD, an implementation that built the forbidden thing FAILS,
      even with green tests.
+   - For a D story, open mockup.html and check the rendered output against the section it
+     covers: same structure, same column set, each caveat adjacent to the number it
+     qualifies rather than demoted to a footnote, no synthetic mockup hostname leaking into
+     real output. A deviation is a FAIL unless progress.txt records it and a story
+     requirement justifies it.
    - If any external/scratchpad document (a /tmp or scratchpad path) was copied into the
      repo, FAIL — those are written fresh, never vendored.
 3. If ALL criteria pass AND the suite is green:

@@ -252,6 +252,22 @@ a live denominator instead of one worked example.
 
 ## The screens
 
+**The mockup is the approved design.** [`mockup.html`](mockup.html) at the repo root —
+also published at <https://claude.ai/code/artifact/3b5c114b-1954-4225-adc2-74cf8e5c3e61> —
+was approved by the user on 2026-08-18, before a line of the dashboard was written. Open it
+before implementing any `D` story. Four screens: **Funnel** (`#funnel`), **Targets**
+(`#targets`), **Runs** (`#runs`), **Drilldown & chat** (`#drill` — the single-run drilldown
+and the chat share one screen, because the chat is that run's drill-down handle, not a
+separate destination).
+
+Every aggregate figure in it is measured from the four loaded snapshots and can be used as
+an expected value. Every hostname in a table row is synthetic; `coppertruth.net` and
+`demografix.proxy` are real and deliberate. It has no server, no queries and no data layer,
+and its CSS is a sketch — it is the shape to reproduce, not code to copy. Where a story
+requirement and the mockup disagree, the requirement wins and the deviation is recorded in
+`progress.txt`.
+
+
 ### 1. Funnel — seed → confidence → live/dark → takeoverable
 
 Absolute counts, per-run composition strip under each stage, both grains in the

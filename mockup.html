@@ -1,0 +1,532 @@
+<title>Dark MCP Census</title>
+<style>
+:root{
+  --bg:#fbfbfa; --panel:#fff; --ink:#1a1a18; --mut:#6b6b66; --line:#e3e3df;
+  --accent:#2f5d50; --accent-soft:#e8f0ed; --warn:#8a5a00; --warn-soft:#fdf3e0;
+  --bad:#8b2f2f; --bad-soft:#fbeceb; --code:#f5f5f3;
+  --b1:#2f5d50; --b2:#5c8a7a; --b3:#a8c0b6; --b4:#d8d8d4;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#161816; --panel:#1e211f; --ink:#e8e8e4; --mut:#9a9a94; --line:#2f3331;
+  --accent:#7fbfa8; --accent-soft:#1d2a26; --warn:#d9a441; --warn-soft:#2a2214;
+  --bad:#d98080; --bad-soft:#2b1a1a; --code:#171a19;
+  --b1:#7fbfa8; --b2:#4e7d6d; --b3:#33544a; --b4:#2b2f2d;
+}}
+:root[data-theme="dark"]{
+  --bg:#161816; --panel:#1e211f; --ink:#e8e8e4; --mut:#9a9a94; --line:#2f3331;
+  --accent:#7fbfa8; --accent-soft:#1d2a26; --warn:#d9a441; --warn-soft:#2a2214;
+  --bad:#d98080; --bad-soft:#2b1a1a; --code:#171a19;
+  --b1:#7fbfa8; --b2:#4e7d6d; --b3:#33544a; --b4:#2b2f2d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1120px;margin:0 auto;padding:0 20px 80px}
+header.top{border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+header.top .wrap{padding-top:16px;padding-bottom:0}
+h1{font-size:19px;margin:0 0 3px;letter-spacing:-.01em}
+.sub{color:var(--mut);font-size:13px;margin:0 0 12px}
+.banner{background:var(--accent-soft);border:1px solid var(--line);border-radius:7px;
+  padding:9px 12px;font-size:12.5px;color:var(--mut);margin:0 0 14px;line-height:1.5}
+.banner b{color:var(--ink);font-weight:600}
+nav{display:flex;gap:2px;flex-wrap:wrap}
+nav button{background:none;border:0;border-bottom:2px solid transparent;padding:9px 14px;
+  font:inherit;font-size:14px;color:var(--mut);cursor:pointer;border-radius:5px 5px 0 0}
+nav button:hover{background:var(--accent-soft);color:var(--ink)}
+nav button[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+section[hidden]{display:none}
+h2{font-size:16px;margin:34px 0 4px;letter-spacing:-.01em;
+  padding-bottom:6px;border-bottom:1px solid var(--line)}
+h2 .n{color:var(--mut);font-weight:400;font-size:13px;margin-left:8px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:9px;
+  padding:16px 18px;margin:14px 0}
+.card h3{font-size:15px;margin:0 0 6px;line-height:1.4;letter-spacing:-.005em}
+.card .means{color:var(--mut);font-size:13.5px;margin:0 0 13px;max-width:74ch}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 10px;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em}
+td.n,th.n{text-align:right}
+tr:last-child td{border-bottom:0}
+tfoot td{border-top:2px solid var(--line);border-bottom:0;font-weight:600}
+.gloss{color:var(--mut);font-size:12px}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+details{margin-top:12px;border-top:1px dashed var(--line);padding-top:9px}
+summary{cursor:pointer;color:var(--mut);font-size:12.5px;user-select:none}
+summary:hover{color:var(--accent)}
+pre{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:11px 13px;
+  overflow-x:auto;font-size:12px;line-height:1.5;margin:9px 0 0}
+.followups{margin-top:13px;padding-top:11px;border-top:1px dashed var(--line)}
+.followups .lbl{font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);
+  margin-bottom:7px}
+.followups a{display:block;color:var(--accent);text-decoration:none;font-size:13.5px;
+  padding:4px 0 4px 17px;position:relative}
+.followups a:before{content:"→";position:absolute;left:0;opacity:.55}
+.followups a:hover{text-decoration:underline}
+.caveat{background:var(--warn-soft);border-left:3px solid var(--warn);border-radius:0 6px 6px 0;
+  padding:10px 13px;font-size:12.5px;color:var(--ink);margin:12px 0 0;line-height:1.55}
+.caveat b{color:var(--warn)}
+.danger{background:var(--bad-soft);border-left-color:var(--bad)}
+.danger b{color:var(--bad)}
+/* funnel */
+.stage{display:flex;align-items:flex-start;gap:16px;padding:13px 0;border-bottom:1px solid var(--line)}
+.stage:last-child{border-bottom:0}
+.stage .lab{width:210px;flex:none}
+.stage .lab .t{font-weight:600;font-size:14px}
+.stage .lab .s{color:var(--mut);font-size:12px}
+.stage .val{flex:1}
+.stage .big{font-size:22px;font-weight:640;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.stage .big small{font-size:12.5px;font-weight:400;color:var(--mut);margin-left:7px;letter-spacing:0}
+.strip{display:flex;height:7px;border-radius:4px;overflow:hidden;margin-top:8px;background:var(--b4)}
+.strip i{display:block;height:100%}
+.legend{display:flex;gap:13px;flex-wrap:wrap;margin-top:6px;font-size:11.5px;color:var(--mut)}
+.legend span{display:flex;align-items:center;gap:5px}
+.legend em{width:9px;height:9px;border-radius:2px;font-style:normal}
+.bands{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.band{border:1px solid var(--line);border-radius:7px;padding:8px 12px;background:var(--bg);min-width:132px}
+.band .k{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+.band .v{font-size:19px;font-weight:640;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.band .v small{font-size:12px;font-weight:400;color:var(--mut)}
+/* filters + table screen */
+.filters{display:flex;gap:9px;flex-wrap:wrap;align-items:center;background:var(--panel);
+  border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin:14px 0}
+.filters label{font-size:11.5px;color:var(--mut);display:flex;flex-direction:column;gap:3px}
+.filters select,.filters input{font:inherit;font-size:13px;padding:5px 8px;border-radius:6px;
+  border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.pill{display:inline-block;padding:1.5px 7px;border-radius:20px;font-size:11px;font-weight:600;
+  background:var(--accent-soft);color:var(--accent);white-space:nowrap}
+.pill.g{background:var(--warn-soft);color:var(--warn)}
+.pill.r{background:var(--bad-soft);color:var(--bad)}
+.pill.m{background:var(--b4);color:var(--mut)}
+.count{font-size:12.5px;color:var(--mut);margin-left:auto;align-self:flex-end;padding-bottom:5px}
+.exp{color:var(--mut);cursor:pointer;user-select:none;font-size:11px}
+tr.sub td{background:var(--bg);font-size:12.5px;color:var(--mut)}
+.null{color:var(--mut);font-style:italic;font-size:12px}
+.tblwrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:9px}
+.tblwrap table{min-width:820px}
+.tblwrap th,.tblwrap td{white-space:nowrap}
+/* matrix */
+.mx td.d{background:var(--accent-soft);font-weight:600}
+.mx td.z{color:var(--bad);font-weight:600}
+/* chat */
+.chat{background:var(--panel);border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.chat .head{padding:10px 15px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--mut)}
+.chat .body{padding:15px}
+.msg{margin-bottom:15px}
+.msg .who{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-bottom:5px}
+.msg.you .bub{background:var(--accent-soft);border-radius:8px;padding:9px 12px;font-size:13.5px;display:inline-block}
+.step{border-left:2px solid var(--line);padding-left:13px;margin:10px 0}
+.step .t{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-bottom:5px}
+.narr{font-size:13.5px;max-width:74ch}
+.ask{display:flex;gap:9px;padding:12px 15px;border-top:1px solid var(--line);background:var(--bg)}
+.ask input{flex:1;font:inherit;font-size:13.5px;padding:8px 11px;border-radius:7px;
+  border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+.ask button{font:inherit;font-size:13.5px;padding:8px 16px;border-radius:7px;border:0;
+  background:var(--accent);color:var(--panel);cursor:pointer;font-weight:600}
+.note{font-size:12px;color:var(--mut);margin-top:9px}
+</style>
+
+<header class="top"><div class="wrap">
+  <h1>MCP census — dashboard</h1>
+  <p class="sub">Mockup. Real aggregate figures from the four loaded snapshots; hostnames in tables are synthetic.</p>
+  <nav role="tablist">
+    <button role="tab" aria-selected="true" data-t="funnel">Funnel</button>
+    <button role="tab" aria-selected="false" data-t="targets">Targets</button>
+    <button role="tab" aria-selected="false" data-t="runs">Runs</button>
+    <button role="tab" aria-selected="false" data-t="drill">Drilldown &amp; chat</button>
+  </nav>
+</div></header>
+
+<div class="wrap">
+
+<div class="banner">
+  <b>4 of 5 snapshots loaded</b> — 2026-08-13-shodan-censys-18085 · 2026-08-16-censys-web-27228 ·
+  2026-08-17-censys-web-delta-12740 · 2026-08-17-registry-scrape-9764.
+  <b>Not loaded:</b> 2026-08-10-shodan-only-1581, so every denominator here means four of five.
+  SHA256SUMS: 2 verified, 2 not verifiable (08-13 and 08-10 carry no sums file).
+</div>
+
+<!-- ═══════════════════ FUNNEL ═══════════════════ -->
+<section id="funnel">
+
+  <h2>The funnel <span class="n">deduplicated union · latest observation wins · counts only</span></h2>
+
+  <div class="card">
+    <div class="caveat"><b>Read as counts, never as rates.</b>
+      These five runs are near-disjoint populations selected by different rules, not repeated
+      measurements of one population. <code>MCP_OPEN</code> is 32% of the host arm and 43% of the
+      registry arm, so a pooled percentage is a weighted average of five selection rules that moves
+      when the next arm freezes. And a probe target is not a server: 08-13 is IP-keyed while the web
+      and registry arms are hostname-keyed, so one machine can appear twice.
+    </div>
+
+    <div class="stage">
+      <div class="lab"><div class="t">Seeded &amp; probed</div><div class="s">every target any run reached</div></div>
+      <div class="val">
+        <div class="big">41,596 <small>hostnames · 65,675 probe targets</small></div>
+        <div class="strip">
+          <i style="width:27.5%;background:var(--b1)"></i><i style="width:41.5%;background:var(--b2)"></i>
+          <i style="width:19.4%;background:var(--b3)"></i><i style="width:11.6%;background:var(--b4)"></i>
+        </div>
+        <div class="legend">
+          <span><em style="background:var(--b1)"></em>08-13 host 18,092</span>
+          <span><em style="background:var(--b2)"></em>08-16 web 27,238</span>
+          <span><em style="background:var(--b3)"></em>08-17 delta 12,742</span>
+          <span><em style="background:var(--b4)"></em>08-17 registry 9,764</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="lab"><div class="t">MCP confidence</div><div class="s">what our own probe concluded</div></div>
+      <div class="val">
+        <div class="bands">
+          <div class="band"><div class="k">Confirmed</div><div class="v">23,383 <small>/ 32,983</small></div></div>
+          <div class="band"><div class="k">Probable</div><div class="v">1,620 <small>/ 3,648</small></div></div>
+          <div class="band"><div class="k">Indicated</div><div class="v">5,427 <small>/ 9,427</small></div></div>
+          <div class="band"><div class="k">None</div><div class="v">11,166 <small>/ 19,617</small></div></div>
+        </div>
+        <p class="gloss" style="margin:9px 0 0">Partitions exactly: 41,596 hostnames, 65,675 targets.
+          <b>Confirmed</b> means protocol-level proof — a handshake, or an RFC 9728 challenge on a
+          located endpoint. It does <em>not</em> mean reachable; that is the next axis.</p>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="lab"><div class="t">Access</div><div class="s">a separate axis, not a rung</div></div>
+      <div class="val">
+        <div class="bands">
+          <div class="band"><div class="k">Auth gated</div><div class="v">19,046</div></div>
+          <div class="band"><div class="k">Open</div><div class="v">14,274</div></div>
+          <div class="band"><div class="k">Unreached</div><div class="v">12,605</div></div>
+          <div class="band"><div class="k">Disabled</div><div class="v">133</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="lab"><div class="t">Live / dark</div><div class="s">narrow definition</div></div>
+      <div class="val">
+        <div class="big">627 <small>hostnames dark · 813 probe targets</small></div>
+        <p class="gloss" style="margin:7px 0 0">Dark = the name itself is gone
+          (<code>NO_DNS</code> 796, <code>DANGLING_CNAME</code> 17) — someone could acquire it.
+          The <b>wider</b> definition adds <code>DEAD_A_RECORD</code> and reads
+          <b>2,273 / 2,725</b>, but those are services that are merely down on domains still
+          registered. Both are shown because one word carrying two meanings is how a 16×
+          difference travels unnoticed.</p>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="lab"><div class="t">Takeoverable</div><div class="s">read from the watcher</div></div>
+      <div class="val">
+        <div class="big">18 <small>of 869 dark names judged · 30,989 watched</small></div>
+        <div class="caveat danger"><b>Coverage first: RDAP has run on 801 of 41,596 names — 1.9%.</b>
+          For 98.1% of this inventory there is no registration data at all.
+          And the count above overstates what is actionable: <code>coppertruth.net</code> has been
+          judged takeoverable at high confidence since 08-10 and is worth almost nothing — it entered
+          the seed as a scanner PTR label on an IP, aliased with the name actually serving MCP there,
+          and never resolved forward. Registering it would intercept no client.
+          Filter by <b>provenance</b> below to separate published names from scanner artefacts.</div>
+      </div>
+    </div>
+
+    <details><summary>show the query</summary>
+<pre>WITH inv AS (SELECT * FROM inventory)          -- dedup view: latest observation wins
+SELECT mcp_confidence,
+       count(DISTINCT host) AS hostnames,
+       count(*)             AS probe_targets
+FROM inv GROUP BY mcp_confidence
+ORDER BY CASE mcp_confidence WHEN 'CONFIRMED' THEN 1 WHEN 'PROBABLE' THEN 2
+                             WHEN 'INDICATED' THEN 3 ELSE 4 END;</pre>
+    </details>
+  </div>
+
+  <h2>What this census found <span class="n">ranked, most consequential first</span></h2>
+
+  <div class="card">
+    <h3>Open MCP servers cluster on PaaS platforms the Censys-seeded arms never looked at</h3>
+    <p class="means">Counting the same metric across arms — MCP-present names in a fixed 22-zone
+      watchlist — the figure climbs 60 → 274 → 656 as the seed source changes. The limit was never
+      <code>host.</code> versus <code>web.</code>; it was Censys as the seed source itself.</p>
+    <table>
+      <thead><tr><th>Zone</th><th class="n">Probed</th><th class="n">MCP present</th><th class="n">Open</th><th>Seen by</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">workers.dev</td><td class="n">344</td><td class="n">245</td><td class="n">210</td><td><span class="pill">registry only</span></td></tr>
+        <tr><td class="mono">onrender.com</td><td class="n">154</td><td class="n">87</td><td class="n">74</td><td><span class="pill">registry only</span></td></tr>
+        <tr><td class="mono">azurecontainerapps.io</td><td class="n">198</td><td class="n">117</td><td class="n">61</td><td><span class="pill m">web + registry</span></td></tr>
+        <tr><td class="mono">netlify.app</td><td class="n">10</td><td class="n">9</td><td class="n">8</td><td><span class="pill">registry only</span></td></tr>
+        <tr><td class="mono">deno.dev</td><td class="n">0</td><td class="n">0</td><td class="n">0</td><td><span class="pill g">not seeded by any arm</span></td></tr>
+      </tbody>
+    </table>
+    <div class="caveat">A zero here means <b>this census never looked</b>, not that the zone is empty.
+      <code>deno.dev</code> and <code>glitch.me</code> are absent from every Censys-sourced arm, which
+      is a property of the seed and not a finding about the platform. Zones are always rendered even
+      at zero, because a zone missing from a table reads as "checked, clean".</div>
+    <details><summary>show the query</summary>
+<pre>SELECT paas_zone,
+       count(*)                                        AS probed,
+       sum(mcp_confidence &lt;&gt; 'NONE')                   AS mcp_present,
+       sum(mcp_state = 'MCP_OPEN')                      AS open_,
+       group_concat(DISTINCT arm)                       AS seen_by
+FROM inventory
+WHERE domain_class = 'PAAS_TENANT' AND paas_zone IN (SELECT zone FROM zone_watchlist)
+GROUP BY paas_zone ORDER BY open_ DESC;</pre>
+    </details>
+    <div class="followups"><div class="lbl">Ask about this</div>
+      <a href="#">Which registries listed the 210 open workers.dev servers?</a>
+      <a href="#">If deno.dev were seeded, how many names would we expect?</a>
+      <a href="#">Are the workers.dev servers distinct deployments or one template repeated?</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>2,113 targets answered HTTP but showed no MCP — because a scanner saw a marker, not a server</h3>
+    <p class="means">These are not failures. A seed source flagged them on evidence that describes a
+      <em>mention</em> of MCP rather than a running endpoint.</p>
+    <table>
+      <thead><tr><th>What the source actually saw</th><th>Tier</th><th class="n">Targets</th></tr></thead>
+      <tbody>
+        <tr><td>"modelcontextprotocol" appears in the response body <span class="gloss">— could be docs, or a JS bundle</span></td><td><span class="pill m">low</span></td><td class="n">658</td></tr>
+        <tr><td>CORS headers naming <code>mcp-session-id</code> <span class="gloss">— advertises it would accept MCP, no endpoint found</span></td><td><span class="pill m">low</span></td><td class="n">727</td></tr>
+        <tr><td>TLS banner session-id leak</td><td><span class="pill g">medium</span></td><td class="n">543</td></tr>
+        <tr><td>Censys typed the endpoint <code>endpoint_type=MCP</code></td><td><span class="pill r">high</span></td><td class="n">133</td></tr>
+      </tbody>
+      <tfoot><tr><td colspan="2">Highest tier per target</td><td class="n">2,113</td></tr></tfoot>
+    </table>
+    <div class="caveat"><b>The residue is the finding.</b> Those 133 had the strongest possible seed
+      evidence and <b>all 133 answered HTTP</b> — alive, located by a scanner, six paths probed,
+      nothing found. The seed carries <code>censys_mcp_endpoint</code>, so the next question is
+      whether the path Censys knew was among the six we tried.</div>
+    <details><summary>show the query</summary>
+<pre>WITH tiered AS (
+  SELECT target_id,
+         max(CASE json_extract(s.value,'$.evidence')
+               WHEN 'high' THEN 3 WHEN 'medium' THEN 2 ELSE 1 END) AS tier
+  FROM inventory, json_each(inventory.sources) s GROUP BY target_id)   -- highest tier PER TARGET
+SELECT tier, count(*) FROM inventory JOIN tiered USING(target_id)
+WHERE mcp_state = 'NOT_MCP_UNVERIFIED' GROUP BY tier;</pre>
+      <p class="note">Counting per <em>source</em> instead of per target gives 1,770 / 563 / 133 =
+        2,466 against 2,113 rows — an excess of exactly the multi-source targets. That was a
+        published defect.</p>
+    </details>
+    <div class="followups"><div class="lbl">Ask about this</div>
+      <a href="#">How come 2,113 NOT_MCP_UNVERIFIED appear in the seed in the first place?</a>
+      <a href="#">For the 133 high-evidence misses, was the Censys endpoint path among the paths we probed?</a>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════ TARGETS ═══════════════════ -->
+<section id="targets" hidden>
+  <h2>Every probed target <span class="n">host grain · expand a row for its ports</span></h2>
+
+  <div class="filters">
+    <label>MCP confidence<select><option>any</option><option selected>CONFIRMED</option><option>PROBABLE</option><option>INDICATED</option><option>NONE</option></select></label>
+    <label>Access<select><option selected>any</option><option>OPEN</option><option>AUTH_GATED</option><option>DISABLED</option><option>UNREACHED</option></select></label>
+    <label>Last seen live<select><option selected>any</option><option>last 24h</option><option>last 3 days</option><option>never seen live by us</option></select></label>
+    <label>Takeover<select><option selected>any</option><option>takeoverable</option><option>judged, not takeoverable</option><option>never checked</option></select></label>
+    <label>Provenance<select><option selected>any</option><option>PUBLISHED_LISTING</option><option>CERT_OR_WEB_PROPERTY</option><option>CNAME_TARGET</option><option>SCANNER_PTR_LABEL</option><option>UNKNOWN</option></select></label>
+    <label>Zone<input value="" placeholder="e.g. workers.dev" size="12"></label>
+    <div class="count">23,383 hosts · 32,983 probe targets</div>
+  </div>
+
+  <div class="tblwrap"><table>
+    <thead><tr>
+      <th></th><th>Host</th><th class="n">Ports</th><th>Confidence</th><th>Access</th>
+      <th>Last seen live</th><th>Source</th><th>Takeover</th><th>Checked</th><th>Arm</th>
+    </tr></thead>
+    <tbody>
+      <tr><td class="exp">▸</td><td class="mono">gateway.example-corp.com</td><td class="n">2</td>
+        <td><span class="pill">CONFIRMED</span></td><td><span class="pill g">AUTH_GATED</span></td>
+        <td>2026-08-17 04:12</td><td class="gloss">probe</td>
+        <td class="gloss">not dark</td><td class="gloss">—</td><td class="gloss">censys+shodan</td></tr>
+      <tr><td class="exp">▾</td><td class="mono">tools-relay.example.net</td><td class="n">3</td>
+        <td><span class="pill">CONFIRMED</span></td><td><span class="pill">OPEN</span></td>
+        <td>2026-08-17 06:40</td><td class="gloss">probe</td>
+        <td class="gloss">not dark</td><td class="gloss">—</td><td class="gloss">censys_web</td></tr>
+      <tr class="sub"><td></td><td class="mono">:443 → MCP_OPEN</td><td colspan="8">handshake ok · protocol 2025-11-25 · <code>/mcp</code></td></tr>
+      <tr class="sub"><td></td><td class="mono">:3000 → MCP_OPEN</td><td colspan="8">handshake ok · <code>/mcp/sse</code></td></tr>
+      <tr class="sub"><td></td><td class="mono">:80 → NOT_MCP_UNVERIFIED</td><td colspan="8">301 → https, no MCP tier</td></tr>
+      <tr><td class="exp">▸</td><td class="mono">demo-agent.workers.dev</td><td class="n">1</td>
+        <td><span class="pill">CONFIRMED</span></td><td><span class="pill">OPEN</span></td>
+        <td>2026-08-17 09:55</td><td class="gloss">probe</td>
+        <td class="gloss">not dark</td><td class="gloss">—</td><td class="gloss">registry</td></tr>
+      <tr><td class="exp">▸</td><td class="mono">stale-mcp.example.org</td><td class="n">2</td>
+        <td><span class="pill">CONFIRMED</span></td><td><span class="pill m">UNREACHED</span></td>
+        <td><span class="null">never — SOURCE_HAS_NO_TIMESTAMP</span></td><td class="gloss">—</td>
+        <td><span class="pill r">takeoverable</span></td><td>2026-08-17</td><td class="gloss">censys_web</td></tr>
+      <tr><td class="exp">▸</td><td class="mono">198.51.100.24</td><td class="n">1</td>
+        <td><span class="pill">CONFIRMED</span></td><td><span class="pill g">AUTH_GATED</span></td>
+        <td>2026-08-12 21:03</td><td class="gloss">probe</td>
+        <td class="gloss">n/a — <span class="pill m">kind=ip</span></td><td class="gloss">—</td><td class="gloss">shodan</td></tr>
+      <tr><td class="exp">▸</td><td class="mono">listed-only.example.io</td><td class="n">1</td>
+        <td><span class="pill m">NONE</span></td><td class="gloss">—</td>
+        <td><span class="null">never — SOURCE_IS_A_LISTING</span></td><td class="gloss">—</td>
+        <td class="gloss">never checked</td><td class="gloss">—</td><td class="gloss">registry</td></tr>
+    </tbody>
+  </table></div>
+
+  <div class="caveat"><b>An empty date is never blank.</b> Every record <em>was</em> observed — that is
+    how it reached the seed. What is missing is a timestamp on the observation, and the reason differs:
+    a Censys web-property aggregate carries no scan time by construction, while a registry entry is a
+    <em>publication</em> rather than a sighting. Neither is filled in with the run's freeze date.
+    <b>1,608 IP-keyed rows</b> are kept and flagged rather than dropped — they hold 1,072 MCP-positive
+    results including 305 open — and they drop out of name-scoped views with the reason shown.</div>
+</section>
+
+<!-- ═══════════════════ RUNS ═══════════════════ -->
+<section id="runs" hidden>
+  <h2>How the runs relate <span class="n">arms are not versions</span></h2>
+
+  <div class="card">
+    <h3>The runs are near-disjoint populations, not repeated measurements</h3>
+    <p class="means">Only 2,161 of 65,675 targets (3.3%) appear in more than one run. The two web arms
+      share <b>exactly 2 targets</b> — by construction, since the delta arm is precisely the names
+      08-16 did not have.</p>
+    <table class="mx">
+      <thead><tr><th></th><th class="n">08-13 host</th><th class="n">08-16 web</th><th class="n">08-17 delta</th><th class="n">08-17 registry</th></tr></thead>
+      <tbody>
+        <tr><th>08-13 host</th><td class="n d">18,092</td><td class="n">1,221</td><td class="n">483</td><td class="n">36</td></tr>
+        <tr><th>08-16 web</th><td class="n">1,221</td><td class="n d">27,238</td><td class="n z">2</td><td class="n">140</td></tr>
+        <tr><th>08-17 delta</th><td class="n">483</td><td class="n z">2</td><td class="n d">12,742</td><td class="n">307</td></tr>
+        <tr><th>08-17 registry</th><td class="n">36</td><td class="n">140</td><td class="n">307</td><td class="n d">9,764</td></tr>
+      </tbody>
+    </table>
+    <div class="caveat">No trend line is drawn across these, and none should be. Two snapshots sharing
+      an <em>arm label</em> can still be incomparable samples — the web delta is <code>censys_web</code>
+      exactly as 08-16 is, but it was selected to exclude everything 08-16 already held.</div>
+  </div>
+
+  <div class="card">
+    <h3>405 targets changed state between runs — but only 291 of them are comparable at all</h3>
+    <p class="means">A difference between two runs has at least three causes and the record
+      distinguishes none of them, so a target enters the changed table only if the probe landed in
+      both runs and at least one probed path was common to both.</p>
+    <table>
+      <thead><tr><th>Bucket</th><th class="n">Targets</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><b>Changed</b> — comparable</td><td class="n">291</td><td class="gloss">probe reached HTTP in both runs, ≥1 shared path</td></tr>
+        <tr><td>Not comparable — <code>PROBE_DID_NOT_LAND</code></td><td class="n">37</td><td class="gloss">one run never reached HTTP; lane width changed between runs</td></tr>
+        <tr><td>Not comparable — <code>NO_SHARED_PATH</code></td><td class="n">77</td><td class="gloss">the two runs probed disjoint URL sets on the same host</td></tr>
+      </tbody>
+      <tfoot><tr><td>Seen in both runs</td><td class="n">405</td><td></td></tr></tfoot>
+    </table>
+    <div class="caveat"><b>Why the gate exists.</b> Of the 116 targets that went
+      <code>NOT_MCP_UNVERIFIED → MCP_AUTH_PROTECTED</code>, <b>114 probed a different set of paths in
+      the two runs</b>. The classifier is byte-identical across every run in this census — zero commits
+      to <code>s3_classify.py</code> between them — but the prober's lane width changed, which alters
+      whether a probe <em>lands</em>. Ungated, this table would publish measurement artefacts as
+      findings.</div>
+    <details><summary>show the query</summary>
+<pre>SELECT CASE WHEN a.layer&lt;&gt;'http' OR b.layer&lt;&gt;'http' THEN 'PROBE_DID_NOT_LAND'
+            WHEN NOT shared_path                     THEN 'NO_SHARED_PATH'
+            ELSE 'COMPARABLE' END AS bucket, count(*)
+FROM run_pair a JOIN run_pair b USING(host,port)
+WHERE a.snapshot &lt; b.snapshot AND a.mcp_state &lt;&gt; b.mcp_state
+GROUP BY bucket;</pre>
+    </details>
+  </div>
+
+  <div class="card">
+    <h3>1 verdict was retracted — and it was a code fix, not a change in the world</h3>
+    <p class="means">A separate class from the diff above: identical evidence, different judgement.</p>
+    <table>
+      <thead><tr><th>Name</th><th>08-10 verdict</th><th>Today</th><th>Cause</th></tr></thead>
+      <tbody><tr><td class="mono">demografix.proxy</td>
+        <td><span class="pill r">RDAP_UNREGISTERED · high</span></td>
+        <td><span class="pill m">INCONCLUSIVE</span></td>
+        <td class="gloss"><code>.proxy</code> is not a delegated TLD; the lookup stopped reading
+          NXDOMAIN as "free"</td></tr></tbody>
+    </table>
+    <div class="caveat">Retracted findings are kept, not deleted — a verdict that was published and
+      withdrawn is itself the record. This row never appears in the state-diff table above, because
+      that gate tests whether a probe landed, not whether a rule changed.</div>
+  </div>
+</section>
+
+<!-- ═══════════════════ DRILLDOWN + CHAT ═══════════════════ -->
+<section id="drill" hidden>
+  <h2>2026-08-17-registry-scrape-9764 <span class="n">arm: registry · 9,764 targets · code_commit c683ac8</span></h2>
+
+  <div class="card">
+    <h3>The registry arm found 4,170 open MCP servers — 43% of everything it probed</h3>
+    <p class="means">The highest open rate of any arm, against 32% for the host arm. Percentages are
+      shown here because this is a single run, where the denominator means something.</p>
+    <table>
+      <thead><tr><th>State</th><th class="n">Targets</th><th class="n">% of run</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>MCP_OPEN</code></td><td class="n">4,170</td><td class="n">42.7%</td><td class="gloss">handshake completed — callable with no auth</td></tr>
+        <tr><td><code>MCP_AUTH_PROTECTED</code></td><td class="n">2,766</td><td class="n">28.3%</td><td class="gloss">confirmed MCP, behind auth</td></tr>
+        <tr><td><code>NOT_MCP_UNVERIFIED</code></td><td class="n">1,409</td><td class="n">14.4%</td><td class="gloss">answered, no MCP evidence</td></tr>
+        <tr><td><code>UNREACHABLE</code></td><td class="n">482</td><td class="n">4.9%</td><td class="gloss">no connection at any layer</td></tr>
+        <tr><td class="gloss">6 further states</td><td class="n">937</td><td class="n">9.6%</td><td class="gloss">expand for the full partition</td></tr>
+      </tbody>
+      <tfoot><tr><td>Total</td><td class="n">9,764</td><td class="n">100%</td><td></td></tr></tfoot>
+    </table>
+    <div class="followups"><div class="lbl">Ask about this</div>
+      <a href="#">Why is the registry arm's open rate so much higher than the host arm's?</a>
+      <a href="#">Which of the 8 registries contributed the most open servers?</a>
+    </div>
+  </div>
+
+  <div class="chat">
+    <div class="head">Chat — writes SQL, the server runs it read-only, rows shown before any prose.
+      Can also read this repo's code and docs.</div>
+    <div class="body">
+
+      <div class="msg you"><div class="who">You</div>
+        <div class="bub">Why is the registry arm's open rate so much higher than the host arm's?</div></div>
+
+      <div class="msg"><div class="who">Claude</div>
+        <div class="step"><div class="t">Ran SQL</div>
+<pre>SELECT arm, domain_class, count(*) AS n,
+       sum(mcp_state='MCP_OPEN') AS open_
+FROM inventory GROUP BY arm, domain_class ORDER BY arm, n DESC;</pre>
+        </div>
+        <div class="step"><div class="t">Rows — 11 returned</div>
+          <table>
+            <thead><tr><th>Arm</th><th>Domain class</th><th class="n">n</th><th class="n">Open</th></tr></thead>
+            <tbody>
+              <tr><td>registry</td><td>PAAS_TENANT</td><td class="n">1,204</td><td class="n">862</td></tr>
+              <tr><td>registry</td><td>CUSTOM_DOMAIN</td><td class="n">8,352</td><td class="n">3,290</td></tr>
+              <tr><td>censys+shodan</td><td>CUSTOM_DOMAIN</td><td class="n">14,891</td><td class="n">4,983</td></tr>
+              <tr><td>censys+shodan</td><td>IP_LITERAL</td><td class="n">1,608</td><td class="n">305</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="step"><div class="t">Read <code>darkhosts/stages/s1_seed.py</code></div>
+          <p class="gloss">Registry adapters seed from a published endpoint URL, including its path.</p></div>
+        <p class="narr">The two arms are selected differently, and the selection explains the gap
+          without anything about the servers differing. Registry targets come from a
+          <em>published endpoint URL</em> — someone wrote it down so clients could call it — so the
+          exact path is known and the probe hits it directly. Host-arm targets come from a scanner
+          seeing an MCP marker on a host, with the path then guessed from a fixed list of six.
+          <br><br>
+          The rows above also show it is not a PaaS effect: registry <code>CUSTOM_DOMAIN</code>
+          targets open at 39.4%, still well above the host arm's 33.5% on the same domain class.
+          <br><br>
+          <b>What I did not check:</b> whether the two arms' open servers overlap. They share only
+          36 targets, so this is a comparison of two populations, not of one population measured twice.</p>
+      </div>
+    </div>
+    <div class="ask"><input value="For the 133 high-evidence misses, was the Censys endpoint path among the paths we probed?"><button>Ask</button></div>
+  </div>
+  <p class="note">Every claim is pinned to a query and a file read shown above it. The chat may not
+    assert anything absent from the rows displayed, and may not issue a verdict on dark-state,
+    resolution, RDAP or takeover — those stay deterministic and auditable.</p>
+</section>
+
+</div>
+
+<script>
+const tabs=[...document.querySelectorAll('nav button')];
+tabs.forEach(b=>b.onclick=()=>{
+  tabs.forEach(x=>x.setAttribute('aria-selected',x===b));
+  ['funnel','targets','runs','drill'].forEach(id=>
+    document.getElementById(id).hidden = (id!==b.dataset.t));
+  window.scrollTo(0,0);
+});
+document.querySelectorAll('.exp').forEach(e=>e.onclick=()=>{
+  e.textContent = e.textContent==='▸' ? '▾' : '▸';
+});
+</script>
