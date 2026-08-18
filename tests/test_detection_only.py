@@ -107,3 +107,23 @@ def test_no_port_scanning_or_brute_force_primitives():
     banned = re.compile(r"\b(socket\.connect|nmap|masscan|paramiko|ftplib)\b")
     for path in _source_files():
         assert not banned.search(path.read_text()), f"{path} references a scanning/brute-force primitive"
+
+
+def test_no_gitignored_file_is_tracked():
+    """`git add -A` once staged TAKEOVERABLE.md - 18 real vulnerable third-party
+    hosts - into a commit, caught only by eye before push. The gitignore was
+    correct; git simply does not apply it to a path already in the index.
+
+    Generalised on purpose: not a list of findings filenames, but the invariant
+    that no tracked path is ignored. Adding a path to .gitignore is how this
+    repo says "must not travel with the code", and this is the check that the
+    saying took effect.
+    """
+    tracked = subprocess.run(["git", "-C", str(REPO_DIR), "ls-files", "-z"],
+                             capture_output=True, check=True).stdout
+    ignored = subprocess.run(
+        ["git", "-C", str(REPO_DIR), "check-ignore", "--no-index", "--stdin", "-z"],
+        input=tracked, capture_output=True)
+    # check-ignore exits 1 when nothing matched, which is the passing case.
+    offenders = [p for p in ignored.stdout.decode().split("\0") if p]
+    assert not offenders, f"gitignored but tracked: {offenders}"
