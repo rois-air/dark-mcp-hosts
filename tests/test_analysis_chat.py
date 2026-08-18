@@ -157,6 +157,55 @@ def test_narration_that_leaves_something_unchecked_renders_the_line(db_path):
     assert html.index("This one target opened MCP.") < html.index("What I did not check:")
 
 
+def test_read_file_step_runs_alongside_sql_and_is_displayed(db_path):
+    sql_reply = _envelope(json.dumps({
+        "sql": "SELECT target_id FROM state LIMIT 1",
+        "read": "analysis/classify.py",
+    }))
+    narr_reply = _envelope(json.dumps({"narration": "Explained via the code.", "not_checked": None}))
+    run_fn, calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("how does domain_class get decided", db_path=db_path, run_fn=run_fn)
+
+    assert len(calls) == 2
+    kinds = [s["kind"] for s in turn["steps"]]
+    assert kinds == ["sql", "rows", "read"]
+    read_step = turn["steps"][2]
+    assert read_step["path"] == "analysis/classify.py"
+    assert "def " in read_step["content"]
+
+    html = chat.render_transcript_html(turn)
+    assert "Read <code>analysis/classify.py</code>" in html
+    assert html.index("Rows") < html.index("Read <code>analysis/classify.py</code>")
+    assert html.index("Read <code>analysis/classify.py</code>") < html.index('class="narr"')
+
+
+def test_read_only_reply_with_no_sql_still_produces_a_turn(db_path):
+    sql_reply = _envelope(json.dumps({"read": "analysis/classify.py"}))
+    narr_reply = _envelope(json.dumps({"narration": "Here's what the code does.", "not_checked": None}))
+    run_fn, calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("what does classify.py do", db_path=db_path, run_fn=run_fn)
+
+    assert len(calls) == 2
+    kinds = [s["kind"] for s in turn["steps"]]
+    assert kinds == ["read"]
+    assert turn["narration"] == "Here's what the code does."
+
+
+def test_read_outside_repo_root_is_refused_and_displayed(db_path):
+    sql_reply = _envelope(json.dumps({"read": "../outside_secret.txt"}))
+    narr_reply = _envelope(json.dumps({"narration": "Could not read that file.", "not_checked": None}))
+    run_fn, _calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("read a file outside the repo", db_path=db_path, run_fn=run_fn)
+
+    kinds = [s["kind"] for s in turn["steps"]]
+    assert kinds == ["read_error"]
+    html = chat.render_transcript_html(turn)
+    assert "Read refused" in html
+
+
 def test_no_network_at_import(monkeypatch):
     import importlib
     import socket

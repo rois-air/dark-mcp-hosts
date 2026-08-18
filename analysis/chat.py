@@ -1,14 +1,17 @@
-"""D15: the chat panel in mockup.html's #drill - the model WRITES SQL, this
-module is the only thing that ever RUNS it.
+"""D15/D16: the chat panel in mockup.html's #drill - the model WRITES SQL
+and may ask to READ one repo file, this module is the only thing that ever
+RUNS either.
 
 Two `claude` subprocess calls per turn, never more:
 
- 1. given the question and the live schema, the model replies with the SQL
-    to run - it never sees a row of data at this point, only table/view
-    definitions;
- 2. given that SQL and the rows D05's read-only path actually returned, the
-    model replies with narration grounded in those rows, plus an optional
-    `not_checked` line naming what they do not settle.
+ 1. given the question, the live schema and the option to name one file to
+    read, the model replies with the SQL to run and/or the file to read -
+    it never sees a row of data or file content at this point, only table/
+    view definitions;
+ 2. given that SQL, the rows D05's read-only path actually returned, and
+    any file content D16's fs_read.read_file returned, the model replies
+    with narration grounded in that evidence, plus an optional
+    `not_checked` line naming what it does not settle.
 
 The transcript this produces is rendered as ordered steps - Ran SQL, then
 Rows, then narration - never narration first with evidence beneath it,
@@ -32,6 +35,7 @@ import re
 import sqlite3
 import subprocess
 
+from . import fs_read
 from . import load
 from . import sql as sql_mod
 
@@ -101,25 +105,35 @@ def _sql_prompt(question, schema_text):
         "database. You do not see any row of data yourself - you write one "
         "query, the server runs it read-only, and a follow-up turn will "
         "show you exactly the rows it returned.\n\n"
+        "You may also name ONE file in this repo to have read, when the "
+        "question is about how the code or docs work rather than about the "
+        "data itself - the server reads it, you never get a shell.\n\n"
         f"Schema:\n{schema_text}\n\nQuestion: {question}\n\n"
-        "Reply with ONLY a JSON object with exactly one key: "
-        '"sql" (string, a single read-only SELECT statement that answers '
-        "the question as directly as possible)."
+        "Reply with ONLY a JSON object with keys: "
+        '"sql" (string, a single read-only SELECT statement, omit if not '
+        'needed) and "read" (string, a repo-relative file path, omit if '
+        "not needed). Include at least one of the two."
     )
 
 
-def _narration_prompt(question, query, result):
+def _narration_prompt(question, query, result, read_path=None, read_content=None):
+    evidence = []
+    if query:
+        evidence.append(f"SQL: {query}\nRows:\n{sql_mod.format_table(result)}")
+    if read_path:
+        evidence.append(f"Read {read_path}:\n{read_content}")
     return (
-        "You are narrating the result of a SQL query, for a reader who can "
-        "already see the same query and rows above your reply. You may not "
-        "assert any fact absent from the rows below, and you may not issue "
-        "a verdict on dark-state, resolution, RDAP or takeover - those are "
-        "already decided upstream and are not yours to judge.\n\n"
-        f"Question: {question}\nSQL: {query}\nRows:\n{sql_mod.format_table(result)}\n\n"
+        "You are narrating the result of a chat turn, for a reader who can "
+        "already see the same evidence above your reply. You may not "
+        "assert any fact absent from the evidence below, and you may not "
+        "issue a verdict on dark-state, resolution, RDAP or takeover - "
+        "those are already decided upstream and are not yours to judge.\n\n"
+        f"Question: {question}\n\n" + "\n\n".join(evidence) + "\n\n"
         "Reply with ONLY a JSON object with keys: "
-        '"narration" (string, your answer grounded only in the rows above) '
-        'and "not_checked" (string or null - name anything the rows above '
-        "do not settle; null only if nothing is left unchecked)."
+        '"narration" (string, your answer grounded only in the evidence '
+        'above) and "not_checked" (string or null - name anything the '
+        "evidence above does not settle; null only if nothing is left "
+        "unchecked)."
     )
 
 
@@ -143,8 +157,11 @@ def ask(question, db_path=None, run_fn=None, row_limit=None):
     n_calls += 1
     sql_data, sql_raw = _parse_reply(sql_stdout)
     query = sql_data.get("sql") if sql_data else None
+    read_path = sql_data.get("read") if sql_data else None
+    has_query = isinstance(query, str) and bool(query.strip())
+    has_read = isinstance(read_path, str) and bool(read_path.strip())
 
-    if not isinstance(query, str) or not query.strip():
+    if not has_query and not has_read:
         return {
             "question": question,
             "steps": [{"kind": "raw", "text": sql_raw}],
@@ -153,21 +170,36 @@ def ask(question, db_path=None, run_fn=None, row_limit=None):
             "cost_note": _cost_note(n_calls),
         }
 
-    steps = [{"kind": "sql", "sql": query}]
-    try:
-        result = sql_mod.run_sql(query, db_path=db_path, row_limit=row_limit or sql_mod.ROW_LIMIT)
-    except sqlite3.Error as exc:
-        steps.append({"kind": "error", "message": str(exc)})
-        return {
-            "question": question,
-            "steps": steps,
-            "narration": f"The query could not run: {exc}",
-            "not_checked": None,
-            "cost_note": _cost_note(n_calls),
-        }
-    steps.append({"kind": "rows", "result": result})
+    steps = []
+    result = None
+    if has_query:
+        steps.append({"kind": "sql", "sql": query})
+        try:
+            result = sql_mod.run_sql(query, db_path=db_path, row_limit=row_limit or sql_mod.ROW_LIMIT)
+        except sqlite3.Error as exc:
+            steps.append({"kind": "error", "message": str(exc)})
+            return {
+                "question": question,
+                "steps": steps,
+                "narration": f"The query could not run: {exc}",
+                "not_checked": None,
+                "cost_note": _cost_note(n_calls),
+            }
+        steps.append({"kind": "rows", "result": result})
 
-    narr_stdout = _run_claude(_narration_prompt(question, query, result), run_fn)
+    read_content = None
+    if has_read:
+        try:
+            read_content, truncated = fs_read.read_file(read_path)
+            steps.append({"kind": "read", "path": read_path, "content": read_content, "truncated": truncated})
+        except fs_read.AccessDenied as exc:
+            steps.append({"kind": "read_error", "path": read_path, "message": str(exc)})
+            read_content = None
+
+    narr_stdout = _run_claude(
+        _narration_prompt(question, query if has_query else None, result, read_path if has_read else None, read_content),
+        run_fn,
+    )
     n_calls += 1
     narr_data, narr_raw = _parse_reply(narr_stdout)
     if narr_data and "narration" in narr_data:
@@ -219,6 +251,17 @@ def render_transcript_html(turn):
             html_parts.append(f'<div class="step"><div class="t">SQL error</div><pre>{_e(step["message"])}</pre></div>')
         elif kind == "raw":
             html_parts.append(f'<div class="step"><div class="t">Unparseable reply</div><pre>{_e(step["text"])}</pre></div>')
+        elif kind == "read":
+            note = " (truncated)" if step.get("truncated") else ""
+            html_parts.append(
+                f'<div class="step"><div class="t">Read <code>{_e(step["path"])}</code>{note}</div>'
+                f'<pre>{_e(step["content"])}</pre></div>'
+            )
+        elif kind == "read_error":
+            html_parts.append(
+                f'<div class="step"><div class="t">Read refused: <code>{_e(step["path"])}</code></div>'
+                f'<pre>{_e(step["message"])}</pre></div>'
+            )
 
     narration_html = _e(turn["narration"]).replace("\n", "<br>")
     if turn.get("not_checked"):
