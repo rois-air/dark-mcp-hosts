@@ -1150,6 +1150,33 @@ async def _walk_paths(target_id, connect, authority, port, host_header, sni, sch
     return found_high, hard_tcp_fail
 
 
+def _is_slashless_location_artifact(host, from_url):
+    """True when `host` is not a hostname at all, but the origin server's own
+    hostname with a path segment welded onto it - the signature of a redirect
+    built as host + path with the "/" left out.
+
+    Observed 11 times: `guutit.app` answering /mcp with
+    `Location: https://guutit.appmcp`, and two more servers doing the same.
+    That is the REMOTE server's bug, and we parsed it faithfully; the defect is
+    ours only from here on, because minting `guutit.appmcp` as a candidate
+    invents a domain nobody owns and then asks a registry whether it is free.
+
+    Today those land on undelegated pseudo-TLDs (`appmcp`, `mxapi`, `comapi`)
+    so RDAP answers INCONCLUSIVE and nothing is reported. That is luck, not a
+    check: a server on `foo.co` redirecting to /m yields `foo.com`, which is
+    registrable, unrelated to this research, and would be published as a
+    takeoverable MCP host. Cheap to refuse, expensive to get wrong.
+    """
+    segment = httpx.URL(from_url).path.strip("/").split("/")[0]
+    if not segment or not host.endswith(segment):
+        return False
+    stem = host[: -len(segment)]
+    # The stem has to be a hostname in its own right, or this is a coincidence
+    # (a genuine redirect to a host that merely ends in "api") and not an
+    # artifact. Requiring the dot is what keeps the 7 real dangling targets in.
+    return "." in stem and not stem.endswith(".")
+
+
 def _record_redirect_findings(sink, from_target_id, from_port, output_path, existing_by_key):
     """Turn refused cross-host redirects into evidence. A dangling target is
     emitted as its OWN dark capture (method REDIRECT, dns-layer, carrying the
@@ -1164,6 +1191,10 @@ def _record_redirect_findings(sink, from_target_id, from_port, output_path, exis
                            host, from_target_id, note["from_url"])
             continue
         # verdict == "dangling"
+        if _is_slashless_location_artifact(host, note["from_url"]):
+            logger.warning("ignoring malformed redirect location: %s (from %s, %s)",
+                           host, from_target_id, note["from_url"])
+            continue
         rt_port = note["port"] or from_port
         rt_id = f"{host}:{rt_port}"
         key = (rt_id, None, "", "REDIRECT")

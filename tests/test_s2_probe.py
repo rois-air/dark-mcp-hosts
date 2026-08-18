@@ -1524,3 +1524,41 @@ def test_host_key_shapes():
     # just stay in distinct (idle) lanes.
     dead = {"status": "NXDOMAIN", "a": [], "aaaa": []}
     assert s2_probe._host_key(None, "gone.example.com", dead) == "gone.example.com"
+
+
+# --- malformed Location headers (defect E) ---------------------------------
+
+@pytest.mark.parametrize("host,from_url", [
+    # Every shape seen in the census, scrubbed. The origin server built its
+    # redirect as host + path with the "/" omitted.
+    ("broken.exampleapi", "http://broken.example:80/api/mcp"),
+    ("broken.examplemcp", "http://broken.example:80/mcp"),
+    ("broken.examplemessages", "http://broken.example:80/messages"),
+    ("broken.examplesse", "http://broken.example:80/sse"),
+    ("broken.examplev1", "http://broken.example:80/v1/mcp"),
+    # The redirect host need not match the requesting host: one server
+    # answered from a different name AND dropped the slash.
+    ("other.exampleapi", "https://requested.example:443/api/mcp"),
+    # And one truncated its own public suffix on the way, turning
+    # `medespidieron.com.mx` into `medespidieron.com` + `api`. One path
+    # segment shorter and that is a registrable domain owned by a stranger.
+    ("shortened.exampleapi", "https://shortened.example.mx:443/api/mcp"),
+])
+def test_a_slashless_redirect_location_is_not_a_takeover_candidate(host, from_url):
+    assert s2_probe._is_slashless_location_artifact(host, from_url)
+
+
+@pytest.mark.parametrize("host,from_url", [
+    # Genuine dangling redirect targets from the same census. These are the
+    # findings the guard must not eat.
+    ("dangling.example", "https://requested.example:443/mcp"),
+    ("sub.dangling.example", "https://requested.example:443/client"),
+    ("dangling.example", "https://dangling.example:443/"),
+    # A host that merely ENDS in the path segment, with no dot left in the
+    # stem, is a coincidence and not a weld.
+    ("mcp", "https://requested.example:443/mcp"),
+    # Root-path redirects have no segment to weld.
+    ("elsewhere.example", "https://requested.example:443/"),
+])
+def test_a_real_redirect_target_survives_the_guard(host, from_url):
+    assert not s2_probe._is_slashless_location_artifact(host, from_url)
