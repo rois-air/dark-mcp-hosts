@@ -32,9 +32,10 @@ PartitionSpec = collections.namedtuple("PartitionSpec", ["column", "expected_tot
 
 # The previous layer's internal topic codes (T-A .. T-J) - meaningless
 # without RUN-2026-08-13.md open beside them. They may live on as anchor
-# ids (not checked here) but must never appear in any visible card text -
-# every caller-authored string the renderer puts on the page: heading,
-# meaning, caveat, followups, gloss values, partition.label, headers.
+# ids (not checked here) but must never appear in any visible card or
+# section text - every caller-authored string the renderer puts on the
+# page: heading, meaning, caveat, followups, gloss values, partition.label,
+# headers, and render_section's title/subtitle.
 _TOPIC_CODE_RE = re.compile(r"\bT-[A-Z]\b")
 
 
@@ -46,6 +47,12 @@ class PartitionMismatch(Exception):
 
 def _e(value):
     return html_lib.escape(str(value)) if value is not None else ""
+
+
+def _reject_topic_codes(*texts):
+    for text in texts:
+        if text and _TOPIC_CODE_RE.search(text):
+            raise ValueError(f"card text names an internal topic code: {text!r}")
 
 
 def _check_visible_text(heading, meaning, caveat=None, followups=None,
@@ -62,9 +69,7 @@ def _check_visible_text(heading, meaning, caveat=None, followups=None,
     if gloss:
         for col_gloss in gloss.values():
             texts.extend(col_gloss.values())
-    for text in texts:
-        if text and _TOPIC_CODE_RE.search(text):
-            raise ValueError(f"card text names an internal topic code: {text!r}")
+    _reject_topic_codes(*texts)
 
 
 def _render_table(card, headers, numeric_columns, gloss, partition):
@@ -153,6 +158,10 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
 
 def render_section(section_id, title, subtitle, card_html_list):
     """Wrap rendered cards in one <section><h2> - the real hierarchy the
-    previous layer never had (24 headings, 26 <details>, zero <h2>)."""
+    previous layer never had (24 headings, 26 <details>, zero <h2>).
+
+    Raises `ValueError` if `title`/`subtitle` name an internal topic code -
+    the same guard `render_card` applies to its own visible-text inputs."""
+    _reject_topic_codes(title, subtitle)
     sub = f' <span class="n">{subtitle}</span>' if subtitle else ""
     return f'<section id="{_e(section_id)}"><h2>{title}{sub}</h2>' + "".join(card_html_list) + "</section>"

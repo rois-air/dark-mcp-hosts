@@ -129,6 +129,16 @@ def test_topic_code_in_headers_override_is_rejected(conn):
         )
 
 
+def test_topic_code_in_section_title_is_rejected():
+    with pytest.raises(ValueError):
+        cards.render_section("funnel", "See T-A for background", None, ['<div class="card"></div>'])
+
+
+def test_topic_code_in_section_subtitle_is_rejected():
+    with pytest.raises(ValueError):
+        cards.render_section("funnel", "The funnel", "See T-B for background", ['<div class="card"></div>'])
+
+
 # --- heading must name the number ----------------------------------------------
 
 def test_heading_without_a_number_is_rejected(conn):
