@@ -22,11 +22,18 @@ rejected (a heading is required to name the finding's number, not just its
 axis), and a `partition` whose declared external total disagrees with the
 sum of the rendered rows raises instead of rendering a silently wrong table.
 
-stdlib only: html + re + collections. No file I/O, no network.
+A follow-up question (D17) is a link into the chat (`/drill`), carrying both
+the question text and this card's own SQL as `q`/`sql` query params - so
+following one pre-seeds the chat with the exact query that produced the
+number being asked about, never a fresh unscoped question.
+
+stdlib only: html + re + collections + urllib.parse (string encoding only,
+no socket opened by that module). No file I/O, no network.
 """
 import collections
 import html as html_lib
 import re
+from urllib.parse import urlencode
 
 PartitionSpec = collections.namedtuple("PartitionSpec", ["column", "expected_total", "label"])
 
@@ -140,7 +147,9 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
 
     followups_html = ""
     if followups:
-        links = "".join(f'<a href="#">{_e(q)}</a>' for q in followups)
+        links = "".join(
+            f'<a href="/drill?{urlencode({"q": q, "sql": card.sql})}">{_e(q)}</a>' for q in followups
+        )
         followups_html = f'<div class="followups"><div class="lbl">Ask about this</div>{links}</div>'
 
     anchor_attr = f' id="{_e(anchor)}"' if anchor else ""

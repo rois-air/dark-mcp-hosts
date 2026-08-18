@@ -1,8 +1,10 @@
+import html
 import http.client
 import os
 import shutil
 import socket
 import threading
+from urllib.parse import urlencode
 
 import pytest
 
@@ -143,6 +145,33 @@ def test_four_named_routes_return_200_and_drill_renders_the_chat(tmp_path):
         _, drill_body = _get(srv, "/drill")
         assert 'id="chat-form"' in drill_body
         assert "<form" in drill_body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_route_pre_seeds_the_chat_from_a_followup_link(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        question = "Why are PaaS tenants so common here?"
+        sql = "SELECT domain_class, count(*) FROM inventory GROUP BY domain_class"
+        query = urlencode({"q": question, "sql": sql})
+        _, body = _get(srv, f"/drill?{query}")
+        assert f'value="{html.escape(question)}"' in body
+        assert html.escape(sql) in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_route_with_no_followup_params_renders_plain_chat_form(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill")
+        assert 'id="chat-form"' in body
+        assert 'class="ctx"' not in body
     finally:
         srv.shutdown()
         srv.server_close()

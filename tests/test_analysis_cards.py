@@ -3,6 +3,7 @@ import html
 import os
 import re
 import sqlite3
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
@@ -249,6 +250,48 @@ def test_enum_value_glossed_only_on_first_use():
     )
     assert rendered.count("confirmed MCP, behind auth") == 1
     assert rendered.count("MCP_AUTH_PROTECTED") == 2
+
+
+# --- D17: follow-up links pre-seed the chat with the question + this card's SQL ---
+
+def test_followup_renders_as_a_link_carrying_the_question_text(conn):
+    card = derivations.domain_shape(conn)
+    rendered = cards.render_card(
+        "13 hostnames split across 5 domain shapes",
+        "Shape of the hostnames probed.",
+        card,
+        followups=["Why are PaaS tenants so common here?"],
+    )
+    match = re.search(r'<a href="([^"]+)">([^<]+)</a>', rendered)
+    assert match, "no follow-up link found"
+    assert html.unescape(match.group(2)) == "Why are PaaS tenants so common here?"
+
+
+def test_followup_link_pre_seeds_the_chat_with_the_question_and_the_cards_sql(conn):
+    card = derivations.domain_shape(conn)
+    rendered = cards.render_card(
+        "13 hostnames split across 5 domain shapes",
+        "Shape of the hostnames probed.",
+        card,
+        followups=["Why are PaaS tenants so common here?"],
+    )
+    href = re.search(r'<a href="([^"]+)">', rendered).group(1)
+    split = urlsplit(html.unescape(href))
+    assert split.path == "/drill"
+    params = dict(parse_qsl(split.query))
+    assert params["q"] == "Why are PaaS tenants so common here?"
+    assert params["sql"] == card.sql
+
+
+def test_card_with_no_followups_renders_no_followups_section(conn):
+    card = derivations.domain_shape(conn)
+    rendered = cards.render_card(
+        "13 hostnames split across 5 domain shapes",
+        "Shape of the hostnames probed.",
+        card,
+    )
+    assert "followups" not in rendered
+    assert "Ask about this" not in rendered
 
 
 # --- source-level guard -----------------------------------------------------------

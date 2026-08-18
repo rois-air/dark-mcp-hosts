@@ -132,16 +132,30 @@ _ROUTES = {
     "/drill": "drill",
 }
 
-# The chat itself is D15/D16's - this is just the placeholder form the drill
-# route has carried since the routing skeleton (D07), left in place beside
-# D11's own drilldown header/state table until the chat lands.
-_CHAT_PLACEHOLDER_HTML = (
-    '<p>The chat below queries this database.</p>'
-    '<form class="ask" id="chat-form">'
-    '<input name="q" placeholder="Ask about this run&#8230;">'
-    '<button type="submit">Ask</button></form>'
-    '<div id="chat-log"></div>'
-)
+# The chat turn-execution itself is D15/D16's, not yet wired to a live route
+# (no POST handler exists here). This is the form the drill route has
+# carried since the routing skeleton (D07), left beside D11's own drilldown
+# header/state table. D17 adds the one piece a static placeholder can't do:
+# a followup link (analysis/cards.py) points here with `?q=...&sql=...`, and
+# this renders that question already in the input box with the originating
+# card's SQL shown as context above it - "pre-seeded", not auto-asked.
+def _chat_form_html(question=None, sql_context=None):
+    context_html = ""
+    if sql_context:
+        context_html = (
+            '<p class="ctx">Following up on:</p>'
+            f'<pre class="ctx">{html.escape(sql_context)}</pre>'
+            f'<input type="hidden" name="sql" value="{html.escape(sql_context)}">'
+        )
+    q_attr = f' value="{html.escape(question)}"' if question else ""
+    return (
+        '<p>The chat below queries this database.</p>'
+        f"{context_html}"
+        '<form class="ask" id="chat-form">'
+        f'<input name="q" placeholder="Ask about this run&#8230;"{q_attr}>'
+        '<button type="submit">Ask</button></form>'
+        '<div id="chat-log"></div>'
+    )
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -183,7 +197,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conn = load_readonly_connection(self.server.db_path)
             try:
                 snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
-                extra = runs.render_run_picker_html(conn, selected=snapshot) + _CHAT_PLACEHOLDER_HTML
+                chat_html = _chat_form_html(question=params.get("q"), sql_context=params.get("sql"))
+                extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
                 body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
             finally:
                 conn.close()
