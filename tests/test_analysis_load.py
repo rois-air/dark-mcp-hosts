@@ -351,8 +351,12 @@ def test_hosting_and_censys_seed_scripts_are_deleted():
 
 def test_no_analysis_source_file_opens_a_path_outside_the_repo():
     # hosting.py's defect was exactly this: a literal open() of a path under
-    # /data/dev/air. Every string literal in every analysis/*.py must not look
-    # like an absolute path outside this repository.
+    # /data/dev/air/experiments/paas-cert-shape/data/final.json - a real,
+    # multi-segment filesystem path. Every string literal in every
+    # analysis/*.py must not look like one of those. server.py's single-
+    # segment HTTP route literals ("/", "/funnel", ...) have a different
+    # shape - at most one "/" - and are not filesystem paths, so they are
+    # not what this guard is for.
     analysis_dir = os.path.join(HERE, "..", "analysis")
     repo_root = os.path.abspath(os.path.join(analysis_dir, ".."))
     for name in os.listdir(analysis_dir):
@@ -363,6 +367,7 @@ def test_no_analysis_source_file_opens_a_path_outside_the_repo():
             tree = ast.parse(f.read(), filename=path)
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                assert not (node.value.startswith("/") and not node.value.startswith(repo_root)), (
+                looks_like_fs_path = node.value.startswith("/") and node.value.count("/") >= 2
+                assert not (looks_like_fs_path and not node.value.startswith(repo_root)), (
                     f"{name} contains an absolute path literal outside the repo: {node.value!r}"
                 )

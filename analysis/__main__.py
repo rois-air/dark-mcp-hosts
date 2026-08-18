@@ -1,5 +1,6 @@
 """CLI: python -m analysis load [snapshot-id] [--with-captures]
        python -m analysis sql "select ..."
+       python -m analysis serve [--port N] [--db PATH] [--snapshots-root PATH]
 
 Omit snapshot-id to discover and load every snapshot under snapshots/.
 """
@@ -8,7 +9,7 @@ import os
 import sqlite3
 import sys
 
-from . import load, sql
+from . import load, server, sql
 
 
 def main(argv=None):
@@ -21,6 +22,11 @@ def main(argv=None):
 
     sql_p = sub.add_parser("sql", help="run a read-only query against analysis-db/census.sqlite")
     sql_p.add_argument("query")
+
+    serve_p = sub.add_parser("serve", help="serve the dashboard on 127.0.0.1")
+    serve_p.add_argument("--port", type=int, default=server.DEFAULT_PORT)
+    serve_p.add_argument("--db", default=None)
+    serve_p.add_argument("--snapshots-root", default=None)
 
     args = parser.parse_args(argv)
 
@@ -39,6 +45,20 @@ def main(argv=None):
             print(f"sql error: {exc}", file=sys.stderr)
             sys.exit(1)
         print(sql.format_table(result))
+    elif args.command == "serve":
+        try:
+            running = server.make_server(args.port, args.db, args.snapshots_root)
+        except server.MissingDatabaseError as exc:
+            print(f"no database at {exc.db_path} - run: python -m analysis load", file=sys.stderr)
+            sys.exit(1)
+        except OSError as exc:
+            print(f"cannot bind 127.0.0.1:{args.port}: {exc}", file=sys.stderr)
+            sys.exit(1)
+        print(f"serving on http://127.0.0.1:{args.port}/", file=sys.stderr)
+        try:
+            running.serve_forever()
+        finally:
+            running.server_close()
 
 
 if __name__ == "__main__":
