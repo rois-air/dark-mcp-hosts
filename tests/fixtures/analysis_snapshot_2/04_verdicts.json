@@ -1,0 +1,16 @@
+[
+  {
+    "host": "reg3.example",
+    "judged_host": null,
+    "rdap_status": "INCONCLUSIVE",
+    "resolution_status": "NO_DNS",
+    "target_id": "reg3.example:443",
+    "verdict": {
+      "confidence": "low",
+      "method": "NONE",
+      "platform": null,
+      "review": true,
+      "takeoverable": false
+    }
+  }
+]

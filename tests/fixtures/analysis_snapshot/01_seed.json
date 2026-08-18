@@ -1,0 +1,264 @@
+[
+  {
+    "aliases": [
+      "www.host1.example"
+    ],
+    "authority": "host1.example",
+    "connect_ips": [
+      "203.0.113.10"
+    ],
+    "kind": "name",
+    "meta": {
+      "asn": "AS64500",
+      "isp": "Example Hosting LLC",
+      "org": "Example Hosting LLC"
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "host1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "host1.example",
+    "connect_ips": [
+      "203.0.113.10"
+    ],
+    "kind": "name",
+    "meta": {
+      "asn": "AS64500",
+      "isp": "Example Hosting LLC",
+      "org": "Example Hosting LLC"
+    },
+    "paths": [],
+    "port": 8080,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "host1.example:8080"
+  },
+  {
+    "aliases": [],
+    "authority": "web1.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": "2026-07-20T00:00:00Z",
+        "query": "host.services.endpoints.http.body: \"modelcontextprotocol\"",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "web1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "web2.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 80,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": "2026-07-20T00:00:00Z",
+        "query": "host.services.endpoints.http.body: \"modelcontextprotocol\"",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "web2.example:80"
+  },
+  {
+    "aliases": [],
+    "authority": "dark1.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dark1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dark2.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dark2.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "vhosta.example",
+    "connect_ips": [
+      "203.0.113.50"
+    ],
+    "kind": "name",
+    "meta": {
+      "org": "Example Cloud Org"
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "vhosta.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "vhostb.example",
+    "connect_ips": [
+      "203.0.113.50"
+    ],
+    "kind": "name",
+    "meta": {
+      "org": "Example Cloud Org"
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "vhostb.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "inerta.example",
+    "connect_ips": [
+      "203.0.113.60"
+    ],
+    "kind": "name",
+    "meta": {
+      "org": "Example Cloud Org"
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": "2026-07-20T00:00:00Z",
+        "query": "host.services.endpoints.http.body: \"modelcontextprotocol\"",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "inerta.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "inertb.example",
+    "connect_ips": [
+      "203.0.113.60"
+    ],
+    "kind": "name",
+    "meta": {
+      "org": "Example Cloud Org"
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": "2026-07-20T00:00:00Z",
+        "query": "host.services.endpoints.http.body: \"modelcontextprotocol\"",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "inertb.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dead1.example",
+    "connect_ips": [
+      "203.0.113.70"
+    ],
+    "kind": "name",
+    "meta": {
+      "org": "Example Hosting LLC"
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dead1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "inconclusive1.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "inconclusive1.example:443"
+  }
+]

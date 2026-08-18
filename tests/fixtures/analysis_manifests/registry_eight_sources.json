@@ -1,0 +1,25 @@
+{
+  "snapshot": "registry-eight-sources-fixture",
+  "seed": {
+    "sources": [
+      "registry:official",
+      "registry:pulsemcp",
+      "registry:mcpso",
+      "registry:smithery",
+      "registry:mcpservers",
+      "registry:awesome",
+      "registry:glama",
+      "registry:docker"
+    ],
+    "source_counts": {
+      "registry:official": 15,
+      "registry:pulsemcp": 12,
+      "registry:mcpso": 9,
+      "registry:smithery": 6,
+      "registry:mcpservers": 4,
+      "registry:awesome": 3,
+      "registry:glama": 2,
+      "registry:docker": 1
+    }
+  }
+}

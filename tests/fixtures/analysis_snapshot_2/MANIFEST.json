@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: second analysis loader synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "registry:official": 3
+    },
+    "sources": [
+      "registry:official"
+    ],
+    "targets": 3
+  },
+  "snapshot": "analysis_snapshot_2",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-05",
+  "why": "Second synthetic fixture for the D01 multi-snapshot loader tests - scrubbed by construction (.example hostnames)."
+}

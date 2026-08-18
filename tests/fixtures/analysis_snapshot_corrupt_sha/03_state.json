@@ -1,0 +1,261 @@
+[
+  {
+    "cors_scope": "global",
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "high-tier MCP capture on /mcp"
+    },
+    "framework": "FastMCP/uvicorn",
+    "host": "host1.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": "2025-11-25",
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": "initialize_reply",
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "host1.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "MCP evidence present but endpoint unreached"
+    },
+    "framework": null,
+    "host": "host1.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_PRESENT_UNREACHED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 8080,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "host1.example:8080"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "http response received, no MCP tier"
+    },
+    "framework": null,
+    "host": "web1.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "web1.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "http response received, no MCP tier"
+    },
+    "framework": null,
+    "host": "web2.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 80,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "web2.example:80"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      "dark1.example"
+    ],
+    "evidence": {
+      "reason": "NXDOMAIN on all candidate hosts"
+    },
+    "framework": null,
+    "host": "dark1.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "dark1.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      "dark2.example"
+    ],
+    "evidence": {
+      "reason": "CNAME chain final target does not resolve"
+    },
+    "framework": null,
+    "host": "dark2.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "DANGLING_CNAME",
+    "target_id": "dark2.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "note": "vhost-sensitive",
+      "reason": "high-tier MCP capture on /mcp"
+    },
+    "framework": null,
+    "host": "vhosta.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "vhosta.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "note": "vhost-sensitive: different content at same ip:port",
+      "reason": "http response received, no MCP tier"
+    },
+    "framework": null,
+    "host": "vhostb.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "vhostb.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "http response received, no MCP tier"
+    },
+    "framework": null,
+    "host": "inerta.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "inerta.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "note": "inert: identical response regardless of Host header",
+      "reason": "http response received, no MCP tier"
+    },
+    "framework": null,
+    "host": "inertb.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "inertb.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "A record present, all connections failed"
+    },
+    "framework": null,
+    "host": "dead1.example",
+    "liveness": "DEAD_A_RECORD",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "DEAD_A_RECORD",
+    "target_id": "dead1.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "SERVFAIL/timeout only, routed to review"
+    },
+    "framework": null,
+    "host": "inconclusive1.example",
+    "liveness": "TLS_ONLY",
+    "mcp_state": "INDETERMINATE_TLS",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": "2025-11-25",
+    "protocol_version_source": null,
+    "resolution_status": "INCONCLUSIVE",
+    "target_id": "inconclusive1.example:443"
+  }
+]

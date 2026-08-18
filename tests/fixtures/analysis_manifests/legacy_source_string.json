@@ -1,0 +1,6 @@
+{
+  "snapshot": "legacy-source-string-fixture",
+  "seed": {
+    "source": "shodan"
+  }
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "host": "dark1.example",
+    "judged_host": "dark1.example",
+    "rdap_status": "UNREGISTERED",
+    "resolution_status": "NO_DNS",
+    "target_id": "dark1.example:443",
+    "verdict": {
+      "confidence": "high",
+      "method": "RDAP_UNREGISTERED",
+      "platform": null,
+      "review": false,
+      "takeoverable": true
+    }
+  },
+  {
+    "host": "dark2.example",
+    "judged_host": "dark2.example",
+    "rdap_status": "REGISTERED",
+    "resolution_status": "DANGLING_CNAME",
+    "target_id": "dark2.example:443",
+    "verdict": {
+      "confidence": "medium",
+      "method": "PROVIDER_FINGERPRINT",
+      "platform": "generic-paas.example",
+      "review": false,
+      "takeoverable": true
+    }
+  },
+  {
+    "host": null,
+    "judged_host": null,
+    "rdap_status": "INCONCLUSIVE",
+    "resolution_status": "DEAD_A_RECORD",
+    "target_id": "dead1.example:443",
+    "verdict": {
+      "confidence": "low",
+      "method": "NONE",
+      "platform": null,
+      "review": true,
+      "takeoverable": false
+    }
+  }
+]

@@ -1,0 +1,59 @@
+[
+  {
+    "aliases": [],
+    "authority": "reg1.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "reg1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "reg2.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "reg2.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "reg3.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "reg3.example:443"
+  }
+]
