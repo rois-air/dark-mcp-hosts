@@ -24,3 +24,8 @@ runs/
 
 # Watch runs are census output, same as snapshots - they do not travel with the code.
 watch/
+
+# Per-target takeover findings: real third-party hostnames, ownership attribution
+# and timelines. Same reason FINDINGS.md is a pointer - census results do not
+# travel with the code.
+TAKEOVERABLE.md

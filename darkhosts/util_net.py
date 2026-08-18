@@ -1,5 +1,6 @@
 """Networking helpers shared by every stage: retry/backoff and a throttle."""
 import asyncio
+from urllib.parse import urlsplit
 import random
 import time
 
@@ -47,4 +48,56 @@ class TokenBucket:
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+class RegistryThrottle:
+    """A global cap AND a per-endpoint cap, because a global bucket alone lets
+    one endpoint absorb the entire rate.
+
+    Measured on this census: de-gating stage 4 means 21,933 registrable domains
+    across 444 TLDs, but .com alone is 8,753 of them (39.9%) and every one of
+    those resolves to a single Verisign RDAP endpoint. Under the old global-only
+    bucket nothing prevented 40 req/s landing on that one server - polite in
+    aggregate, abusive to the host actually receiving it.
+
+    Buckets are created per endpoint on first use and kept, so the pacing holds
+    across every lookup in a run rather than resetting per call.
+    """
+
+    def __init__(self, global_rate, per_endpoint_rate, **kw):
+        self._global = TokenBucket(global_rate, **kw)
+        self._rate = per_endpoint_rate
+        self._kw = kw
+        self._endpoints = {}
+
+    def endpoints(self):
+        """Which endpoints this throttle has paced - for logging and tests."""
+        return sorted(self._endpoints)
+
+    def for_url(self, url):
+        """An async context manager that satisfies BOTH caps for `url`."""
+        endpoint = urlsplit(url).netloc or url
+        bucket = self._endpoints.get(endpoint)
+        if bucket is None:
+            bucket = self._endpoints[endpoint] = TokenBucket(self._rate, **self._kw)
+        return _BothBuckets(bucket, self._global)
+
+
+class _BothBuckets:
+    """Narrowest cap first, then the global one - a total order over the two,
+    so concurrent lookups to different endpoints can never wedge each other.
+    """
+
+    def __init__(self, endpoint, global_bucket):
+        self._endpoint = endpoint
+        self._global = global_bucket
+
+    async def __aenter__(self):
+        await self._endpoint.__aenter__()
+        await self._global.__aenter__()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        await self._global.__aexit__(exc_type, exc, tb)
+        await self._endpoint.__aexit__(exc_type, exc, tb)
         return False

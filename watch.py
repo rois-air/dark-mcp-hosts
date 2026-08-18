@@ -38,11 +38,12 @@ import dns.asyncresolver
 import httpx
 
 from darkhosts import config, rdap
+from darkhosts.rdap_cache import RdapCache
 from darkhosts.stages import s4_takeover
 from darkhosts.stages.s2_probe import resolve_host
 from darkhosts.stages.s3_classify import is_ip_literal
 from darkhosts.util_io import write_stage
-from darkhosts.util_net import TokenBucket
+from darkhosts.util_net import RegistryThrottle, TokenBucket
 from freeze import rows
 
 # The states that mean "we saw MCP here". Kept in sync with analysis/hosting.py
@@ -130,21 +131,27 @@ async def _resolve_all(names, resolver, progress):
     return dict(await asyncio.gather(*(one(h) for h in names)))
 
 
-async def _judge(dark, contact, client, resolver, progress, bootstrap=None):
+async def _judge(dark, contact, client, resolver, progress, bootstrap=None,
+                 cache=None):
     """Takeover verdict for each dark name, reusing stage 4's judge verbatim so
     the watcher can never drift from the pipeline's definition of takeoverable.
     RDAP stays sequential: a few hundred lookups is not worth hurrying, and
     registries are third parties too.
     """
     bucket = TokenBucket(config.HTTP_RATE_LIMIT)
+    # Same per-endpoint pacing as stage 4: .com is ~40% of registrable domains
+    # and lands on one Verisign endpoint, so a global cap alone is not safe.
+    throttle = RegistryThrottle(config.HTTP_RATE_LIMIT, config.RDAP_RATE_PER_REGISTRY)
     if bootstrap is None:
         bootstrap = await rdap.fetch_bootstrap(client, contact, bucket)
     out = []
     for i, (host, dns_result, reason) in enumerate(dark, 1):
         verdict, rdap_status = await s4_takeover._build_verdict_for_host(
-            host, dns_result, reason, client, contact, bucket, bootstrap, resolver)
+            host, dns_result, reason, client, contact, bucket, bootstrap, resolver,
+            throttle=throttle, cache=cache)
         out.append({"host": host, "resolution_status": reason,
-                    "rdap_status": rdap_status, "verdict": verdict})
+                    "rdap_status": rdap_status, "verdict": verdict,
+                    "checked_at": s4_takeover._now()})
         if progress and i % 25 == 0:
             print(f"  judged {i}/{len(dark)}", file=sys.stderr)
     return out
@@ -176,7 +183,8 @@ def _report(current, previous):
         print(f"  RESOLVED {'':6} {'':20} {host}")
 
 
-async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=None):
+async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=None,
+               cache=None):
     repo = os.path.dirname(os.path.abspath(__file__))
     # Overridable so the test can run against a fixture census in a tmpdir.
     # DARKHOSTS_SNAPSHOT_DIR is the same knob freeze.py uses.
@@ -200,11 +208,18 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
     if progress:
         print(f"{len(dark)} dark, judging", file=sys.stderr)
 
+    # A persistent cache across daily runs; dark names still bypass it via
+    # max_age_days=0 inside _build_verdict_for_host, so freshness where it
+    # matters is unaffected.
+    cache = cache if cache is not None else RdapCache()
     if client is None:
         async with httpx.AsyncClient(timeout=config.HTTP_TIMEOUT) as owned:
-            judged = await _judge(dark, contact, owned, resolver, progress, rdap_bootstrap)
+            judged = await _judge(dark, contact, owned, resolver, progress,
+                                  rdap_bootstrap, cache)
     else:
-        judged = await _judge(dark, contact, client, resolver, progress, rdap_bootstrap)
+        judged = await _judge(dark, contact, client, resolver, progress,
+                              rdap_bootstrap, cache)
+    cache.save()
 
     current = {
         "date": datetime.date.today().isoformat(),

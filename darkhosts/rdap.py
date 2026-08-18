@@ -15,6 +15,11 @@ from .util_net import TokenBucket
 REGISTERED = "REGISTERED"
 UNREGISTERED = "UNREGISTERED"
 INCONCLUSIVE = "INCONCLUSIVE"
+# Deliberately not asked, as opposed to asked-and-unclear. A name that resolves
+# cannot have an unregistered apex (nothing resolves under one), so RDAP on it
+# is a guaranteed REGISTERED carrying no information. Recording that as
+# INCONCLUSIVE would misreport a choice as a failure.
+NOT_APPLICABLE = "NOT_APPLICABLE"
 
 BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
 
@@ -92,7 +97,7 @@ def _base_url_for_tld(tld, bootstrap):
 
 
 async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=None,
-                 resolver=None):
+                 resolver=None, throttle=None, cache=None, max_age_days=None):
     """Return REGISTERED / UNREGISTERED / INCONCLUSIVE for `registrable_domain`
     (an eTLD+1, e.g. "example.com").
 
@@ -104,13 +109,34 @@ async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=Non
     dns.asyncresolver-shaped resolver; when the TLD has no RDAP service and a
     resolver is given, registration is settled by an NS/SOA lookup instead of
     giving up as INCONCLUSIVE. Pass no resolver to keep the RDAP-only behaviour.
+
+    `throttle` is a RegistryThrottle applying a per-endpoint cap on top of the
+    global one; pass ONE across a batch so pacing holds across lookups. Without
+    it the single `bucket` is used, which is the old global-only behaviour and
+    is not safe at de-gated volume. `cache` is an RdapCache; `max_age_days`
+    overrides its per-status TTL - pass 0 for a DNS-dark name, which must never
+    be answered from cache.
     """
+    if cache is not None:
+        hit = cache.get(registrable_domain, max_age_days)
+        if hit is not None:
+            return hit
+
     bucket = bucket or TokenBucket(config.HTTP_RATE_LIMIT)
     headers = {"User-Agent": config.user_agent_for(contact)}
 
     async def _get(url):
-        async with bucket:
+        # Per-endpoint pacing when a throttle is supplied, global-only otherwise.
+        async with (throttle.for_url(url) if throttle is not None else bucket):
             return await client.get(url, headers=headers)
+
+    def _done(status):
+        """Every decision about the DOMAIN lands in the cache. A bootstrap
+        failure does not - that is a fact about our fetch, not about the name.
+        """
+        if cache is not None:
+            cache.put(registrable_domain, status)
+        return status
 
     if bootstrap is None:
         try:
@@ -126,20 +152,20 @@ async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=Non
         # No RDAP for this TLD. Fall back to a DNS delegation check when a
         # resolver is available; otherwise stay INCONCLUSIVE (never guess).
         if resolver is None:
-            return INCONCLUSIVE
+            return _done(INCONCLUSIVE)
         # ...but only once the TLD is known to exist. Unregistrable is not
         # the same as unregistered, and only INCONCLUSIVE says so honestly.
         if await _tld_is_delegated(tld, resolver) is not True:
-            return INCONCLUSIVE
-        return await _dns_registration_status(registrable_domain, resolver)
+            return _done(INCONCLUSIVE)
+        return _done(await _dns_registration_status(registrable_domain, resolver))
 
     try:
         resp = await _get(f"{base}/domain/{registrable_domain}")
     except Exception:
-        return INCONCLUSIVE
+        return _done(INCONCLUSIVE)
 
     if resp.status_code == 404:
-        return UNREGISTERED
+        return _done(UNREGISTERED)
     if resp.status_code == 200:
-        return REGISTERED
-    return INCONCLUSIVE
+        return _done(REGISTERED)
+    return _done(INCONCLUSIVE)

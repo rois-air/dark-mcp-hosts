@@ -18,6 +18,8 @@ merely refused every connection - takeoverable=false, confidence=low,
 flagged for manual review rather than silently dropped.
 """
 import asyncio
+import datetime
+import os
 
 import dns.asyncresolver
 import httpx
@@ -26,7 +28,7 @@ from .. import config, rdap
 from ..adapters import is_ephemeral_tunnel
 from ..platforms import match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
-from ..util_net import TokenBucket
+from ..util_net import RegistryThrottle, TokenBucket
 from .s3_classify import host_dark_reason, is_ip_literal, target_id_for_capture
 
 # Not a full public-suffix-list lookup (that needs tldextract, which this
@@ -57,6 +59,10 @@ _PROVIDER_GENERIC_SUFFIXES = (
 )
 
 
+def _now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
 def _is_provider_generic(host):
     return any(host.endswith(suffix) for suffix in _PROVIDER_GENERIC_SUFFIXES)
 
@@ -80,6 +86,30 @@ def _dark_hosts(host_dns):
     return sorted(dark)
 
 
+def _live_platform_hosts(host_dns):
+    """Names that RESOLVE but sit on a platform pattern — the classic subdomain
+    takeover the dark gate cannot see: app.example.com CNAME foo.vercel.app,
+    the platform wildcard answers, and the tenant slot is unclaimed.
+
+    Only names whose CNAME target matches a vendored pattern are returned. The
+    alternative — every resolving name — would be 39,314 rows saying nothing.
+    Direct tenant names (the name IS foo.workers.dev, no CNAME) are a THIRD
+    population and are deliberately not here: checking one means a GET to a
+    live host, which widens the footprint beyond "one GET per dark candidate".
+    See DEGATE_DIRECT_TENANTS.
+    """
+    out = []
+    for host, dns in sorted(host_dns.items()):
+        if is_ip_literal(host) or is_ephemeral_tunnel(host):
+            continue
+        if host_dark_reason(dns):
+            continue  # the dark lane already owns it
+        chain = dns.get("cname_chain") or []
+        if chain and match_cname(chain[-1]):
+            out.append((host, dns, None))
+    return out
+
+
 def _registrable_domain(host):
     labels = host.strip(".").split(".")
     if len(labels) < 2:
@@ -101,15 +131,16 @@ def _load_host_dns(captures_path):
     return by_target
 
 
-async def _confirm_body(client, host, contact, bucket):
+async def _confirm_body(client, host, contact, bucket, throttle=None):
     """One GET to the platform's own hostname, capped like stage 2's
     body_snippet. Returns None (never raises) on any connection failure -
     that just means the body lane can't confirm, not that the walk stops.
     """
     headers = {"User-Agent": config.user_agent_for(contact)}
+    url = f"https://{host}/"
     try:
-        async with bucket:
-            resp = await client.get(f"https://{host}/", headers=headers)
+        async with (throttle.for_url(url) if throttle is not None else bucket):
+            resp = await client.get(url, headers=headers)
     except Exception:
         return None
     body = bytes(resp.content or b"")[:2048]
@@ -117,19 +148,30 @@ async def _confirm_body(client, host, contact, bucket):
 
 
 async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
-                                  bucket, rdap_bootstrap, resolver=None):
-    """Takeover verdict for ONE dark name, judged on its own DNS evidence —
-    never on a sibling host or a target-level status.
+                                  bucket, rdap_bootstrap, resolver=None,
+                                  throttle=None, cache=None):
+    """Takeover verdict for ONE name, judged on its own DNS evidence — never on
+    a sibling host or a target-level status.
+
+    `dark_reason` None means the name RESOLVES: it is here for the platform lane
+    (the classic subdomain takeover), not the buy-the-domain lane.
     """
     cname_chain = dns_result.get("cname_chain") or []
     final_target = cname_chain[-1] if cname_chain else host
-
-    domain = _registrable_domain(host)
-    rdap_status = await rdap.lookup(
-        domain, client, contact, bootstrap=rdap_bootstrap, bucket=bucket,
-        resolver=resolver)
-
     cname_platform = match_cname(final_target) if final_target else None
+
+    if dark_reason is None:
+        # RDAP is informative ONLY for a name that does not resolve. Nothing
+        # resolves under an unregistered apex, so asking here would spend a
+        # third-party request to be told REGISTERED every time.
+        rdap_status = rdap.NOT_APPLICABLE
+    else:
+        # max_age_days=0: a dark name is the actionable population and must
+        # never be answered from cache. Staleness costs more than the request.
+        rdap_status = await rdap.lookup(
+            _registrable_domain(host), client, contact, bootstrap=rdap_bootstrap,
+            bucket=bucket, resolver=resolver, throttle=throttle, cache=cache,
+            max_age_days=0)
 
     if rdap_status == rdap.UNREGISTERED:
         return {
@@ -142,12 +184,29 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
 
     body_platform = None
     if cname_platform and cname_platform["vulnerable"] and cname_platform["confirmation"] == "body":
-        body = await _confirm_body(client, final_target, contact, bucket)
+        body = await _confirm_body(client, final_target, contact, bucket, throttle)
         if body:
             body_platform, _snippet = match_body(body)
 
     if cname_platform:
         both_match = body_platform is not None and body_platform["platform"] == cname_platform["platform"]
+        if dark_reason is None:
+            # THE de-gate correctness rule. A claimed Vercel app and an abandoned
+            # one carry the SAME CNAME, so the pattern proves nothing on a name
+            # that still resolves — only the platform's own "no such deployment"
+            # page tells them apart. Returning cname_platform["vulnerable"] here,
+            # as the dark lane does, would have marked all 243 body-lane names
+            # takeoverable on day one.
+            return {
+                "takeoverable": both_match,
+                "method": "PROVIDER_FINGERPRINT",
+                "platform": cname_platform["platform"],
+                "confidence": "high" if both_match else "low",
+                # Vulnerable but unconfirmable from here: say so instead of
+                # implying a clean negative.
+                "review": (not both_match and cname_platform["vulnerable"]
+                           and cname_platform["confirmation"] != "body"),
+            }, rdap_status
         nxdomain_confirmed = (
             cname_platform["confirmation"] == "target_nxdomain"
             and dark_reason == "DANGLING_CNAME"
@@ -181,8 +240,47 @@ _REVIEW_VERDICT = {
 }
 
 
+def _provenance(seed_path):
+    """host -> how we came to know the name. A takeoverable=true count is not a
+    count of anything actionable without this: coppertruth.net has been
+    high-confidence takeoverable since 08-10, but it entered as a Shodan PTR
+    label on an IP whose real MCP service is a different name, so registering it
+    would intercept no client.
+
+    UNKNOWN is a real answer. A host-arm name that is neither a PTR label nor
+    obviously published is not distinguishable from the seed, and guessing would
+    put a confident label on the thing this field exists to expose.
+    """
+    if not seed_path or not os.path.exists(seed_path):
+        return {}
+    seed = read_stage(seed_path)
+    targets = seed if isinstance(seed, list) else seed.get("targets", [])
+    prov = {}
+    for t in targets:
+        sources = {s.get("source", "") for s in (t.get("sources") or [])}
+        if any(x.startswith("registry:") for x in sources):
+            kind = "PUBLISHED_LISTING"
+        elif "censys_web" in sources:
+            kind = "CERT_OR_WEB_PROPERTY"
+        elif t.get("kind") == "ip":
+            kind = "SCANNER_PTR_LABEL"
+        else:
+            kind = "UNKNOWN"
+        authority = (t.get("authority") or "").lower()
+        if authority and not is_ip_literal(authority):
+            prov.setdefault(authority, kind)
+        # Names that only ever appear as an alias of an IP-keyed target are
+        # scanner-attached labels, not anything anyone published.
+        for alias in (t.get("aliases") or []):
+            a = alias.lower()
+            if a and not is_ip_literal(a):
+                prov.setdefault(a, "SCANNER_PTR_LABEL" if t.get("kind") == "ip" else kind)
+    return prov
+
+
 def run(input_path=None, captures_path=None, output_path=None, contact=None,
-        client=None, rdap_bootstrap=None, resolver=None):
+        client=None, rdap_bootstrap=None, resolver=None, seed_path=None,
+        degate=None, cache=None):
     if not contact:
         raise ValueError(
             "stage 4 makes RDAP + confirmation requests and requires --contact; none was given"
@@ -191,12 +289,20 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     input_path = input_path or config.STAGE_FILES["03"]
     captures_path = captures_path or config.STAGE_FILES["02"]
     output_path = output_path or config.STAGE_FILES["04"]
+    seed_path = seed_path if seed_path is not None else config.STAGE_FILES.get("01")
+    degate = config.DEGATE_PLATFORM_LANE if degate is None else degate
 
+    prov = _provenance(seed_path)
     state = read_stage(input_path)
     status_by_target = {r["target_id"]: r["resolution_status"] for r in state}
     host_dns_by_target = _load_host_dns(captures_path)
 
     bucket = TokenBucket(config.HTTP_RATE_LIMIT)
+    # A global cap cannot see concentration: .com is 39.9% of registrable
+    # domains and Vercel is 64% of the body lane, and each of those is ONE
+    # server. Pace per endpoint on top of the global rate.
+    throttle = RegistryThrottle(config.HTTP_RATE_LIMIT,
+                                config.RDAP_RATE_PER_REGISTRY)
     owns_client = client is None
     if owns_client:
         client = httpx.AsyncClient(timeout=config.HTTP_TIMEOUT)
@@ -218,14 +324,25 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
             # target-level status a live sibling vhost could have flipped to ALIVE.
             for target_id, host_dns in sorted(host_dns_by_target.items()):
                 dark = _dark_hosts(host_dns)
-                for host, dns_result, reason in dark:
+                # De-gated: names that still resolve but sit on a platform
+                # pattern. platforms.json carries a `confirmation: body` mode
+                # (26 of 63 entries) that the dark gate can never reach - a
+                # lane in the data with no way in.
+                candidates = dark + (_live_platform_hosts(host_dns) if degate else [])
+                for host, dns_result, reason in candidates:
                     verdict, rdap_status = await _build_verdict_for_host(
                         host, dns_result, reason, client, contact, bucket,
-                        rdap_bootstrap, resolver)
+                        rdap_bootstrap, resolver, throttle=throttle, cache=cache)
                     verdicts.append({
                         "target_id": target_id, "host": host,
-                        "resolution_status": reason, "rdap_status": rdap_status,
-                        "judged_host": host, "verdict": verdict})
+                        "resolution_status": reason or "RESOLVES",
+                        "rdap_status": rdap_status,
+                        "judged_host": host,
+                        "provenance": prov.get(host, "UNKNOWN"),
+                        # Per-record, because a snapshot date cannot answer "when
+                        # was THIS name last checked" once runs are incremental.
+                        "checked_at": _now(),
+                        "verdict": verdict})
                 # A target that resolves but refused every connection (DEAD_A_RECORD)
                 # carries no dark name to buy — keep flagging it for manual review
                 # rather than dropping it silently.
@@ -234,7 +351,8 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
                         "target_id": target_id, "host": None,
                         "resolution_status": "DEAD_A_RECORD",
                         "rdap_status": rdap.INCONCLUSIVE,
-                        "judged_host": None, "verdict": dict(_REVIEW_VERDICT)})
+                        "judged_host": None, "provenance": None,
+                        "checked_at": _now(), "verdict": dict(_REVIEW_VERDICT)})
         finally:
             if owns_client:
                 await client.aclose()

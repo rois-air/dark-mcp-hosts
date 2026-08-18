@@ -89,6 +89,29 @@ PER_HOST_DELAY = 1.0  # seconds, minimum gap between requests to the same host
 # process, so keep this modest; the calls are blocking I/O parallelised by threads.
 LLM_CONCURRENCY = 1
 HTTP_TIMEOUT = 10  # seconds
+
+# RDAP fans out over hundreds of registries but NOT evenly: on this census
+# .com is 39.9% of all registrable domains and every one of those hits a single
+# Verisign endpoint. HTTP_RATE_LIMIT is a global cap and cannot see that, so a
+# second, much lower cap applies per endpoint. 2/s puts the .com lane at ~73
+# minutes for a full de-gated pass, which is fine for a nightly job and stays
+# far inside polite for the server actually receiving it.
+RDAP_RATE_PER_REGISTRY = 2  # requests/sec, per registry endpoint
+
+# De-gate stage 4's platform lane: also judge names that STILL RESOLVE but whose
+# CNAME target matches a known platform. That is the classic subdomain takeover,
+# which host_dark_reason (NO_DNS / DANGLING_CNAME only) cannot see at all -
+# platforms.json carries a `confirmation: body` mode for 26 of 63 entries that
+# the gate could never reach. Measured cost: 243 GETs, and each one goes to the
+# PLATFORM's hostname, never the customer domain, so this adds no exposure to a
+# third-party victim.
+DEGATE_PLATFORM_LANE = True
+
+# The THIRD population: names that ARE the tenant (foo.workers.dev, no CNAME).
+# 1,600 names, 1,038 MCP-positive. Off by default because checking one means a
+# GET to a host that is currently ALIVE - a change in kind from "at most one GET
+# per dark candidate", not just in volume. Turn on deliberately, not by drifting.
+DEGATE_DIRECT_TENANTS = False
 RETRY_MAX = 5
 # Cap for the response body kept on each capture. Stage 2 truncates the body to
 # this length when writing body_snippet; stage 3's MCPTEXT scan reads only this
