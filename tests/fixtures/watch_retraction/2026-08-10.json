@@ -1,0 +1,57 @@
+{
+  "date": "2026-08-10",
+  "code_commit": "aaa1111",
+  "names_watched": 50,
+  "dark": 3,
+  "sources": {
+    "unchanged.example": ["fixture-arm"],
+    "still-dark.example": ["fixture-arm"],
+    "only-in-a.example": ["fixture-arm"]
+  },
+  "takeoverable": [
+    {
+      "host": "unchanged.example",
+      "resolution_status": "NO_DNS",
+      "rdap_status": "UNREGISTERED",
+      "verdict": {
+        "takeoverable": true,
+        "method": "RDAP_UNREGISTERED",
+        "platform": null,
+        "confidence": "high",
+        "review": false
+      },
+      "provenance": "PUBLISHED_LISTING",
+      "checked_at": "2026-08-10T00:00:00Z"
+    }
+  ],
+  "dark_not_takeoverable": [
+    {
+      "host": "still-dark.example",
+      "resolution_status": "NO_DNS",
+      "rdap_status": "REGISTERED",
+      "verdict": {
+        "takeoverable": false,
+        "method": "NONE",
+        "platform": null,
+        "confidence": "low",
+        "review": false
+      },
+      "provenance": "SCANNER_PTR_LABEL",
+      "checked_at": "2026-08-10T00:00:00Z"
+    },
+    {
+      "host": "only-in-a.example",
+      "resolution_status": "NO_DNS",
+      "rdap_status": "UNREGISTERED",
+      "verdict": {
+        "takeoverable": false,
+        "method": "NONE",
+        "platform": null,
+        "confidence": "low",
+        "review": false
+      },
+      "provenance": "UNKNOWN",
+      "checked_at": "2026-08-10T00:00:00Z"
+    }
+  ]
+}

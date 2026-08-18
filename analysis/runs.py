@@ -31,7 +31,7 @@ D01's loader already populates from MANIFEST.json, never a fresh file read.
 """
 import html as html_lib
 
-from . import derive, diff
+from . import derive, diff, retractions
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
@@ -247,11 +247,16 @@ def _funnels_card_html(conn):
     )
 
 
-def render_runs_body(conn):
+def render_runs_body(conn, watch_dir=None):
     """The full `<section id="runs">` body: the overlap matrix card (mockup's
     first #runs card), D12's comparability-gated diff card(s) (mockup's
-    second #runs card), and the per-run funnels card the story requires."""
-    body = _overlap_card_html(conn) + diff.render_diff_cards_html(conn) + _funnels_card_html(conn)
+    second #runs card), D13's retracted-verdict card(s) (mockup's third
+    #runs card, read from watch/<date>.json - never the `state` table), and
+    the per-run funnels card the story requires."""
+    body = (
+        _overlap_card_html(conn) + diff.render_diff_cards_html(conn)
+        + retractions.render_retracted_cards_html(watch_dir) + _funnels_card_html(conn)
+    )
     return (
         '<section id="runs"><h2>How the runs relate '
         '<span class="n">arms are not versions</span></h2>' + body + "</section>"

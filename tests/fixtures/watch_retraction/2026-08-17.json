@@ -1,0 +1,41 @@
+{
+  "date": "2026-08-17",
+  "code_commit": "bbb2222",
+  "names_watched": 55,
+  "dark": 2,
+  "sources": {
+    "unchanged.example": ["fixture-arm"],
+    "still-dark.example": ["fixture-arm"]
+  },
+  "takeoverable": [],
+  "dark_not_takeoverable": [
+    {
+      "host": "unchanged.example",
+      "resolution_status": "NO_DNS",
+      "rdap_status": "INCONCLUSIVE",
+      "verdict": {
+        "takeoverable": false,
+        "method": "NONE",
+        "platform": null,
+        "confidence": null,
+        "review": true
+      },
+      "provenance": "PUBLISHED_LISTING",
+      "checked_at": "2026-08-17T00:00:00Z"
+    },
+    {
+      "host": "still-dark.example",
+      "resolution_status": "NO_DNS",
+      "rdap_status": "REGISTERED",
+      "verdict": {
+        "takeoverable": false,
+        "method": "NONE",
+        "platform": null,
+        "confidence": "low",
+        "review": false
+      },
+      "provenance": "SCANNER_PTR_LABEL",
+      "checked_at": "2026-08-17T00:00:00Z"
+    }
+  ]
+}

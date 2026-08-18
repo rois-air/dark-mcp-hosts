@@ -175,7 +175,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif tab == "runs":
             conn = load_readonly_connection(self.server.db_path)
             try:
-                body = runs.render_runs_body(conn)
+                body = runs.render_runs_body(conn, watch_dir=self.server.watch_dir)
             finally:
                 conn.close()
         else:
