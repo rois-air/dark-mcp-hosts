@@ -53,11 +53,23 @@ from freeze import rows
 DNS_CONCURRENCY = 50
 
 
-def watched_names(snapshot_root):
-    """EVERY non-IP name this research has touched -> the snapshots it came from.
+# The one state that affirmatively says "not an MCP server": an HTTP response
+# came back, no MCP evidence in it, and it was not a redirect or a WAF page.
+# Every other state - including UNREACHABLE and the INDETERMINATE_* trio - is
+# "we could not tell", which is not the same claim.
+NOT_MCP = "NOT_MCP_UNVERIFIED"
 
-    No predicate. Deliberately none, because the two previous attempts at one
-    were both wrong in the same direction:
+
+def watched_names(snapshot_root):
+    """Every non-IP name that MAY be an MCP server -> the snapshots it came from.
+
+    The only exclusion is a name whose EVERY observation, across every snapshot
+    and port, was NOT_MCP_UNVERIFIED - it answered, and there was no MCP in the
+    answer. That drops 7,976 of 40,085 names and zero of the 19 ever found
+    takeoverable.
+
+    Nothing else is filtered, because the two earlier predicates here were both
+    wrong in the same direction:
 
       1. MCP-present only. An already-dark name cannot be fingerprinted for MCP,
          so its state is UNREACHABLE and this excluded every known takeoverable
@@ -66,19 +78,25 @@ def watched_names(snapshot_root):
          of the census: a name that was neither MCP-positive nor dark at probe
          time got no verdict row, and can still lapse next month.
 
-    Takeoverability is a property of the NAME, not of what we found serving on
-    it. Any filter here is a claim about the future, and every version of that
-    claim has been wrong. So: watch everything, and let the DNS pass - which is
-    cheap and touches no target host - do the narrowing.
+    Both failed by reading "we could not tell" as "no". UNREACHABLE in
+    particular is what a name looks like AFTER it goes dark, so excluding it
+    excludes the finding. One MCP-suggestive observation anywhere keeps a name
+    watched forever - a host that answered once is a host worth re-checking.
 
     Names come from the seeds (authority + aliases). Captures add only 12 names
     beyond that, 11 of which are malformed redirect artefacts, and reading 250 MB
     of jsonl per run to find them is not worth it.
     """
-    names = {}
+    names, maybe = {}, set()
     for seed_path in sorted(glob.glob(os.path.join(snapshot_root, "*", "01_seed.json"))):
-        snap = os.path.basename(os.path.dirname(seed_path))
+        snap_dir = os.path.dirname(seed_path)
+        snap = os.path.basename(snap_dir)
+        state_path = os.path.join(snap_dir, "03_state.json")
+        states = ({r["target_id"]: r.get("mcp_state") for r in rows(state_path)}
+                  if os.path.exists(state_path) else {})
         for t in rows(seed_path, "targets"):
+            # A missing state row means never classified, which is not a "no".
+            could_be_mcp = states.get(t["target_id"], NOT_MCP) != NOT_MCP
             # authority + aliases: on the host arm the authority is often the IP
             # and the buyable name is only in aliases.
             for host in [t.get("authority")] + list(t.get("aliases") or []):
@@ -86,8 +104,11 @@ def watched_names(snapshot_root):
                     continue
                 if is_ephemeral_tunnel(host):
                     continue  # a rotating lease, not a domain anyone lets lapse
-                names.setdefault(host.lower(), set()).add(snap)
-    return {h: sorted(s) for h, s in sorted(names.items())}
+                host = host.lower()
+                names.setdefault(host, set()).add(snap)
+                if could_be_mcp:
+                    maybe.add(host)
+    return {h: sorted(s) for h, s in sorted(names.items()) if h in maybe}
 
 
 def all_provenance(snapshot_root):

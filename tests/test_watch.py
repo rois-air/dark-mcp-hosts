@@ -117,16 +117,46 @@ def _run(tmp_path, monkeypatch, dns_plan, http_plan):
     return json.load(open(written[-1])), client
 
 
-def test_watches_every_name_with_no_predicate(tmp_path):
+def test_watches_every_name_that_may_be_an_mcp(tmp_path):
     _census(str(tmp_path / "snapshots"))
     names = watch.watched_names(str(tmp_path / "snapshots"))
-    # notmcp.example IS watched: never MCP-positive, but the name can still
-    # lapse, and every filter tried here has excluded something that mattered.
-    # The bare IP is not a buyable name, so it stays out.
+    # notmcp.example is the ONE exclusion: it answered, and there was no MCP in
+    # the answer. The bare IP is not a buyable name, so it stays out too.
     assert sorted(names) == ["dark.example", "gone.example", "live.example",
-                             "notmcp.example", "vhost.example"]
+                             "vhost.example"]
     # A name seen twice is watched once, but keeps both provenances.
     assert names["gone.example"] == ["2026-01-01-alpha", "2026-01-02-beta"]
+
+
+def test_one_mcp_observation_outvotes_every_not_mcp_one(tmp_path):
+    """A name answering NOT_MCP on :443 and MCP on :3000 is an MCP name. The
+    exclusion is per-NAME, not per-target, so it needs every observation to
+    agree - otherwise the port-scan arm's misses would silently drop hosts the
+    registry arm found."""
+    root = str(tmp_path / "snapshots")
+    _snapshot(root, "2026-01-05-eps", [
+        {"target_id": "two.example:443", "authority": "two.example", "port": 443,
+         "sources": [{"source": "censys_web"}]},
+        {"target_id": "two.example:3000", "authority": "two.example", "port": 3000,
+         "sources": [{"source": "censys_web"}]},
+    ], [
+        {"target_id": "two.example:443", "mcp_state": "NOT_MCP_UNVERIFIED"},
+        {"target_id": "two.example:3000", "mcp_state": "MCP_OPEN"},
+    ])
+    assert "two.example" in watch.watched_names(root)
+
+
+@pytest.mark.parametrize("state", ["UNREACHABLE", "INDETERMINATE_TLS",
+                                   "INDETERMINATE_WAF", "MCP_ENDPOINT_PROBE_FAILED"])
+def test_could_not_tell_is_not_a_no(tmp_path, state):
+    """UNREACHABLE is what a name looks like AFTER it goes dark - reading it as
+    "not MCP" is how the first predicate excluded all 12 registry findings."""
+    root = str(tmp_path / "snapshots")
+    _snapshot(root, "2026-01-06-zeta", [
+        {"target_id": "unsure.example:443", "authority": "unsure.example",
+         "port": 443, "sources": [{"source": "censys_web"}]},
+    ], [{"target_id": "unsure.example:443", "mcp_state": state}])
+    assert "unsure.example" in watch.watched_names(root)
 
 
 def test_an_ephemeral_tunnel_is_not_watched(tmp_path):
@@ -156,8 +186,7 @@ def test_an_already_dark_name_with_a_verdict_stays_watched(tmp_path):
 def test_flags_the_dark_name_and_leaves_the_live_one_alone(tmp_path, monkeypatch):
     _census(str(tmp_path / "snapshots"))
     dns_plan = {"live.example": DNS_OK, "vhost.example": DNS_OK,
-                "gone.example": DNS_GONE, "dark.example": DNS_OK,
-                "notmcp.example": DNS_OK}
+                "gone.example": DNS_GONE, "dark.example": DNS_OK}
     # gone.example is a .example name, and only .com is in BOOTSTRAP, so a
     # registrable-domain lookup would go INCONCLUSIVE. Point it at .com instead.
     monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
@@ -166,7 +195,7 @@ def test_flags_the_dark_name_and_leaves_the_live_one_alone(tmp_path, monkeypatch
                        {"https://rdap.example-registry.com/domain/gone.com":
                         FakeResponse(404)})
 
-    assert run["names_watched"] == 5
+    assert run["names_watched"] == 4
     assert run["names_judged"] == 1
     assert [r["host"] for r in run["takeoverable"]] == ["gone.example"]
     assert run["takeoverable"][0]["verdict"]["method"] == "RDAP_UNREGISTERED"
@@ -190,8 +219,7 @@ def test_a_registered_dark_domain_is_not_takeoverable(tmp_path, monkeypatch):
                         lambda host: "gone.com")
     run, _ = _run(tmp_path, monkeypatch,
                   {"live.example": DNS_OK, "vhost.example": DNS_OK,
-                   "gone.example": DNS_GONE, "dark.example": DNS_OK,
-                   "notmcp.example": DNS_OK},
+                   "gone.example": DNS_GONE, "dark.example": DNS_OK},
                   {"https://rdap.example-registry.com/domain/gone.com":
                    FakeResponse(200, b"{}")})
     assert run["takeoverable"] == []
