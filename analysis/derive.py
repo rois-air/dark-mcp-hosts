@@ -1,0 +1,247 @@
+"""D04: mcp_confidence / access - two independent axes over mcp_state - plus
+last_seen_live / last_seen_source / last_seen_live_reason. Layered on top of
+D03's `inventory` view as `inventory_derived` (never materialised - same
+staleness argument as inventory.py: a view re-derives on every query).
+
+mcp_confidence and access are TWO AXES, not one ladder (DASHBOARD.md):
+MCP_AUTH_PROTECTED is *stronger evidence* than MCP_OPEN_UNCONFIRMED (both are
+in the confidence axis), while MCP_OPEN versus MCP_AUTH_PROTECTED is not a
+confidence difference at all - one is reachable, one is gated (that's the
+access axis). Collapsing them onto one ladder is the mixed-metric error this
+project has already published a correction for. `access` is therefore NULL
+for any row whose mcp_confidence is NONE - it never nests inside confidence.
+
+Every mcp_state not explicitly listed below still lands in mcp_confidence=
+NONE (never raises on load), but `assert_partitions` distinguishes "known to
+be non-MCP" (KNOWN_NONE_STATES, the rest of T12's 11-state taxonomy) from
+truly unmapped (a typo or a new state nobody wired into either axis) and
+raises loudly, naming the value, for the latter - so an unrecognised state
+never gets silently absorbed as if it were a validated negative.
+
+last_seen_live branches on LIVENESS, never mcp_state - a host that answered
+HTTP but was not MCP is still live. When liveness != HTTP_OK, or no capture
+was ever recorded for the winning row, the seed's own per-source observed_at
+values are considered: the maximum non-null one wins (last_seen_source=SEED).
+When every source lacks a timestamp, last_seen_live stays NULL and a reason
+code is set from the source family - SOURCE_HAS_NO_TIMESTAMP for censys_web
+(null by construction: a web-property aggregate bucket carries no scan
+timestamp) or SOURCE_IS_A_LISTING for the registry (a listing is a
+publication, not a sighting). The snapshot freeze date is never substituted -
+there is no seed query time anywhere.
+
+stdlib sqlite3 only, no file I/O, no network - this module only ever touches
+the connection it is given.
+"""
+
+# --- axis 1: mcp_confidence -------------------------------------------------
+CONFIRMED_STATES = {"MCP_OPEN", "MCP_AUTH_PROTECTED", "MCP_PRESENT_DISABLED"}
+PROBABLE_STATES = {"MCP_OPEN_UNCONFIRMED", "MCP_ENDPOINT_PROBE_FAILED"}
+INDICATED_STATES = {"MCP_PRESENT_UNREACHED"}
+# The rest of T12's 11-state taxonomy that is legitimately non-MCP (NONE) -
+# kept apart from "unmapped" so a state outside this whole set is reported
+# rather than silently absorbed. See assert_partitions.
+KNOWN_NONE_STATES = {
+    "NOT_MCP_UNVERIFIED", "INDETERMINATE_REDIRECT", "INDETERMINATE_WAF",
+    "INDETERMINATE_TLS", "UNREACHABLE",
+}
+KNOWN_MCP_STATES = CONFIRMED_STATES | PROBABLE_STATES | INDICATED_STATES | KNOWN_NONE_STATES
+
+# --- axis 2: access (MCP-positive rows only; NULL elsewhere) ---------------
+OPEN_STATES = {"MCP_OPEN", "MCP_OPEN_UNCONFIRMED"}
+AUTH_GATED_STATES = {"MCP_AUTH_PROTECTED"}
+DISABLED_STATES = {"MCP_PRESENT_DISABLED"}
+UNREACHED_STATES = {"MCP_ENDPOINT_PROBE_FAILED", "MCP_PRESENT_UNREACHED"}
+
+# Source family (the part of sources[].source before the first ':') -> the
+# reason code recorded when that family is the only evidence and it carries
+# no observed_at. Not every family needing a reason is here yet - a family
+# absent from this map simply leaves last_seen_live_reason NULL, which is
+# correct today (no third no-timestamp family is known) and reportable if one
+# ever appears.
+REASON_BY_FAMILY = {
+    "censys_web": "SOURCE_HAS_NO_TIMESTAMP",
+    "registry": "SOURCE_IS_A_LISTING",
+}
+
+
+class UnmappedStateError(Exception):
+    """An mcp_state value outside T12's known 11-state taxonomy reached the
+    confidence/access derivation - reported loudly rather than silently
+    absorbed into NONE."""
+
+
+def mcp_confidence(mcp_state):
+    if mcp_state in CONFIRMED_STATES:
+        return "CONFIRMED"
+    if mcp_state in PROBABLE_STATES:
+        return "PROBABLE"
+    if mcp_state in INDICATED_STATES:
+        return "INDICATED"
+    return "NONE"
+
+
+def access(mcp_state):
+    if mcp_state in OPEN_STATES:
+        return "OPEN"
+    if mcp_state in AUTH_GATED_STATES:
+        return "AUTH_GATED"
+    if mcp_state in DISABLED_STATES:
+        return "DISABLED"
+    if mcp_state in UNREACHED_STATES:
+        return "UNREACHED"
+    return None
+
+
+def source_family(source):
+    return (source or "").split(":", 1)[0]
+
+
+def last_seen(liveness, sources, probe_at):
+    """(last_seen_live, last_seen_source, last_seen_live_reason) for one
+    target. `sources` is the row's own seed provenance list (dicts with
+    `source`/`observed_at`); `probe_at` is MAX(captures.observed_at) for that
+    target, or None if no capture was ever recorded."""
+    if liveness == "HTTP_OK" and probe_at:
+        return probe_at, "PROBE", None
+    dated = [s.get("observed_at") for s in (sources or []) if s.get("observed_at")]
+    if dated:
+        return max(dated), "SEED", None
+    families = sorted({source_family(s.get("source")) for s in (sources or [])})
+    reason = next((REASON_BY_FAMILY[f] for f in families if f in REASON_BY_FAMILY), None)
+    return None, None, reason
+
+
+def _in_list_sql(column, values):
+    quoted = ", ".join(f"'{v}'" for v in sorted(values))
+    return f"{column} IN ({quoted})"
+
+
+def _confidence_case_sql(column):
+    return (
+        f"CASE WHEN {_in_list_sql(column, CONFIRMED_STATES)} THEN 'CONFIRMED' "
+        f"WHEN {_in_list_sql(column, PROBABLE_STATES)} THEN 'PROBABLE' "
+        f"WHEN {_in_list_sql(column, INDICATED_STATES)} THEN 'INDICATED' "
+        f"ELSE 'NONE' END"
+    )
+
+
+def _access_case_sql(column):
+    return (
+        f"CASE WHEN {_in_list_sql(column, OPEN_STATES)} THEN 'OPEN' "
+        f"WHEN {_in_list_sql(column, AUTH_GATED_STATES)} THEN 'AUTH_GATED' "
+        f"WHEN {_in_list_sql(column, DISABLED_STATES)} THEN 'DISABLED' "
+        f"WHEN {_in_list_sql(column, UNREACHED_STATES)} THEN 'UNREACHED' "
+        f"ELSE NULL END"
+    )
+
+
+# The part of sources[].source before its first ':', mirrored from
+# source_family() above - kept as SQL text since json_each rows never leave
+# the database, and re-deriving it in Python per row would need a second
+# fetch. `source || ':'` guarantees instr() always finds a colon, matching
+# str.split(':', 1)[0] whether or not the value has one.
+_FAMILY_EXPR = (
+    "substr(json_extract(s.value,'$.source'), 1, "
+    "instr(json_extract(s.value,'$.source') || ':', ':') - 1)"
+)
+
+
+def _reason_case_sql(family_expr):
+    branches = " ".join(
+        f"WHEN {family_expr} = '{family}' THEN '{reason}'"
+        for family, reason in REASON_BY_FAMILY.items()
+    )
+    return f"CASE {branches} END"
+
+
+INVENTORY_DERIVED_VIEW_SQL = f"""
+CREATE VIEW inventory_derived AS
+WITH seed_seen AS (
+    SELECT i.target_id,
+           MAX(json_extract(s.value,'$.observed_at')) AS max_seed_date
+    FROM inventory i, json_each(i.sources) s
+    WHERE json_extract(s.value,'$.observed_at') IS NOT NULL
+    GROUP BY i.target_id
+),
+seed_reason AS (
+    SELECT i.target_id,
+           MIN({_reason_case_sql(_FAMILY_EXPR)}) AS reason
+    FROM inventory i, json_each(i.sources) s
+    GROUP BY i.target_id
+)
+SELECT
+    i.*,
+    {_confidence_case_sql('i.mcp_state')} AS mcp_confidence,
+    {_access_case_sql('i.mcp_state')} AS access,
+    CASE
+        WHEN i.liveness = 'HTTP_OK' AND i.probe_at IS NOT NULL THEN i.probe_at
+        WHEN ss.max_seed_date IS NOT NULL THEN ss.max_seed_date
+        ELSE NULL
+    END AS last_seen_live,
+    CASE
+        WHEN i.liveness = 'HTTP_OK' AND i.probe_at IS NOT NULL THEN 'PROBE'
+        WHEN ss.max_seed_date IS NOT NULL THEN 'SEED'
+        ELSE NULL
+    END AS last_seen_source,
+    CASE
+        WHEN i.liveness = 'HTTP_OK' AND i.probe_at IS NOT NULL THEN NULL
+        WHEN ss.max_seed_date IS NOT NULL THEN NULL
+        ELSE sr.reason
+    END AS last_seen_live_reason
+FROM inventory i
+LEFT JOIN seed_seen ss ON ss.target_id = i.target_id
+LEFT JOIN seed_reason sr ON sr.target_id = i.target_id
+"""
+
+
+def ensure_view(conn):
+    """(Re)create `inventory_derived` on `conn`. Safe to call again after a
+    reload - DROP VIEW IF EXISTS first, same pattern as inventory.ensure_views."""
+    conn.execute("DROP VIEW IF EXISTS inventory_derived")
+    conn.execute(INVENTORY_DERIVED_VIEW_SQL)
+
+
+def assert_partitions(conn):
+    """Raise loudly, naming the gap, if mcp_confidence/access fail to
+    partition `inventory_derived` - including an mcp_state value outside
+    T12's known taxonomy, which the SQL CASE would otherwise fold silently
+    into NONE. Returns the bucket counts for both axes on success."""
+    rows = conn.execute("SELECT mcp_state, mcp_confidence, access FROM inventory_derived").fetchall()
+    total = len(rows)
+
+    unmapped = sorted({r[0] for r in rows if r[0] not in KNOWN_MCP_STATES})
+    if unmapped:
+        raise UnmappedStateError(
+            f"mcp_state value(s) outside the known T12 taxonomy reached "
+            f"inventory_derived and were folded into NONE: {unmapped}"
+        )
+
+    confidence_counts = {}
+    for _, conf, _ in rows:
+        confidence_counts[conf] = confidence_counts.get(conf, 0) + 1
+    confidence_total = sum(confidence_counts.values())
+    if confidence_total != total:
+        raise AssertionError(
+            f"mcp_confidence buckets sum to {confidence_total}, not the row count {total}: "
+            f"{confidence_counts}"
+        )
+
+    valid_access = {"OPEN", "AUTH_GATED", "DISABLED", "UNREACHED"}
+    mcp_positive = [(conf, acc) for _, conf, acc in rows if conf != "NONE"]
+    access_counts = {}
+    for conf, acc in mcp_positive:
+        if acc not in valid_access:
+            raise AssertionError(f"MCP-positive row with confidence={conf} has unmapped access={acc!r}")
+        access_counts[acc] = access_counts.get(acc, 0) + 1
+    access_total = sum(access_counts.values())
+    if access_total != len(mcp_positive):
+        raise AssertionError(
+            f"access buckets sum to {access_total}, not the MCP-positive row count "
+            f"{len(mcp_positive)}: {access_counts}"
+        )
+
+    leaked = [acc for _, conf, acc in rows if conf == "NONE" and acc is not None]
+    if leaked:
+        raise AssertionError(f"{len(leaked)} non-MCP row(s) carry a non-NULL access value: {leaked}")
+
+    return {"mcp_confidence": confidence_counts, "access": access_counts}

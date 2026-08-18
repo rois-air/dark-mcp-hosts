@@ -1,0 +1,107 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D04 fixture row"
+    },
+    "framework": null,
+    "host": "authproc.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_AUTH_PROTECTED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "authproc.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D04 fixture row"
+    },
+    "framework": null,
+    "host": "unconfirmed.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN_UNCONFIRMED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "unconfirmed.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D04 fixture row"
+    },
+    "framework": null,
+    "host": "notmcp.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "notmcp.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D04 fixture row"
+    },
+    "framework": null,
+    "host": "stale.example",
+    "liveness": "TLS_ONLY",
+    "mcp_state": "MCP_PRESENT_UNREACHED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "INCONCLUSIVE",
+    "target_id": "stale.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D04 fixture row"
+    },
+    "framework": null,
+    "host": "listed.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "listed.example:443"
+  }
+]

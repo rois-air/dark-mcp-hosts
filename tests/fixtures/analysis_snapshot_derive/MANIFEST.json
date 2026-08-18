@@ -1,0 +1,26 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D04 derived-columns synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "censys_web": 1,
+      "registry:official": 1,
+      "shodan": 3
+    },
+    "sources": [
+      "shodan",
+      "censys_web",
+      "registry:official"
+    ],
+    "targets": 5
+  },
+  "snapshot": "analysis_snapshot_derive",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-11",
+  "why": "Synthetic fixture for D04's derived-column tests (mcp_confidence / access / last_seen_live) - scrubbed by construction (.example hostnames)."
+}

@@ -1,0 +1,103 @@
+[
+  {
+    "aliases": [],
+    "authority": "authproc.example",
+    "connect_ips": [
+      "203.0.113.11"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "authproc.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "unconfirmed.example",
+    "connect_ips": [
+      "203.0.113.12"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "unconfirmed.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "notmcp.example",
+    "connect_ips": [
+      "203.0.113.13"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-07-15T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "notmcp.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "stale.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "stale.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "listed.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "listed.example:443"
+  }
+]
