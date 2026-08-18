@@ -33,3 +33,11 @@ acquire/
 # and timelines. Same reason FINDINGS.md is a pointer - census results do not
 # travel with the code.
 TAKEOVERABLE.md
+
+# Analysis DB and the snapshots symlink. `snapshots/` with a trailing slash does
+# NOT match a symlink named `snapshots`, so the bare name is required or
+# `git add -A` commits the census symlink.
+snapshots
+analysis-db/
+*.sqlite
+census.sqlite

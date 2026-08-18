@@ -1,0 +1,447 @@
+# The census dashboard — decisions, and what it is for
+
+A single local dashboard over every frozen run in `snapshots/`, replacing the
+per-snapshot static reports. Three screens: a **funnel** from seed to
+takeoverable over the deduplicated union of all runs, a **filterable table** of
+every probed target, and a **runs** screen with per-run composition, a
+comparability-gated diff, and a per-run drilldown carrying an integrated chat
+that can query the data and read this repo.
+
+---
+
+## Why this exists, and the failure it replaces
+
+The previous layer produced one self-contained HTML file per snapshot. It was
+correct and unreadable. Measured on `2026-08-13-shodan-censys-18085`:
+
+- **24 headings, 23 tables, 26 collapsed `<details>`, zero `<h2>`** — completely
+  flat, every card at identical visual weight, nothing ranked.
+- **33 `<p>` blocks, and they are the SQL.** There is essentially no explanatory
+  prose on the page.
+- **13 of 24 headings lead with an internal topic code** — `T-A`, `T-C`, `T-E`,
+  `T-F`, `T-G`, `T-H`, `T-I`, `T-J` — which mean nothing without
+  `RUN-2026-08-13.md` open beside them.
+- Headings name the **axis**, not the finding: *"Classification — mcp_state"*,
+  *"Domain shape — PAAS_TENANT names by zone"*.
+
+The user's verdict was *"drop the current report.py pages. I didn't manage to
+understand anything from them."* That is accurate and the diagnosis is specific:
+the rule **"attach the query to the number"** was implemented thoroughly, and the
+rule **"say what the number means"** was never specified. The result is an audit
+trail wearing a report's clothes.
+
+**So this layer keeps the audit trail and adds the finding.** Every card leads
+with what was found, in words, with the number in the heading. The SQL stays,
+collapsed, underneath.
+
+### The defect class both layers exist to catch
+
+**A filter that is right on the data at hand, for a reason nobody wrote down.**
+Every published correction this project has had to make is one of these, and they
+are found by *re-derivation*, never by re-running — the first check you run
+confirms you.
+
+The tally at the time of writing, across two sessions and two peers:
+
+| defect | published | actual |
+|---|---|---|
+| PaaS zone list read a **domain-takeover** list as an **app-hosting** list | 12 names / 0 open | 60 / 4 |
+| `ABSENT_FROM_SEED_ZONES` hardcoded from one arm | `workers.dev` absent | 344 probed / 210 open |
+| T-F evidence tiers counted per-source under a per-target heading | 1,770 / 563 / 133 = 2,466 | 1,426 / 554 / 133 = 2,113 |
+| domain shape by distinct name | `CUSTOM_DOMAIN` 9,907 | 9,859 (sums to its own total) |
+| takeover watcher selected only MCP-present names | 4 takeoverable | 18 (a name that does not resolve cannot be fingerprinted — **684 names excluded by construction, including 14 of the 16 ever judged takeoverable**) |
+| this session: `243` body-confirmable candidates | presented as the population | one lane of it; three unstated filters, see below |
+| this session: de-gating RDAP costs **22,502** lookups | presented as the cost | **zero** — nothing resolves under an unregistered apex |
+
+The last two are mine, from this design session, and both were caught by someone
+re-deriving rather than re-running. That is the mechanism this layer must
+preserve, which is why the SQL never leaves the page.
+
+---
+
+## Division of labor
+
+Agreed with the peer session **"running pipeline"**, and independently decided
+the same way by both users:
+
+| owner | scope |
+|---|---|
+| **running pipeline** | takeover checking — `darkhosts/stages/s4_takeover.py`, `watch.py`, `darkhosts/platforms.json` |
+| **this branch** | results analysis — the dashboard, the loader, all measurement |
+
+**No story on this branch edits `s4_takeover.py`, `watch.py` or `platforms.json`.**
+If the dashboard needs a field, it goes upstream as a request. The dashboard
+**reads** `watch/<date>.json` rather than recomputing any verdict.
+
+---
+
+## The shape
+
+| decision | why |
+|---|---|
+| **A local server, not a static file.** `python -m analysis serve`, bound to `127.0.0.1`. | The chat needs a process, and "accessible to the data" means reaching DBs totalling ~900 MB, almost all of it captures. The table alone *could* be static (all 67,836 rows × 6 fields is 6.0 MB raw, **0.6 MB gzipped**) but the drilldown needs response bodies no static file can carry. |
+| **stdlib only: `http.server` + `sqlite3` + `subprocess`.** | `requirements.txt` is `httpx` + `dnspython`; there is **no venv** and `python3` is a bare global pyenv. A new dependency turns every ralph story red until someone hand-installs it. **Net new dependencies: zero.** |
+| **One database**, `analysis-db/census.sqlite`, with `snapshot` and `arm` columns. | The sqlite is a *derived cache*; the frozen, checksummed JSONs in `snapshots/` are the source of truth, so the cache is shaped for how it is queried. Per-snapshot files put the snapshot id in a *filename*, which SQL cannot join on, cap `ATTACH` at 10 databases, and force the chat to face N schemas. |
+| **Dedup is a view, not a build step.** | `ROW_NUMBER() OVER (PARTITION BY host, port ORDER BY probe_at DESC, snapshot DESC)`. Measured on the real data: **65,675 rows in 0.455 s**, a group-by over it in 0.564 s. A materialised union can go stale against its inputs; a view cannot. |
+| **`analysis-db/` is gitignored in the first commit**, along with a bare `snapshots`. | The output is full of real hostnames — same category as `data/` and `out/`. `snapshots/` **with a trailing slash does not match a symlink named `snapshots`**, so the bare name is required or `git add -A` commits the census symlink. |
+| **Snapshot ids are discovered, never hardcoded.** | More arms freeze regularly. Nothing may need editing to read them. |
+| **Every page states which snapshots are loaded.** | 08-10 is not currently loaded. A denominator must never silently mean "four of five". |
+
+---
+
+## The data model
+
+### Union inventory
+
+One row per probe target, deduplicated across every loaded run, **latest
+observation wins**, with `sources` unioned across the runs that saw it.
+
+Measured across the four loaded snapshots:
+
+| | |
+|---|---|
+| rows across all runs | 67,836 |
+| distinct `target_id` (`authority:port`) | **65,675** |
+| targets seen in more than one run | 2,161 (**3.3%**) |
+| distinct hostnames | **41,596** |
+
+The runs are **near-disjoint populations, not repeated measurements**:
+`08-16-censys-web` ∩ `08-17-web-delta` is **2 targets**, by construction — the
+delta arm is precisely the names 08-16 did not have.
+
+**Consequence, and it is the founding rule of this layer: a union is honest as an
+inventory and dishonest as a rate.** `MCP_OPEN` is 32% of the 08-13 host arm and
+43% of the registry arm; pooled, an "overall rate" is a weighted average of five
+selection rules that moves when the next arm freezes, for reasons about seeding
+rather than about the internet. **Absolute counts pooled; percentages only ever
+within a single run.**
+
+Second caveat carried on the funnel: 08-13 is IP-keyed and the web/registry arms
+are hostname-keyed, so `1.2.3.4:443` and `mcp.foo.com:443` may be the same
+physical server counted twice. 65,675 is a count of **probe targets**, never of
+distinct servers.
+
+### Grain: stored at `host:port`, displayed at `host`
+
+Both pure grains are wrong, in opposite directions:
+
+- **`host:port` inflates.** 19,667 of the 21,228 multi-port hostnames (93%) are
+  exactly the `{80, 443}` pair, and **11,573 are MCP-positive on both ports** —
+  one web service counted twice. For 93% of the inflation, collapsing is a
+  *correction*, not a loss.
+- **`host` deflates.** The other 1,561 multi-port hosts include **1,403 that are
+  MCP-positive on more than one port** — 720 on two, 451 on three, and **97 hosts
+  running MCP across 20 ports each**. Collapsing turns a box serving 20 endpoints
+  into one row.
+
+So: **store `host:port` (lossless), display `host` (41,596) by default**, with a
+port-count column, port rows on expand, and the funnel header always printing
+both numbers together so the 1.58× gap is never a mystery.
+
+**IP-keyed rows are kept and flagged, never dropped.** 1,608 targets (all 08-13)
+have no hostname to normalise to — zero aliases, and this layer has no network
+path, so reverse DNS is not available and would not be permitted anyway. They
+carry **1,072 MCP-positive results, 305 of them `MCP_OPEN`**. They render as
+`kind=ip` and drop out of name-scoped views *with the reason printed*.
+
+### Confidence and access are two axes, not one ladder
+
+There is no confidence field in the data, and the obvious candidate does not
+survive contact with the arms:
+
+| arm | seed evidence tier | targets |
+|---|---|---|
+| 08-13 host | `low` / `medium` / `high` | 18,085 |
+| 08-16 web | **none** — one flat string on all rows | 27,228 |
+| 08-17 delta | **none** | 12,740 |
+| 08-17 registry | `registry survey:` — the text after the colon is the **registry entry name**, not a tier | 9,764 |
+
+A seed-tier axis covers **27.5%** of the inventory. `mcp_state` is the only
+confidence-like value our own probe computes with identical logic on 100% of
+rows — and `s3_classify.py` is **byte-identical across every run in the union**
+(0 commits between the 08-13 and 08-17 run commits).
+
+But `mcp_state` encodes two things at once. `MCP_AUTH_PROTECTED` is *stronger*
+evidence than `MCP_OPEN_UNCONFIRMED` — it needs RFC 9728 metadata or a bearer
+challenge on a located endpoint, where `MCP_OPEN_UNCONFIRMED` is an
+`mcp-session-id` header on a 2xx with no handshake. And `MCP_OPEN` versus
+`MCP_AUTH_PROTECTED` is not a confidence difference at all: both are equally
+confirmed, one is reachable and one is gated. **Ranking them on one ladder is the
+mixed-metric error this project has already published a correction for.**
+
+```
+mcp_confidence                                     hosts   targets
+  CONFIRMED   MCP_OPEN, MCP_AUTH_PROTECTED,        23,383    32,983
+              MCP_PRESENT_DISABLED
+  PROBABLE    MCP_OPEN_UNCONFIRMED,                 1,620     3,648
+              MCP_ENDPOINT_PROBE_FAILED
+  INDICATED   MCP_PRESENT_UNREACHED                 5,427     9,427
+  NONE        everything else                      11,166    19,617
+                                                   ------    ------
+                                                   41,596    65,675   both partitions sum exactly
+
+access (MCP-positive targets)
+  AUTH_GATED 19,046 · OPEN 14,274 · UNREACHED 12,605 · DISABLED 133
+```
+
+Raw `mcp_state` remains as the drill-down. Nothing is hidden behind a band.
+
+### Dates
+
+| field | rule | coverage |
+|---|---|---|
+| `last_seen_live` | probe reached HTTP → `max(captures.observed_at)` | **64,343 / 67,836 (94.9%)** |
+| | not live, seed carries `observed_at` → that | **1,018** rows, 08-13 only |
+| | otherwise → **NULL plus a reason code** | 2,475 rows |
+| `last_seen_source` | `PROBE` / `SEED` / `NULL` — always present beside the date | 100% |
+
+Branch on **`liveness == HTTP_OK`**, not on `mcp_state`: a host that answered
+HTTP but was not MCP is still live, and most of the 19,617 `NONE`-confidence rows
+are exactly that.
+
+**Every record was observed — that is how it reached the seed. What is missing is
+a timestamp on the observation**, for reasons that differ by arm and are not
+interchangeable:
+
+- `censys_web` (1,851 rows) — reason `SOURCE_HAS_NO_TIMESTAMP`. The manifest says
+  it outright: *"a web-property aggregate bucket carries no scan timestamp, so
+  every target's `observed_at` is null by construction"*. Null by construction,
+  not by omission.
+- `registry` (617 rows) — reason `SOURCE_IS_A_LISTING`. The observation is a
+  *publication*, not a sighting; a registry can list a server that died a year
+  ago or never ran. `last_seen_live` is not a defined concept for this arm and a
+  date here would be a fabrication.
+
+There is **no seed query time** to fall back to: `seed.harvest` on 08-16 is prose
+about completeness, `seed_observation_window` is explicitly `{min: null, max:
+null}` on all three arms, and the only date in reach is the freeze date.
+
+### Takeover
+
+Owned upstream. The dashboard **reads `watch/<date>.json`** (schema below) and
+computes no verdict of its own.
+
+```
+{date, names_watched, dark, sources:{host:[snapshot,...]},
+ takeoverable:[row], dark_not_takeoverable:[row]}
+row = {host, resolution_status, rdap_status,
+       verdict:{takeoverable, method, platform, confidence, review}}
+```
+
+Baseline at the time of writing: **30,989 watched → 869 dark → 18 takeoverable.**
+
+**Coverage is the honest headline, not a candidate count.** RDAP has run on
+**801 of 41,596 names — 1.9%**. For 98.1% of the inventory this project has no
+registration data at all.
+
+**The count is a single number, with provenance as a column and a filter**
+(the user's decision, made against the contrary recommendation from both me and
+the peer, and it stands). It carries a caveat at the point of display, because
+the number overstates: `coppertruth.net` has been judged
+`RDAP_UNREGISTERED`/high since 08-10 and is worth almost nothing — it entered the
+seed as a **Shodan PTR label** on `193.38.34.174`, aliased with
+`mcp.bovo.com.tr`, the name actually serving MCP there. It never resolved
+forward. Registering it would intercept no client, because no client was ever
+pointed at it. The peer is adding a provenance field
+(`PUBLISHED_LISTING` / `CERT_OR_WEB_PROPERTY` / `SCANNER_PTR_LABEL` /
+`CNAME_TARGET` / `UNKNOWN`, with `UNKNOWN` staying `UNKNOWN` rather than being
+guessed) and a derived split of the takeoverable count by it, so the caveat cites
+a live denominator instead of one worked example.
+
+---
+
+## The screens
+
+### 1. Funnel — seed → confidence → live/dark → takeoverable
+
+Absolute counts, per-run composition strip under each stage, both grains in the
+header. The `live/dark` rung uses the **narrow** definition of dark
+(`host_dark_reason` → `DANGLING_CNAME` / `NO_DNS`), which is the
+takeover-relevant one and the only one with a live consumer; the wide definition
+appears as a labelled second number (**619 vs 39 on 08-13, a 16× difference**),
+never as the headline.
+
+### 2. Targets table
+
+One row per host (expandable to ports), filterable on `mcp_confidence`,
+`access`, `last_seen_live` (+ `last_seen_source`), takeover verdict and
+provenance, arm, snapshot, `domain_class`, PaaS zone. Every filter state is a
+URL, so a view can be linked.
+
+### 3. Runs — composition, diff, drilldown
+
+**Composition** — which targets each run covered, overlaps, per-run funnels side
+by side. Never summed into a trend: *arms are not versions*, and two snapshots
+sharing an arm label can still be incomparable.
+
+**Diff, gated on comparability.** A target enters the changed table only if the
+probe **landed in both runs** (`layer_reached='http'` both times) **and at least
+one probed path is common to both**. Everything else goes to a *not comparable*
+bucket with the reason named. This is not fussiness — a state difference between
+two runs has at least three causes and the record distinguishes none of them:
+
+| `/mcp` outcome, run 1 → run 2 | n | reading |
+|---|---|---|
+| `(none, tcp)` → `401` | 13 | run 1's probe never reached HTTP — not comparable |
+| `404` → `401` | 13 | plausibly a real deployment |
+| `404` → `200` | 10 | plausibly real |
+| `403/503/502` → `401` | 11 | transient or real, unknowable |
+
+Of the 116 `NOT_MCP_UNVERIFIED → MCP_AUTH_PROTECTED` transitions, **114 probed a
+different set of paths in the two runs**. Ungated, this table publishes
+measurement artefacts as findings.
+
+A separate treatment for **retracted verdicts**: `demografix.proxy` was
+`RDAP_UNREGISTERED`/high in 08-10 and is `INCONCLUSIVE` today because `.proxy` is
+not a delegated TLD and `rdap.lookup` stopped guessing. That is a change in
+*judgement under identical evidence* — a code fix, not a world change — and the
+comparability gate does not cover it.
+
+**Drilldown + chat.**
+
+### Card style
+
+Findings-led, with question-led follow-ups.
+
+- Heading states the **finding, with its number in it** — not the axis.
+- One sentence of what it means, in plain words.
+- The table.
+- The SQL, collapsed.
+- **Follow-up questions**, each a link that opens the chat pre-seeded with it.
+- Real `h2`/`h3` hierarchy, sections ranked by importance.
+- **Internal topic codes never appear in visible text.** They may persist as
+  anchor ids for traceability.
+- Enum values get a human gloss on first use.
+
+The worked example that proves the follow-up mechanism earns its place — *"how
+come 2,113 `NOT_MCP_UNVERIFIED` appear in the seed in the first place?"*:
+
+> Because a scanner saw an MCP **marker**, not an MCP **server**. Highest tier
+> per target: low 1,426 / medium 554 / high 133, summing exactly to 2,113. The
+> markers: 658 "modelcontextprotocol in response body" (a string on a page —
+> could be documentation or a JS bundle), 727 CORS headers merely *advertising*
+> that `mcp-session-id` would be accepted, 543 a banner session-id leak.
+>
+> And the residue that matters: **133 had HIGH evidence — Censys typed them
+> `endpoint_type=MCP` — and all 133 answered HTTP.** Alive, located by a scanner,
+> six paths probed, nothing found. Since the seed carries `censys_mcp_endpoint`
+> in `meta`, the next question is whether the path Censys knew was among the six
+> we tried.
+
+A real finding was sitting inside the most boring bucket on the old page.
+
+---
+
+## The chat
+
+**Model writes SQL; the server executes it.** The model never touches a shell.
+
+1. Model receives the schema and the question, and emits SQL.
+2. Server runs it on a `mode=ro` connection — sqlite's own read-only URI, so a
+   write fails natively and there is no bespoke keyword blocklist to sneak past —
+   with a row LIMIT.
+3. The rows are shown to the user.
+4. The model narrates **only what those rows contain**.
+
+Every sentence is pinned to a query you can see, copy and re-run. That is rule 1
+of this layer applied to the chat, and it is what keeps the LLM a narrator rather
+than a decider.
+
+**Plus read-only filesystem access to this repo**, because most of this design
+session's answers came from reading `s3_classify.py` and `platforms.py`, not from
+querying. Server-mediated, scoped to the repo root, denying `.env*` and any path
+escaping the root, with a size cap.
+
+Invocation: `claude -p <prompt> --model sonnet --output-format json`, whose
+envelope carries `result` as a string of JSON. **Do not build on the model
+returning parseable JSON** — stage 5 uses exactly this path and fails on 100% of
+records (1,025 of 1,025 in 08-16) with `could not parse LLM output after retry`,
+while the envelope itself is fine. Extract defensively.
+
+Cost floor: a trivial call measured at **$0.08**, driven by ~37k tokens of cached
+system-prompt overhead per invocation. Every chat turn carries it.
+
+---
+
+## Boundaries — do not violate these to make a story pass
+
+- **Detection only.** This layer has **no network path at all**. It opens no
+  socket to any target, resolver or registry. `test_no_network_at_import` and
+  `test_detection_only` keep applying unchanged.
+- **Never provision to confirm.** `CLAUDE.md`: *"NEVER register, claim, purchase,
+  or provision any domain, bucket, app, or provider resource — not even in a test
+  to 'confirm' a finding."* This came up concretely — the only way to observe
+  what an unclaimed `zeabur.app` / `koyeb.app` slot returns is to claim one and
+  release it. Both sessions ruled it out pre-emptively; **nobody proposed it**,
+  and it should be refused on sight rather than re-argued.
+- **Snapshots are immutable.** `a-w` including the directory, and `SHA256SUMS`
+  must keep verifying. The only path ever opened for writing is under
+  `analysis-db/`.
+- **The LLM is a narrator, never a decider.**
+- **A table that claims to partition must sum to its denominator, or the render
+  fails** — loudly, naming the table and the gap.
+- **The query is attached to the number**, always, in a collapsed `<details>`.
+- **Absent-by-construction must never render as a measured zero or an `UNKNOWN`
+  bar.** Availability is a property of the **column × arm**, not the arm alone.
+  This is how a scope limit gets read as a finding, and it is what the
+  `workers.dev` correction was for.
+
+---
+
+## Testing
+
+Offline, against fixtures under `tests/fixtures/`. `snapshots/` is gitignored and
+machine-local, so the real census cannot be test data. A test that makes a live
+network call, spawns `claude`, or sleeps on real time is a defect — inject the
+DB path, the LLM function and the clock.
+
+**The derivations are tested as values, not as HTML.** The previous layer's
+tests pinned the T-J cohort predicate — which needed two independent derivations
+and a disagreement to get right — by asserting a label string appeared in
+rendered HTML. Of ~142 analysis tests, roughly 125 assert on markup and ~17 on
+numbers. When the derivations are ported here, **the value assertions come with
+them and the HTML assertions do not.**
+
+---
+
+## Upstream dependencies
+
+Neither blocks this branch; both improve it when they land.
+
+| from | what | status |
+|---|---|---|
+| running pipeline | `checked_at` per record in `04_verdicts.json` and `watch/<date>.json` | in progress |
+| running pipeline | `provenance` field + takeoverable count split by it | agreed |
+| running pipeline | stage 4 de-gated (`host_dark_reason` excludes the classic subdomain takeover — 243 body-confirmable names skipped against 2 evaluated) | decided upstream |
+| running pipeline | `platforms.json` refresh — 10 of 24 uncovered zones landed as `confirmation='manual'`; `icontainer.run` deliberately left uncovered rather than misattributed | partly landed (`a210969`) |
+
+---
+
+## Stories
+
+`analysis/` on `main` currently holds only `hosting.py` and `censys_seed.py` —
+the two one-shot scripts whose mis-imported domain-takeover zone list caused the
+"12 names / 0 open" figure. They are deleted by D01, which also ports the
+corrected zone data. The loader, classifier and derivations are ported from
+`feat/analysis-dashboard` **in single-DB form**; there is no migration here
+because there is nothing on this branch to migrate.
+
+| id | story |
+|---|---|
+| **D01** | `analysis/` package + single-DB loader — all snapshots into `analysis-db/census.sqlite` with `snapshot`+`arm` columns, WAL, per-snapshot reload by `DELETE`+`INSERT`, `SHA256SUMS` verified, missing-key error / unknown-key note. Deletes `hosting.py` + `censys_seed.py`. `.gitignore` in the same commit |
+| **D02** | `classify.py` ported — `domain_class` / `hosting_class` / `paas_zone`, vendored data only, no file read outside this repo |
+| **D03** | `inventory` view — dedup by `ROW_NUMBER()`, `sources` unioned, `kind=ip` flagged, both grains available |
+| **D04** | Derived columns — `mcp_confidence`, `access`, `last_seen_live`, `last_seen_source` with reason codes; partitions asserted to sum |
+| **D05** | `sql.py` — read-only query path via `mode=ro` URI, row cap, table formatter |
+| **D06** | Ported derivations as named query functions, with the ~17 value assertions moved onto them directly |
+| **D07** | `serve` — stdlib `http.server` on `127.0.0.1`, routing, static assets inline, snapshot-set banner |
+| **D08** | Funnel screen — counts only, per-run composition strips, both grains, narrow/wide dark |
+| **D09** | Targets table — filters, URL-encoded state, host/port expand |
+| **D10** | Card renderer — findings-led headings, hierarchy, partition assertion, SQL in `<details>`, follow-up links |
+| **D11** | Runs screen — composition, per-run funnels, no trends |
+| **D12** | Comparability-gated diff + the not-comparable bucket with reasons |
+| **D13** | Retracted-verdict treatment (`demografix.proxy` case) |
+| **D14** | `watch/<date>.json` reader — coverage headline, single takeoverable count, provenance filter, caveat |
+| **D15** | Chat — SQL loop, read-only execution, rows shown, defensive output parsing |
+| **D16** | Chat filesystem reads — repo-scoped, `.env*` denied, no escaping root, size cap |
+| **D17** | Follow-up questions wired to pre-seed the chat |
