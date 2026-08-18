@@ -1,0 +1,188 @@
+"""watch.py re-checks known MCP names for takeoverability, DNS + RDAP only.
+
+Offline by construction: the resolver and the HTTP client are both injected,
+and the snapshot/watch directories are redirected into tmp_path.
+"""
+import asyncio
+import json
+import os
+
+import pytest
+
+import watch
+
+CONTACT = "you@example.org"
+BOOTSTRAP = {"services": [[["com"], ["https://rdap.example-registry.com"]]]}
+
+
+class FakeResponse:
+    def __init__(self, status_code, content=b""):
+        self.status_code = status_code
+        self.content = content
+
+
+class FakeClient:
+    """plan: {url: FakeResponse}. Raises loudly on any unplanned GET, which is
+    how a test notices the watcher started touching hosts it has no business
+    touching."""
+
+    def __init__(self, plan):
+        self._plan = plan
+        self.calls = []
+
+    async def get(self, url, headers=None):
+        self.calls.append(url)
+        return self._plan[url]
+
+
+class FakeResolver:
+    """plan: {host: dns dict}. resolve_host is bypassed entirely."""
+
+    def __init__(self, plan):
+        self.plan = plan
+
+
+async def _fake_resolve_host(host, resolver, sleep_fn):
+    return resolver.plan[host]
+
+
+def _snapshot(root, name, targets, states):
+    d = os.path.join(root, name)
+    os.makedirs(d)
+    with open(os.path.join(d, "01_seed.json"), "w") as f:
+        json.dump({"targets": targets}, f)
+    with open(os.path.join(d, "03_state.json"), "w") as f:
+        json.dump(states, f)
+
+
+def _census(root):
+    """Two snapshots that between them cover every selection rule: an MCP name,
+    a non-MCP name, a duplicate across snapshots, an IP authority whose real
+    name is only in aliases, and a name on a target that no seed row matches.
+    """
+    _snapshot(root, "2026-01-01-alpha", [
+        {"target_id": "live.example:443", "authority": "live.example",
+         "port": 443, "sources": [{"source": "censys_web"}]},
+        {"target_id": "gone.example:443", "authority": "gone.example",
+         "port": 443, "sources": [{"source": "censys_web"}]},
+        {"target_id": "notmcp.example:443", "authority": "notmcp.example",
+         "port": 443, "sources": [{"source": "censys_web"}]},
+    ], [
+        {"target_id": "live.example:443", "mcp_state": "MCP_OPEN"},
+        {"target_id": "gone.example:443", "mcp_state": "MCP_AUTH_PROTECTED"},
+        {"target_id": "notmcp.example:443", "mcp_state": "NOT_MCP_UNVERIFIED"},
+    ])
+    _snapshot(root, "2026-01-02-beta", [
+        # The host arm's shape: authority is the IP, and the buyable name is
+        # only ever in aliases.
+        {"target_id": "203.0.113.7:443", "authority": "203.0.113.7",
+         "aliases": ["vhost.example"], "port": 443,
+         "sources": [{"source": "shodan"}]},
+        # Same name as alpha - watched once, credited to both snapshots.
+        {"target_id": "gone.example:443", "authority": "gone.example",
+         "port": 443, "sources": [{"source": "shodan"}]},
+    ], [
+        {"target_id": "203.0.113.7:443", "mcp_state": "MCP_OPEN"},
+        {"target_id": "gone.example:443", "mcp_state": "MCP_OPEN"},
+        {"target_id": "orphan.example:443", "mcp_state": "MCP_OPEN"},
+    ])
+
+
+DNS_OK = {"status": "OK", "a": ["203.0.113.10"], "aaaa": [], "cname_chain": []}
+DNS_GONE = {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []}
+
+
+def _run(tmp_path, monkeypatch, dns_plan, http_plan):
+    monkeypatch.setattr(watch, "resolve_host", _fake_resolve_host)
+    monkeypatch.setenv("DARKHOSTS_SNAPSHOT_DIR", str(tmp_path / "snapshots"))
+    monkeypatch.setenv("DARKHOSTS_WATCH_DIR", str(tmp_path / "watch"))
+    client = FakeClient(http_plan)
+    asyncio.run(watch.main(CONTACT, progress=False, resolver=FakeResolver(dns_plan),
+                           client=client, rdap_bootstrap=BOOTSTRAP))
+    written = sorted((tmp_path / "watch").glob("*.json"))
+    return json.load(open(written[-1])), client
+
+
+def test_selects_every_mcp_name_and_no_others(tmp_path):
+    _census(str(tmp_path / "snapshots"))
+    names = watch.mcp_names(str(tmp_path / "snapshots"))
+    # notmcp.example was never MCP; the bare IP is not a buyable name; the
+    # orphan state row has no seed target so there is no name to take.
+    assert sorted(names) == ["gone.example", "live.example", "vhost.example"]
+    # A name seen twice is watched once, but keeps both provenances.
+    assert names["gone.example"] == ["2026-01-01-alpha", "2026-01-02-beta"]
+
+
+def test_flags_the_dark_name_and_leaves_the_live_one_alone(tmp_path, monkeypatch):
+    _census(str(tmp_path / "snapshots"))
+    dns_plan = {"live.example": DNS_OK, "vhost.example": DNS_OK,
+                "gone.example": DNS_GONE}
+    # gone.example is a .example name, and only .com is in BOOTSTRAP, so a
+    # registrable-domain lookup would go INCONCLUSIVE. Point it at .com instead.
+    monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
+                        lambda host: "gone.com")
+    run, client = _run(tmp_path, monkeypatch, dns_plan,
+                       {"https://rdap.example-registry.com/domain/gone.com":
+                        FakeResponse(404)})
+
+    assert run["names_watched"] == 3
+    assert run["dark"] == 1
+    assert [r["host"] for r in run["takeoverable"]] == ["gone.example"]
+    assert run["takeoverable"][0]["verdict"]["method"] == "RDAP_UNREGISTERED"
+    assert run["takeoverable"][0]["verdict"]["confidence"] == "high"
+    # Provenance travels with the finding - a takeoverable name is only
+    # actionable if you know which census claimed MCP was there.
+    assert run["sources"]["gone.example"] == ["2026-01-01-alpha", "2026-01-02-beta"]
+
+    # THE boundary check: the only request made was to the registry. A name
+    # that still resolves is never contacted, and neither is the dark one.
+    assert client.calls == ["https://rdap.example-registry.com/domain/gone.com"]
+
+
+def test_a_registered_dark_domain_is_not_takeoverable(tmp_path, monkeypatch):
+    _census(str(tmp_path / "snapshots"))
+    monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
+                        lambda host: "gone.com")
+    run, _ = _run(tmp_path, monkeypatch,
+                  {"live.example": DNS_OK, "vhost.example": DNS_OK,
+                   "gone.example": DNS_GONE},
+                  {"https://rdap.example-registry.com/domain/gone.com":
+                   FakeResponse(200, b"{}")})
+    assert run["takeoverable"] == []
+    # It is still reported as dark-but-judged, not dropped: the next run needs
+    # to be able to see it flip.
+    assert [r["host"] for r in run["dark_not_takeoverable"]] == ["gone.example"]
+
+
+def test_report_diffs_against_the_previous_run(tmp_path, capsys):
+    prev = {"date": "2026-01-01", "names_watched": 3, "takeoverable": [
+        {"host": "was.example", "verdict": {"takeoverable": True,
+         "method": "RDAP_UNREGISTERED", "confidence": "high"}}]}
+    cur = {"date": "2026-01-02", "names_watched": 3, "takeoverable": [
+        {"host": "now.example", "verdict": {"takeoverable": True,
+         "method": "RDAP_UNREGISTERED", "confidence": "high"}}]}
+    watch._report(cur, prev)
+    out = capsys.readouterr().out
+    assert "1 new, 1 resolved" in out
+    assert "NEW" in out and "now.example" in out
+    assert "RESOLVED" in out and "was.example" in out
+
+
+def test_a_resolver_failure_is_not_a_dark_name(tmp_path, monkeypatch):
+    """An ERROR status must not read as NXDOMAIN - a broken resolver would
+    otherwise report the entire census as newly takeoverable."""
+    _census(str(tmp_path / "snapshots"))
+
+    async def blow_up(host, resolver, sleep_fn):
+        raise OSError("resolver is down")
+
+    monkeypatch.setattr(watch, "resolve_host", blow_up)
+    monkeypatch.setenv("DARKHOSTS_SNAPSHOT_DIR", str(tmp_path / "snapshots"))
+    monkeypatch.setenv("DARKHOSTS_WATCH_DIR", str(tmp_path / "watch"))
+    client = FakeClient({})
+    asyncio.run(watch.main(CONTACT, progress=False, resolver=FakeResolver({}),
+                           client=client, rdap_bootstrap=BOOTSTRAP))
+    run = json.load(open(sorted((tmp_path / "watch").glob("*.json"))[-1]))
+    assert run["dark"] == 0
+    assert run["takeoverable"] == []
+    assert client.calls == []

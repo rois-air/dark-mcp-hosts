@@ -21,3 +21,6 @@ snapshots/
 # single seed arm). Ignored for the same reason data/ and out/ are - real host names.
 smoke-run/
 runs/
+
+# Watch runs are census output, same as snapshots - they do not travel with the code.
+watch/
