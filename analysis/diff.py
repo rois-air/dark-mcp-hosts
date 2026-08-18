@@ -1,0 +1,161 @@
+"""D12: comparability-gated cross-run diff (mockup.html #runs, second card).
+
+A state difference between two runs has at least three causes and the raw
+record distinguishes none of them (DASHBOARD.md, measured on the real
+census: of 116 `NOT_MCP_UNVERIFIED -> MCP_AUTH_PROTECTED` transitions, 114
+probed a *different set of paths* in the two runs). `s3_classify.py` is
+byte-identical across every loaded run, but `s2_probe.py`'s lane width has
+changed between runs, which changes whether a probe *lands* at all - so an
+ungated diff table would publish measurement artefacts as findings.
+
+The gate: a target enters the CHANGED bucket only if it reached HTTP in
+BOTH runs (`liveness == 'HTTP_OK'`) AND at least one probed path is common
+to both. Everything else is NOT COMPARABLE, with the reason named -
+`PROBE_DID_NOT_LAND` (a probe never reached HTTP in one of the two runs) or
+`NO_SHARED_PATH` (both reached HTTP, but on disjoint URL sets). Both
+buckets are always reported, never collapsed away, and their counts sum
+exactly to the number of targets present in both runs whose `mcp_state`
+differs - a target whose state is unchanged, or that exists in only one of
+the two runs, is out of scope for this card entirely.
+
+stdlib only: html + sqlite3 (via the connection given). No file I/O, no
+network.
+"""
+import html as html_lib
+
+PROBE_DID_NOT_LAND = "PROBE_DID_NOT_LAND"
+NO_SHARED_PATH = "NO_SHARED_PATH"
+
+_REASON_GLOSS = {
+    PROBE_DID_NOT_LAND: "one run never reached HTTP; lane width changed between runs",
+    NO_SHARED_PATH: "the two runs probed disjoint URL sets on the same host",
+}
+
+
+def _e(value):
+    return html_lib.escape(str(value)) if value is not None else ""
+
+
+# --- data -----------------------------------------------------------------
+
+DIFF_TARGETS_SQL = (
+    "SELECT a.target_id, a.host, a.port, a.mcp_state, b.mcp_state, "
+    "a.liveness, b.liveness FROM state a JOIN state b ON a.target_id = b.target_id "
+    "WHERE a.snapshot = ? AND b.snapshot = ? AND a.mcp_state <> b.mcp_state"
+)
+HTTP_PATHS_SQL = (
+    "SELECT DISTINCT target_id, path FROM captures "
+    "WHERE snapshot = ? AND layer_reached = 'http' AND path IS NOT NULL"
+)
+
+
+def _http_paths_by_target(conn, snapshot):
+    paths = {}
+    for target_id, path in conn.execute(HTTP_PATHS_SQL, (snapshot,)).fetchall():
+        paths.setdefault(target_id, set()).add(path)
+    return paths
+
+
+def state_diff(conn, snap_a, snap_b):
+    """{"changed": [...], "not_comparable": [...]} for every target_id whose
+    `mcp_state` differs between `snap_a` and `snap_b` - each a dict with
+    target_id/host/port/state_a/state_b (+`reason` on the not_comparable
+    ones). The two lists' lengths always sum to the count of state-differing
+    targets present in both runs; nothing else is in scope for this card."""
+    paths_a = _http_paths_by_target(conn, snap_a)
+    paths_b = _http_paths_by_target(conn, snap_b)
+    changed, not_comparable = [], []
+    for target_id, host, port, state_a, state_b, live_a, live_b in conn.execute(
+        DIFF_TARGETS_SQL, (snap_a, snap_b)
+    ).fetchall():
+        row = {
+            "target_id": target_id, "host": host, "port": port,
+            "state_a": state_a, "state_b": state_b,
+        }
+        if live_a != "HTTP_OK" or live_b != "HTTP_OK":
+            not_comparable.append({**row, "reason": PROBE_DID_NOT_LAND})
+        elif not (paths_a.get(target_id, set()) & paths_b.get(target_id, set())):
+            not_comparable.append({**row, "reason": NO_SHARED_PATH})
+        else:
+            changed.append(row)
+    return {"changed": changed, "not_comparable": not_comparable}
+
+
+_SHARED_PAIRS_SQL = (
+    "SELECT DISTINCT a.snapshot, b.snapshot FROM seed a JOIN seed b "
+    "ON a.target_id = b.target_id WHERE a.snapshot < b.snapshot"
+)
+
+
+def snapshot_pairs_with_shared_targets(conn):
+    """Every (snap_a, snap_b) pair, sorted, that shares at least one
+    target_id in `seed` - the only pairs worth diffing at all. A pair with
+    zero shared targets (most pairs in this census - DASHBOARD.md: the runs
+    are near-disjoint populations) would produce an empty, meaningless card."""
+    return sorted(conn.execute(_SHARED_PAIRS_SQL).fetchall())
+
+
+CODE_COMMIT_SQL = "SELECT snapshot, value FROM provenance WHERE kind='manifest' AND key='code_commit'"
+
+
+# --- rendering --------------------------------------------------------------
+
+def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None):
+    diff = state_diff(conn, snap_a, snap_b)
+    changed, not_comparable = diff["changed"], diff["not_comparable"]
+    total = len(changed) + len(not_comparable)
+    if total == 0:
+        return ""
+
+    by_reason = {}
+    for row in not_comparable:
+        by_reason[row["reason"]] = by_reason.get(row["reason"], 0) + 1
+
+    rows_html = [
+        f'<tr><td><b>Changed</b> — comparable</td><td class="n">{len(changed)}</td>'
+        '<td class="gloss">probe reached HTTP in both runs, &ge;1 shared path</td></tr>'
+    ]
+    for reason in (PROBE_DID_NOT_LAND, NO_SHARED_PATH):
+        n = by_reason.get(reason, 0)
+        rows_html.append(
+            f'<tr><td>Not comparable — <code>{_e(reason)}</code></td>'
+            f'<td class="n">{n}</td><td class="gloss">{_REASON_GLOSS[reason]}</td></tr>'
+        )
+
+    commit_a_txt = _e(commit_a) if commit_a else "ABSENT"
+    commit_b_txt = _e(commit_b) if commit_b else "ABSENT"
+
+    return (
+        '<div class="card">'
+        f"<h3>{total} targets changed state between {_e(snap_a)} and {_e(snap_b)} "
+        f"— but only {len(changed)} of them are comparable at all</h3>"
+        '<p class="means">A difference between two runs has at least three causes and '
+        "the record distinguishes none of them, so a target enters the changed table "
+        "only if the probe landed in both runs and at least one probed path was common "
+        "to both.</p>"
+        f'<table><thead><tr><th>Bucket</th><th class="n">Targets</th><th>Why</th></tr></thead>'
+        f"<tbody>{''.join(rows_html)}</tbody>"
+        f'<tfoot><tr><td>Seen in both runs, state differs</td><td class="n">{total}</td><td></td></tr></tfoot>'
+        "</table>"
+        '<div class="caveat"><b>A state difference here is a candidate for real change, '
+        "not a finding of one.</b> The classifier (<code>s3_classify.py</code>) is "
+        "byte-identical across every loaded run, but the prober's own lane width can "
+        f"change between code commits — {_e(snap_a)} ran <code>{commit_a_txt}</code>, "
+        f"{_e(snap_b)} ran <code>{commit_b_txt}</code> — which changes whether a probe "
+        "<em>lands</em>, not whether the world changed. Ungated, this table would "
+        "publish measurement artefacts as findings.</div>"
+        "<details><summary>show the query</summary><pre>"
+        f"{_e(DIFF_TARGETS_SQL)}</pre></details>"
+        "</div>"
+    )
+
+
+def render_diff_cards_html(conn):
+    """One diff card per pair of loaded snapshots that shares at least one
+    target_id, in snapshot order. A pair whose diff comes up empty (no
+    state-differing shared target) renders no card at all."""
+    commits = dict(conn.execute(CODE_COMMIT_SQL).fetchall())
+    return "".join(
+        render_diff_card_html(conn, a, b, commits.get(a), commits.get(b))
+        for a, b in snapshot_pairs_with_shared_targets(conn)
+    )

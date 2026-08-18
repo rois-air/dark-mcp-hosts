@@ -1,0 +1,50 @@
+[
+  {
+    "target_id": "changed-comparable.example:443",
+    "authority": "changed-comparable.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [{"source": "shodan", "observed_at": "2026-07-01T00:00:00Z", "evidence": "medium: banner session-id leak", "query": "port:443 mcp-session-id"}],
+    "meta": {},
+    "ssl": null
+  },
+  {
+    "target_id": "changed-notland.example:443",
+    "authority": "changed-notland.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [{"source": "shodan", "observed_at": "2026-07-01T00:00:00Z", "evidence": "medium: banner session-id leak", "query": "port:443 mcp-session-id"}],
+    "meta": {},
+    "ssl": null
+  },
+  {
+    "target_id": "changed-nopath.example:443",
+    "authority": "changed-nopath.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [{"source": "shodan", "observed_at": "2026-07-01T00:00:00Z", "evidence": "medium: banner session-id leak", "query": "port:443 mcp-session-id"}],
+    "meta": {},
+    "ssl": null
+  },
+  {
+    "target_id": "unchanged.example:443",
+    "authority": "unchanged.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [{"source": "shodan", "observed_at": "2026-07-01T00:00:00Z", "evidence": "medium: banner session-id leak", "query": "port:443 mcp-session-id"}],
+    "meta": {},
+    "ssl": null
+  }
+]

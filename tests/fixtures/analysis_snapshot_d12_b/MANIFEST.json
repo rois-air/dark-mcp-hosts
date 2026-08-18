@@ -1,0 +1,13 @@
+{
+  "snapshot": "analysis_snapshot_d12_b",
+  "taken_at": "2026-08-01",
+  "why": "Synthetic fixture for D12's comparability-gated diff - run B of a shared-target pair (.example hostnames).",
+  "code_commit": "2222222222222222222222222222222222222222",
+  "code_commit_subject": "fixture: analysis diff run B",
+  "stages_run": [1, 2, 3, 4],
+  "seed": {
+    "sources": ["shodan"],
+    "targets": 4,
+    "source_counts": {"shodan": 4}
+  }
+}
