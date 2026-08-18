@@ -183,7 +183,10 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
         }, rdap_status
 
     body_platform = None
-    if cname_platform and cname_platform["vulnerable"] and cname_platform["confirmation"] == "body":
+    if (dark_reason is not None and cname_platform and cname_platform["vulnerable"]
+            and cname_platform["confirmation"] == "body"):
+        # Dark lane only. On a name that still RESOLVES this request cannot
+        # answer the question - see the resolving branch below.
         body = await _confirm_body(client, final_target, contact, bucket, throttle)
         if body:
             body_platform, _snippet = match_body(body)
@@ -191,21 +194,31 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
     if cname_platform:
         both_match = body_platform is not None and body_platform["platform"] == cname_platform["platform"]
         if dark_reason is None:
-            # THE de-gate correctness rule. A claimed Vercel app and an abandoned
-            # one carry the SAME CNAME, so the pattern proves nothing on a name
-            # that still resolves — only the platform's own "no such deployment"
-            # page tells them apart. Returning cname_platform["vulnerable"] here,
-            # as the dark lane does, would have marked all 243 body-lane names
-            # takeoverable on day one.
+            # A resolving name on a platform pattern CANNOT be judged from here,
+            # and this branch used to claim otherwise.
+            #
+            # The reasoning was right: a claimed Vercel app and an abandoned one
+            # carry the same CNAME, so only the platform's "no such deployment"
+            # page separates them. The implementation then asked the platform
+            # about the WRONG NAME. docs.x.com, docs.attio.com, www.ninjachat.ai
+            # and mcp.law.ai all CNAME to the one host cname.vercel-dns.com, so
+            # _confirm_body fetched that same URL for each; Vercel has no project
+            # bound to that literal hostname and answers "The deployment could
+            # not be found on Vercel" every time. The fingerprint matched, and
+            # 128 live claimed sites - Notion's and X's developer docs among
+            # them - were published as takeoverable at HIGH confidence.
+            #
+            # The input never depended on the name under test, so the check was
+            # a constant wearing a conditional's clothes. Confirming it properly
+            # means a GET to the name under test, carrying its own Host header -
+            # a live third-party host, outside "one GET per dark candidate". So
+            # this lane surfaces candidates for review and asserts nothing.
             return {
-                "takeoverable": both_match,
+                "takeoverable": False,
                 "method": "PROVIDER_FINGERPRINT",
                 "platform": cname_platform["platform"],
-                "confidence": "high" if both_match else "low",
-                # Vulnerable but unconfirmable from here: say so instead of
-                # implying a clean negative.
-                "review": (not both_match and cname_platform["vulnerable"]
-                           and cname_platform["confirmation"] != "body"),
+                "confidence": "low",
+                "review": bool(cname_platform["vulnerable"]),
             }, rdap_status
         nxdomain_confirmed = (
             cname_platform["confirmation"] == "target_nxdomain"

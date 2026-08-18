@@ -260,3 +260,19 @@ def test_a_resolver_failure_is_not_a_dark_name(tmp_path, monkeypatch):
     assert run["names_judged"] == 0
     assert run["takeoverable"] == []
     assert client.calls == []
+
+
+def test_a_second_run_today_does_not_eat_this_mornings_baseline(tmp_path, monkeypatch):
+    """The diff is the product, and the previous run is the only thing to diff
+    against. A same-day re-run overwrote `<date>.json` once and destroyed it."""
+    _census(str(tmp_path / "snapshots"))
+    monkeypatch.setattr(watch.s4_takeover, "_registrable_domain", lambda host: "gone.com")
+    dns_plan = {"live.example": DNS_OK, "vhost.example": DNS_OK,
+                "gone.example": DNS_GONE, "dark.example": DNS_OK}
+    http_plan = {"https://rdap.example-registry.com/domain/gone.com": FakeResponse(404)}
+    _run(tmp_path, monkeypatch, dns_plan, http_plan)
+    _run(tmp_path, monkeypatch, dns_plan, http_plan)
+    written = sorted((tmp_path / "watch").glob("*.json"))
+    assert len(written) == 2, [p.name for p in written]
+    # The bare date must sort first, so _previous picks the later run.
+    assert written[0].name.count("T") == 0 and "T" in written[1].name

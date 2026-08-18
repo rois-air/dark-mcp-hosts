@@ -76,34 +76,50 @@ def _run(tmp_path, client, **kw):
     return read_stage(str(out))
 
 
-def test_live_name_with_unclaimed_platform_slot_is_takeoverable(tmp_path):
-    _setup(tmp_path, "app.example.com", _live_cname("app.example.com", "ghost.vercel.app"))
-    client = FakeClient({"https://ghost.vercel.app/": FakeResponse(404, VERCEL_UNCLAIMED)})
+def test_a_live_platform_name_is_surfaced_for_review_not_asserted(tmp_path):
+    """These two tests used to assert the opposite, and passed, because the
+    fixture picked a PER-TENANT cname (`ghost.vercel.app`) - the one shape where
+    fetching the CNAME target is meaningful. Real Vercel custom domains almost
+    all point at the SHARED `cname.vercel-dns.com`, where the same fetch returns
+    "deployment could not be found" for claimed and abandoned names alike. The
+    invented data was right for a reason nobody stated, and production was the
+    other shape 128 times over.
+
+    A resolving name now yields a review candidate and no claim.
+    """
+    _setup(tmp_path, "app.example.com",
+           _live_cname("app.example.com", "cname.vercel-dns.com"))
+    client = FakeClient({})   # unplanned GETs raise, which is the assertion
     rows = _run(tmp_path, client, degate=True)
 
     assert len(rows) == 1
     assert rows[0]["verdict"] == {
-        "takeoverable": True, "method": "PROVIDER_FINGERPRINT",
-        "platform": "Vercel", "confidence": "high", "review": False}
+        "takeoverable": False, "method": "PROVIDER_FINGERPRINT",
+        "platform": "Vercel", "confidence": "low", "review": True}
     # RDAP must NOT have been asked: the name resolves, so its apex is
     # registered by construction and a lookup is a wasted third-party request.
     assert rows[0]["rdap_status"] == rdap.NOT_APPLICABLE
-    assert client.calls == ["https://ghost.vercel.app/"]
     assert rows[0]["resolution_status"] == "RESOLVES"
+    # And no body request either: it could only ever have said one thing.
+    assert client.calls == []
 
 
-def test_live_name_with_a_CLAIMED_slot_is_not_takeoverable(tmp_path):
-    """The whole de-gate hinges on this. Same CNAME, same pattern match, but the
-    app is running - so it is somebody's, and we must say so."""
-    _setup(tmp_path, "app.example.com", _live_cname("app.example.com", "busy.vercel.app"))
-    client = FakeClient({"https://busy.vercel.app/": FakeResponse(200, VERCEL_CLAIMED)})
+def test_the_body_lane_still_confirms_a_DARK_name(tmp_path):
+    """The lane is not dead - on a dangling CNAME the target genuinely is the
+    unclaimed slot, so the fingerprint means what it says. Only the resolving
+    lane lost its claim."""
+    dns = {"status": "NXDOMAIN", "a": [], "aaaa": [],
+           "cname_chain": ["ghost.vercel.app"]}
+    _setup(tmp_path, "app.example.com", dns)
+    client = FakeClient({"https://ghost.vercel.app/": FakeResponse(404, VERCEL_UNCLAIMED)})
     rows = _run(tmp_path, client, degate=True)
 
-    assert rows[0]["verdict"]["takeoverable"] is False
-    assert rows[0]["verdict"]["confidence"] == "low"
-    # confirmation is 'body' and the body answered, so this is a clean negative,
-    # not an unresolved question - it must not be queued for review.
-    assert rows[0]["verdict"]["review"] is False
+    assert rows[0]["verdict"]["takeoverable"] is True
+    assert rows[0]["verdict"]["confidence"] == "high"
+    # RDAP first (the name is dark, so its registration is a live question),
+    # then the one body confirmation.
+    assert client.calls == ["https://rdap.example-registry.com/domain/example.com",
+                            "https://ghost.vercel.app/"]
 
 
 def test_degate_off_leaves_the_live_name_alone(tmp_path):
@@ -231,3 +247,34 @@ def test_bootstrap_failure_is_not_cached(tmp_path):
     got = asyncio.run(rdap.lookup("example.com", client, CONTACT, cache=cache))
     assert got == rdap.INCONCLUSIVE
     assert cache.entries == {}
+
+
+def test_a_resolving_platform_name_is_never_claimed_takeoverable(monkeypatch):
+    """The false-positive regression, in one assertion.
+
+    128 live claimed sites were published as takeoverable at high confidence
+    because _confirm_body fetched the CNAME TARGET (cname.vercel-dns.com),
+    which answers "deployment could not be found" for everyone. Here the body
+    lane is rigged to return that exact fingerprint - the worst case - and the
+    verdict must still refuse to assert.
+    """
+    async def go():
+        calls = []
+
+        async def spy(client, host, contact, bucket, throttle=None):
+            calls.append(host)
+            return "The deployment could not be found on Vercel"
+
+        monkeypatch.setattr(s4_takeover, "_confirm_body", spy)
+        dns_live_on_vercel = {"status": "OK", "a": ["203.0.113.10"], "aaaa": [],
+                              "cname_chain": ["cname.vercel-dns.com"]}
+        verdict, rdap_status = await s4_takeover._build_verdict_for_host(
+            "claimed.example", dns_live_on_vercel, None, None, CONTACT, None, {})
+        assert verdict["takeoverable"] is False
+        assert verdict["confidence"] == "low"
+        assert verdict["review"] is True   # surfaced, not asserted
+        assert rdap_status == rdap.NOT_APPLICABLE
+        # And the request that could only ever say one thing is not made at all.
+        assert calls == []
+
+    asyncio.run(go())

@@ -267,7 +267,14 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
         "takeoverable_by_provenance": dict(
             Counter(r["provenance"] for r in took).most_common()),
     }
+    # A second run on the same day must not overwrite the first: that is the
+    # baseline the diff is computed against, and today's run silently ate it
+    # once already. `T<time>` sorts after the bare date, so _previous still
+    # picks the genuinely most recent run.
     out_path = os.path.join(watch_dir, f"{current['date']}.json")
+    if os.path.exists(out_path):
+        stamp = datetime.datetime.now().strftime("T%H%M%S")
+        out_path = os.path.join(watch_dir, f"{current['date']}{stamp}.json")
     previous = _previous(watch_dir, out_path)
     write_stage(out_path, current)
     _report(current, previous)
