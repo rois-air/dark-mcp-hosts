@@ -1,0 +1,135 @@
+[
+  {
+    "aliases": [],
+    "authority": "open1.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "open1.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "gated1.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "gated1.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "azure1.azurecontainerapps.io",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "azure1.azurecontainerapps.io:443"
+  },
+  {
+    "aliases": [],
+    "authority": "notmcp-low.example.com",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "notmcp-low.example.com:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dark-narrow.example.com",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dark-narrow.example.com:443"
+  },
+  {
+    "aliases": [],
+    "authority": "203.0.113.77",
+    "connect_ips": [],
+    "kind": "ip",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "203.0.113.77:443"
+  },
+  {
+    "aliases": [],
+    "authority": "custom1.example.org",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "custom1.example.org:443"
+  }
+]

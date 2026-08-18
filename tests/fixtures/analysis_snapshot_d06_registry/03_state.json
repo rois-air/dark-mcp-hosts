@@ -1,0 +1,149 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "open1.workers.dev",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "open1.workers.dev:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "gated1.workers.dev",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_AUTH_PROTECTED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "gated1.workers.dev:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "azure1.azurecontainerapps.io",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "azure1.azurecontainerapps.io:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "notmcp-low.example.com",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "notmcp-low.example.com:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "dark-narrow.example.com",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "dark-narrow.example.com:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "203.0.113.77",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "203.0.113.77:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "custom1.example.org",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "custom1.example.org:443"
+  }
+]

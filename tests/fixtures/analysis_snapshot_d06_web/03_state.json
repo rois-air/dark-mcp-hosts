@@ -1,0 +1,128 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "azure2.azurecontainerapps.io",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_AUTH_PROTECTED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "azure2.azurecontainerapps.io:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "notmcp-medium.example.net",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "notmcp-medium.example.net:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "dark-wide.example.io",
+    "liveness": "DEAD_A_RECORD",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "DEAD_A_RECORD",
+    "target_id": "dark-wide.example.io:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "dyndns1.example.duckdns.org",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "dyndns1.example.duckdns.org:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "rdns1.ec2-1-2-3-4.compute.amazonaws.com",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "rdns1.ec2-1-2-3-4.compute.amazonaws.com:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D06 fixture row"
+    },
+    "framework": null,
+    "host": "multisrc-notmcp.example.net",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "multisrc-notmcp.example.net:443"
+  }
+]

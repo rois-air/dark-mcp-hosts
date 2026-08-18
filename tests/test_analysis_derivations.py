@@ -1,0 +1,142 @@
+import ast
+import os
+import sqlite3
+
+import pytest
+
+from analysis import classify, derivations, derive, inventory, load, sql
+
+HERE = os.path.dirname(__file__)
+FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
+FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_REGISTRY, path)
+    load.load_snapshot(FIXTURE_WEB, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        derive.ensure_view(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+@pytest.fixture
+def conn(db_path):
+    c = sqlite3.connect(db_path)
+    yield c
+    c.close()
+
+
+def _assert_reproduces_via_d05(card, db_path):
+    result = sql.run_sql(card.sql, db_path=db_path)
+    assert result.columns == card.columns
+    assert list(result.rows) == list(card.rows)
+
+
+# --- evidence_tier_by_target -------------------------------------------------
+
+def test_evidence_tiers_sum_exactly_to_not_mcp_unverified_count(conn, db_path):
+    card = derivations.evidence_tier_by_target(conn)
+    total_not_mcp_unverified = conn.execute(
+        "SELECT count(*) FROM inventory WHERE mcp_state = 'NOT_MCP_UNVERIFIED'"
+    ).fetchone()[0]
+    assert sum(targets for _, targets in card.rows) == total_not_mcp_unverified
+    _assert_reproduces_via_d05(card, db_path)
+
+
+def test_multi_source_target_counted_once_at_its_highest_tier(conn):
+    # multisrc-notmcp.example.net carries a low-tier AND a high-tier source
+    # on the same row - it must land in 'high' only, never inflate 'low' too.
+    by_tier = dict(derivations.evidence_tier_by_target(conn).rows)
+    assert by_tier == {"low": 1, "medium": 1, "high": 1}
+
+
+# --- domain_shape -------------------------------------------------------------
+
+def test_domain_shape_partitions_the_distinct_hostnames(conn, db_path):
+    card = derivations.domain_shape(conn)
+    total_hostnames = conn.execute("SELECT count(DISTINCT host) FROM inventory").fetchone()[0]
+    assert sum(hostnames for _, hostnames in card.rows) == total_hostnames
+    _assert_reproduces_via_d05(card, db_path)
+
+
+def test_domain_shape_buckets_match_the_fixture_by_construction(conn):
+    by_class = dict(derivations.domain_shape(conn).rows)
+    assert by_class == {
+        "CUSTOM_DOMAIN": 6, "PAAS_TENANT": 4, "DYNAMIC_DNS": 1,
+        "IP_LITERAL": 1, "PROVIDER_RDNS": 1,
+    }
+
+
+# --- paas_zone_by_watchlist ---------------------------------------------------
+
+def test_zero_row_watchlist_zone_appears_with_a_reason(conn):
+    rows = {row[0]: row[1:] for row in derivations.paas_zone_by_watchlist(conn).rows}
+    assert "deno.dev" in rows
+    probed, mcp_present, open_count, seen_by = rows["deno.dev"]
+    assert probed == 0
+    assert seen_by == "not seeded by any arm"
+
+
+def test_every_watchlist_zone_renders_even_at_zero(conn):
+    zones_rendered = {row[0] for row in derivations.paas_zone_by_watchlist(conn).rows}
+    assert zones_rendered == classify.ZONE_WATCHLIST
+
+
+def test_zone_probed_by_one_arm_is_not_claimed_absent(conn):
+    # workers.dev is registry-only in this fixture - the corrected bug this
+    # replaces claimed a name-sourced-arm zone was absent from the whole seed.
+    rows = {row[0]: row[1:] for row in derivations.paas_zone_by_watchlist(conn).rows}
+    probed, mcp_present, open_count, seen_by = rows["workers.dev"]
+    assert probed == 2
+    assert seen_by == "registry only"
+
+
+def test_zone_seeded_by_both_arms_names_both(conn):
+    rows = {row[0]: row[1:] for row in derivations.paas_zone_by_watchlist(conn).rows}
+    probed, mcp_present, open_count, seen_by = rows["azurecontainerapps.io"]
+    assert probed == 2
+    assert mcp_present == 2
+    assert open_count == 1
+    assert "registry" in seen_by and "censys_web" in seen_by
+
+
+def test_paas_zone_watchlist_reproduces_via_d05(conn, db_path):
+    _assert_reproduces_via_d05(derivations.paas_zone_by_watchlist(conn), db_path)
+
+
+# --- dark_definitions ----------------------------------------------------------
+
+def test_dark_definitions_side_by_side(conn, db_path):
+    card = derivations.dark_definitions(conn)
+    by_def = {row[0]: row[1:] for row in card.rows}
+    assert by_def["narrow"] == (1, 1)  # dark-narrow.example.com (NO_DNS) only
+    assert by_def["wide"] == (2, 2)  # + dark-wide.example.io (DEAD_A_RECORD)
+    _assert_reproduces_via_d05(card, db_path)
+
+
+# --- source-level guard --------------------------------------------------------
+
+def test_derivations_opens_no_path_and_no_network():
+    """Source-level guard mirroring D02/D03/D04/D05's: this module is pure
+    SQL text plus connection-executing functions, no file I/O, no network
+    primitives."""
+    path = os.path.join(os.path.dirname(HERE), "analysis", "derivations.py")
+    with open(path) as f:
+        source = f.read()
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            assert name != "open", "derivations.py must not open files"
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert alias.name not in ("socket", "httpx", "requests", "urllib", "subprocess")
+        if isinstance(node, ast.ImportFrom):
+            assert node.module not in ("socket", "httpx", "requests", "urllib", "subprocess")

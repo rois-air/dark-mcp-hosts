@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D06 derivations censys_web-arm synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "censys_web": 6
+    },
+    "sources": [
+      "censys_web"
+    ],
+    "targets": 6
+  },
+  "snapshot": "analysis_snapshot_d06_web",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-12",
+  "why": "Synthetic fixture for D06's ported-derivations tests - the censys_web-arm half of the pair with analysis_snapshot_d06_registry. Scrubbed by construction (.example.net/.io hostnames plus vendored real PaaS/dynamic-dns/provider-rdns suffixes)."
+}

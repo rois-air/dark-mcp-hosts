@@ -1,0 +1,122 @@
+[
+  {
+    "aliases": [],
+    "authority": "azure2.azurecontainerapps.io",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "censys web property",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "azure2.azurecontainerapps.io:443"
+  },
+  {
+    "aliases": [],
+    "authority": "notmcp-medium.example.net",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "notmcp-medium.example.net:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dark-wide.example.io",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "censys web property",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dark-wide.example.io:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dyndns1.example.duckdns.org",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "censys web property",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dyndns1.example.duckdns.org:443"
+  },
+  {
+    "aliases": [],
+    "authority": "rdns1.ec2-1-2-3-4.compute.amazonaws.com",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "censys web property",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "rdns1.ec2-1-2-3-4.compute.amazonaws.com:443"
+  },
+  {
+    "aliases": [],
+    "authority": "multisrc-notmcp.example.net",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      },
+      {
+        "evidence": "high: censys typed endpoint_type=MCP",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "multisrc-notmcp.example.net:443"
+  }
+]

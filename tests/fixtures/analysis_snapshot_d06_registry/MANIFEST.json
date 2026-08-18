@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D06 derivations registry-arm synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "registry:official": 7
+    },
+    "sources": [
+      "registry:official"
+    ],
+    "targets": 7
+  },
+  "snapshot": "analysis_snapshot_d06_registry",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-12",
+  "why": "Synthetic fixture for D06's ported-derivations tests (evidence tier, domain shape, PAAS zone watchlist, dark definitions) - scrubbed by construction (.example/.org hostnames plus vendored real PaaS zone suffixes)."
+}
