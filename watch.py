@@ -7,9 +7,12 @@
 and returns a fixed template, so the address is never put on the wire. Do not
 write a real address into a docstring, an example, or a crontab comment.
 
-Names come from the frozen snapshots: every host whose target reached an
-MCP-present state. Each run writes watch/<date>.json and prints what changed
-since the previous run - the diff is the product, not the census.
+Names come from the frozen snapshots: every host a census saw MCP on, PLUS
+every host that already carries a stage-4 verdict. The second half is not
+optional - an already-dark name has no MCP state to be present in, so watching
+MCP-present alone drops every known takeoverable. Each run writes
+watch/<date>.json and prints what changed since the previous run - the diff is
+the product, not the census.
 
 This never contacts an MCP server. The only traffic is DNS to a resolver and
 RDAP to a registry, plus (for a CNAME already pointed at a body-confirmation
@@ -55,14 +58,32 @@ MCP_PRESENT = frozenset({
 DNS_CONCURRENCY = 50
 
 
-def mcp_names(snapshot_root):
-    """Every non-IP name that any snapshot saw MCP on -> the snapshots it came
-    from. A name is worth watching once, no matter how many censuses found it.
+def watched_names(snapshot_root):
+    """Every non-IP name worth re-checking -> the snapshots it came from.
+
+    TWO populations, because either alone is wrong:
+
+      1. Names a census saw MCP on. These were healthy then and may lapse
+         later - the "went dark since" case.
+      2. Names that already have a stage-4 verdict. These were ALREADY dark
+         when the census ran, which is why they carry a verdict at all.
+
+    Population 2 is not an extra: it is mandatory. A name that does not resolve
+    cannot be fingerprinted, so its mcp_state is UNREACHABLE and population 1
+    excludes it BY CONSTRUCTION - which silently dropped all 12 of the registry
+    arm's takeoverable names, the exact set most worth watching. Selecting on
+    MCP-present alone looks right and can never surface its own blind spot.
     """
     names = {}
+
+    def add(host, snap):
+        if host and not is_ip_literal(host):
+            names.setdefault(host.lower(), set()).add(snap)
+
     for seed_path in sorted(glob.glob(os.path.join(snapshot_root, "*", "01_seed.json"))):
-        snap = os.path.basename(os.path.dirname(seed_path))
-        state_path = os.path.join(os.path.dirname(seed_path), "03_state.json")
+        snap_dir = os.path.dirname(seed_path)
+        snap = os.path.basename(snap_dir)
+        state_path = os.path.join(snap_dir, "03_state.json")
         if not os.path.exists(state_path):
             continue
         seed = {t["target_id"]: t for t in rows(seed_path, "targets")}
@@ -76,8 +97,16 @@ def mcp_names(snapshot_root):
             # and the buyable name is only in aliases, so taking one would miss
             # exactly the names this watcher exists to catch.
             for host in [t.get("authority")] + list(t.get("aliases") or []):
-                if host and not is_ip_literal(host):
-                    names.setdefault(host.lower(), set()).add(snap)
+                add(host, snap)
+
+        # Population 2. Verdict rows exist only for names that were dark, and a
+        # name the pipeline once judged must not fall out of the watch set -
+        # losing it means losing continuity on a known finding.
+        verdicts_path = os.path.join(snap_dir, "04_verdicts.json")
+        if os.path.exists(verdicts_path):
+            for r in rows(verdicts_path, "verdicts"):
+                add(r.get("host"), snap)
+
     return {h: sorted(s) for h, s in sorted(names.items())}
 
 
@@ -153,7 +182,7 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
     # DARKHOSTS_SNAPSHOT_DIR is the same knob freeze.py uses.
     snapshot_root = os.environ.get("DARKHOSTS_SNAPSHOT_DIR") or os.path.join(repo, "snapshots")
     watch_dir = os.environ.get("DARKHOSTS_WATCH_DIR") or os.path.join(repo, "watch")
-    names = mcp_names(snapshot_root)
+    names = watched_names(snapshot_root)
     if not names:
         sys.exit("no MCP names found in snapshots/ - nothing to watch")
     if progress:

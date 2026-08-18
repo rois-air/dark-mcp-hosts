@@ -86,6 +86,20 @@ def _census(root):
         {"target_id": "gone.example:443", "mcp_state": "MCP_OPEN"},
         {"target_id": "orphan.example:443", "mcp_state": "MCP_OPEN"},
     ])
+    # A census that judged a name takeoverable. Its mcp_state is UNREACHABLE -
+    # it was already dark when probed, so it can never be MCP-present.
+    _snapshot(root, "2026-01-03-gamma", [
+        {"target_id": "dark.example:443", "authority": "dark.example",
+         "port": 443, "sources": [{"source": "registry:official"}]},
+    ], [
+        {"target_id": "dark.example:443", "mcp_state": "UNREACHABLE"},
+    ])
+    with open(os.path.join(root, "2026-01-03-gamma", "04_verdicts.json"), "w") as f:
+        json.dump([{"target_id": "dark.example:443", "host": "dark.example",
+                    "resolution_status": "NO_DNS", "rdap_status": "UNREGISTERED",
+                    "verdict": {"takeoverable": True,
+                                "method": "RDAP_UNREGISTERED",
+                                "confidence": "high"}}], f)
 
 
 DNS_OK = {"status": "OK", "a": ["203.0.113.10"], "aaaa": [], "cname_chain": []}
@@ -103,20 +117,33 @@ def _run(tmp_path, monkeypatch, dns_plan, http_plan):
     return json.load(open(written[-1])), client
 
 
-def test_selects_every_mcp_name_and_no_others(tmp_path):
+def test_selects_both_populations_and_no_others(tmp_path):
     _census(str(tmp_path / "snapshots"))
-    names = watch.mcp_names(str(tmp_path / "snapshots"))
+    names = watch.watched_names(str(tmp_path / "snapshots"))
     # notmcp.example was never MCP; the bare IP is not a buyable name; the
     # orphan state row has no seed target so there is no name to take.
-    assert sorted(names) == ["gone.example", "live.example", "vhost.example"]
+    assert sorted(names) == ["dark.example", "gone.example", "live.example",
+                             "vhost.example"]
     # A name seen twice is watched once, but keeps both provenances.
     assert names["gone.example"] == ["2026-01-01-alpha", "2026-01-02-beta"]
+
+
+def test_an_already_dark_name_with_a_verdict_stays_watched(tmp_path):
+    """The 08-17 registry arm found 12 takeoverable names, every one of them
+    UNREACHABLE - already dark when probed, so no MCP state to be present in.
+    Selecting on MCP-present alone dropped all 12 silently. A watcher that
+    loses the findings it exists to track is worse than no watcher.
+    """
+    _census(str(tmp_path / "snapshots"))
+    names = watch.watched_names(str(tmp_path / "snapshots"))
+    assert "dark.example" in names
+    assert names["dark.example"] == ["2026-01-03-gamma"]
 
 
 def test_flags_the_dark_name_and_leaves_the_live_one_alone(tmp_path, monkeypatch):
     _census(str(tmp_path / "snapshots"))
     dns_plan = {"live.example": DNS_OK, "vhost.example": DNS_OK,
-                "gone.example": DNS_GONE}
+                "gone.example": DNS_GONE, "dark.example": DNS_OK}
     # gone.example is a .example name, and only .com is in BOOTSTRAP, so a
     # registrable-domain lookup would go INCONCLUSIVE. Point it at .com instead.
     monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
@@ -125,7 +152,7 @@ def test_flags_the_dark_name_and_leaves_the_live_one_alone(tmp_path, monkeypatch
                        {"https://rdap.example-registry.com/domain/gone.com":
                         FakeResponse(404)})
 
-    assert run["names_watched"] == 3
+    assert run["names_watched"] == 4
     assert run["dark"] == 1
     assert [r["host"] for r in run["takeoverable"]] == ["gone.example"]
     assert run["takeoverable"][0]["verdict"]["method"] == "RDAP_UNREGISTERED"
@@ -145,7 +172,7 @@ def test_a_registered_dark_domain_is_not_takeoverable(tmp_path, monkeypatch):
                         lambda host: "gone.com")
     run, _ = _run(tmp_path, monkeypatch,
                   {"live.example": DNS_OK, "vhost.example": DNS_OK,
-                   "gone.example": DNS_GONE},
+                   "gone.example": DNS_GONE, "dark.example": DNS_OK},
                   {"https://rdap.example-registry.com/domain/gone.com":
                    FakeResponse(200, b"{}")})
     assert run["takeoverable"] == []
