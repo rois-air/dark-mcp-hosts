@@ -12,9 +12,9 @@ import html
 import http.server
 import os
 import sqlite3
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
-from . import load, targets
+from . import funnel, load, targets
 
 DEFAULT_PORT = 8765
 
@@ -133,7 +133,6 @@ _ROUTES = {
 }
 
 _PLACEHOLDER_BODY = {
-    "funnel": '<section id="funnel"><h2>Funnel</h2><p>Seed &rarr; confidence &rarr; live/dark &rarr; takeoverable.</p></section>',
     "runs": '<section id="runs"><h2>Runs</h2><p>Per-run composition and diff.</p></section>',
     "drill": (
         '<section id="drill"><h2>Drilldown &amp; chat</h2>'
@@ -165,6 +164,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = targets.render_body(conn, split.query)
             finally:
                 conn.close()
+        elif tab == "funnel":
+            params = dict(parse_qsl(split.query))
+            conn = load_readonly_connection(self.server.db_path)
+            try:
+                body = funnel.render_body(
+                    conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
+                )
+            finally:
+                conn.close()
         else:
             body = _PLACEHOLDER_BODY[tab]
         page = render_page(tab, render_banner(data), body)
@@ -184,7 +192,7 @@ class DashboardServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = False
 
 
-def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None):
+def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None):
     """Build (but do not start) the server. Binds 127.0.0.1 ONLY - there is
     no parameter to change the host, on purpose."""
     db_path = db_path or load.DB_PATH
@@ -193,14 +201,15 @@ def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None):
     server = DashboardServer(("127.0.0.1", port), Handler)
     server.db_path = db_path
     server.snapshots_root = snapshots_root
+    server.watch_dir = watch_dir
     return server
 
 
-def serve(port=DEFAULT_PORT, db_path=None, snapshots_root=None, ready=None):
+def serve(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, ready=None):
     """Blocking call: build the server and serve forever. `ready`, if given,
     is called with the bound server once it is listening - the test seam
     that lets a test hit a real ephemeral port without a race."""
-    server = make_server(port, db_path, snapshots_root)
+    server = make_server(port, db_path, snapshots_root, watch_dir)
     if ready is not None:
         ready(server)
     try:

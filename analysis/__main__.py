@@ -27,6 +27,7 @@ def main(argv=None):
     serve_p.add_argument("--port", type=int, default=server.DEFAULT_PORT)
     serve_p.add_argument("--db", default=None)
     serve_p.add_argument("--snapshots-root", default=None)
+    serve_p.add_argument("--watch-dir", default=None, help="directory of watch/<date>.json runs (default: none loaded)")
 
     args = parser.parse_args(argv)
 
@@ -47,7 +48,7 @@ def main(argv=None):
         print(sql.format_table(result))
     elif args.command == "serve":
         try:
-            running = server.make_server(args.port, args.db, args.snapshots_root)
+            running = server.make_server(args.port, args.db, args.snapshots_root, args.watch_dir)
         except server.MissingDatabaseError as exc:
             print(f"no database at {exc.db_path} - run: python -m analysis load", file=sys.stderr)
             sys.exit(1)

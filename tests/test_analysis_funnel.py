@@ -1,0 +1,188 @@
+"""D08: the funnel screen - seed -> mcp_confidence -> access -> live/dark ->
+takeoverable, over the deduplicated union (mockup.html #funnel).
+
+Fully offline: every fixture is committed under tests/fixtures/. No network,
+no live DB, no `claude` subprocess.
+"""
+import os
+import sqlite3
+
+import pytest
+
+from analysis import funnel, load
+
+HERE = os.path.dirname(__file__)
+FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
+FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
+FIXTURE_D09 = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
+FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
+WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / "census.sqlite")
+    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE_D09, FIXTURE_EXTRA):
+        load.load_snapshot(fixture, path)
+    return path
+
+
+@pytest.fixture
+def conn(db_path):
+    c = sqlite3.connect(db_path)
+    yield c
+    c.close()
+
+
+# --- header --------------------------------------------------------------------
+
+def test_header_counts_both_grains(conn):
+    header = funnel.header_counts(conn)
+    assert header == {"hostnames": 23, "probe_targets": 24}
+
+
+# --- composition: raw per-run seed counts, never claimed to sum to the union ---
+
+def test_composition_lists_every_loaded_snapshot_with_its_arm(conn):
+    rows = {r["snapshot"]: (r["arm"], r["targets"]) for r in funnel.composition(conn)}
+    assert rows["analysis_snapshot_d06_registry"] == ("registry", 7)
+    assert rows["analysis_snapshot_d06_web"] == ("censys_web", 6)
+    assert rows["analysis_snapshot_d09"] == ("censys+censys_web+registry+shodan", 9)
+    assert rows["analysis_snapshot_d08_extra"] == ("shodan", 2)
+    # Raw seed rows (24) sum higher than the deduped union's probe_targets
+    # (also 24 here, but the two are computed from different tables on
+    # purpose - the loop below only pins that composition never silently
+    # drops a loaded run).
+    assert sum(v[1] for v in rows.values()) == 24
+
+
+# --- mcp_confidence: partitions BOTH grains, host grain never double-counts ----
+
+def test_confidence_bands_partition_both_grains(conn):
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["hostnames"], header["probe_targets"])
+    assert bands["CONFIRMED"] == {"hostnames": 12, "probe_targets": 12}
+    assert bands["PROBABLE"] == {"hostnames": 1, "probe_targets": 1}
+    assert bands["INDICATED"] == {"hostnames": 1, "probe_targets": 1}
+    assert bands["NONE"] == {"hostnames": 9, "probe_targets": 10}
+    assert sum(b["hostnames"] for b in bands.values()) == header["hostnames"]
+    assert sum(b["probe_targets"] for b in bands.values()) == header["probe_targets"]
+
+
+def test_confidence_hostnames_would_double_count_at_the_port_grain(conn):
+    # multi.example carries two ports in different bands (CONFIRMED and
+    # NONE) - count(DISTINCT host) grouped at the port grain would count it
+    # in both groups, breaking the partition. The host-grain query must not.
+    port_grain_sum = sum(
+        r[1] for r in conn.execute(
+            "SELECT mcp_confidence, count(DISTINCT host) FROM inventory_derived GROUP BY mcp_confidence"
+        ).fetchall()
+    )
+    header = funnel.header_counts(conn)
+    assert port_grain_sum != header["hostnames"]  # the bug this design avoids
+    bands = funnel.confidence_bands(conn, header["hostnames"], header["probe_targets"])
+    assert sum(b["hostnames"] for b in bands.values()) == header["hostnames"]
+
+
+def test_confidence_bands_raise_named_error_on_injected_mismatch(conn):
+    header = funnel.header_counts(conn)
+    with pytest.raises(funnel.FunnelPartitionError) as excinfo:
+        funnel.confidence_bands(conn, header["hostnames"] + 1, header["probe_targets"])
+    assert "mcp_confidence" in str(excinfo.value)
+
+
+# --- access: a separate axis over the MCP-positive subset ---------------------
+
+def test_access_bands_partition_the_mcp_positive_subset(conn):
+    hostnames = conn.execute(funnel.MCP_POSITIVE_HOSTNAMES_SQL).fetchone()[0]
+    targets = conn.execute(funnel.MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
+    bands = funnel.access_bands(conn, hostnames, targets)
+    assert bands["OPEN"] == {"hostnames": 9, "probe_targets": 9}
+    assert bands["AUTH_GATED"] == {"hostnames": 3, "probe_targets": 3}
+    assert bands["DISABLED"] == {"hostnames": 1, "probe_targets": 1}
+    assert bands["UNREACHED"] == {"hostnames": 1, "probe_targets": 1}
+    assert sum(b["hostnames"] for b in bands.values()) == hostnames
+    assert sum(b["probe_targets"] for b in bands.values()) == targets
+
+
+def test_access_bands_raise_named_error_on_injected_mismatch(conn):
+    hostnames = conn.execute(funnel.MCP_POSITIVE_HOSTNAMES_SQL).fetchone()[0]
+    targets = conn.execute(funnel.MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
+    with pytest.raises(funnel.FunnelPartitionError) as excinfo:
+        funnel.access_bands(conn, hostnames, targets + 5)
+    assert "access" in str(excinfo.value)
+
+
+# --- dark: narrow vs wide, two readings of the same rows, not a partition -----
+
+def test_dark_stage_narrow_and_wide(conn):
+    dark = funnel.dark_stage(conn)
+    assert dark["narrow"] == {"hostnames": 3, "probe_targets": 3}
+    assert dark["wide"] == {"hostnames": 5, "probe_targets": 5}
+
+
+# --- rendering -------------------------------------------------------------------
+
+def test_top_caveat_reads_as_counts_never_rates(conn):
+    body = funnel.render_body(conn)
+    caveat_pos = body.index("Read as counts, never as rates")
+    first_stage_pos = body.index('<div class="stage">')
+    assert caveat_pos < first_stage_pos
+
+
+def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
+    body = funnel.render_body(conn, watch_dir=None)
+    # No watch data wired in this call, so nothing beyond D08's own stages
+    # is present at all - a stray '%' here could only be a pooled rate.
+    assert "%" not in body
+
+
+def test_seed_stage_shows_both_grains(conn):
+    body = funnel.render_body(conn)
+    assert "23 hostnames" in body
+    assert "24" in body and "probe targets" in body
+
+
+def test_every_confidence_and_access_band_shows_both_grains(conn):
+    body = funnel.render_body(conn)
+    assert body.count("probe targets") >= 1 + 4 + 4  # seed + 4 confidence + 4 access bands
+
+
+def test_access_stage_is_labelled_a_separate_axis_and_not_nested(conn):
+    body = funnel.render_body(conn)
+    access_pos = body.index("Access</div>")
+    confidence_pos = body.index("MCP confidence</div>")
+    dark_pos = body.index("Live / dark</div>")
+    assert confidence_pos < access_pos < dark_pos
+    assert "a separate axis, not a rung" in body
+
+
+def test_narrow_dark_is_the_headline_wide_is_a_labelled_second_number(conn):
+    body = funnel.render_body(conn)
+    assert "3 hostnames dark" in body
+    assert "5 hostnames" in body and "wider" in body
+
+
+def test_takeoverable_rung_reads_from_watch_reader(conn):
+    body = funnel.render_body(conn, watch_dir=WATCH_DIR)
+    assert "dark names judged" in body
+    assert "RDAP has run on" in body
+
+
+def test_missing_watch_dir_renders_absence_honestly_not_a_measured_zero(conn):
+    body = funnel.render_body(conn, watch_dir=None)
+    assert "No watch directory configured" in body
+    assert "of 0 dark names judged" not in body
+
+
+def test_watch_dir_with_no_runs_renders_absence_honestly(conn, tmp_path):
+    empty_dir = str(tmp_path / "empty-watch")
+    os.makedirs(empty_dir)
+    body = funnel.render_body(conn, watch_dir=empty_dir)
+    assert "No watch/&lt;date&gt;.json run found" in body
+
+
+def test_render_has_no_external_http_reference(conn):
+    body = funnel.render_body(conn, watch_dir=WATCH_DIR)
+    assert "http://" not in body
+    assert "https://" not in body

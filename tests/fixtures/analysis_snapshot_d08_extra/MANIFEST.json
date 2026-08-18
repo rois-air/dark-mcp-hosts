@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D08 funnel screen synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "shodan": 2
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d08_extra",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-18",
+  "why": "Synthetic fixture for the funnel screen (D08) - supplies the PROBABLE confidence and DISABLED access bands the other fixtures don't populate."
+}
