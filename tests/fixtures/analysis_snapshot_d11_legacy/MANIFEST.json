@@ -1,0 +1,15 @@
+{
+  "seed": {
+    "source": "shodan",
+    "targets": 1
+  },
+  "snapshot": "analysis_snapshot_d11_legacy",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-07-01",
+  "why": "Synthetic fixture for D11's runs screen - a legacy-format manifest with no `source_counts` and no `code_commit`, so list_runs()/the drilldown header must record that absence rather than error."
+}

@@ -14,7 +14,7 @@ import os
 import sqlite3
 from urllib.parse import parse_qsl, urlsplit
 
-from . import funnel, load, targets
+from . import funnel, load, runs, targets
 
 DEFAULT_PORT = 8765
 
@@ -132,17 +132,16 @@ _ROUTES = {
     "/drill": "drill",
 }
 
-_PLACEHOLDER_BODY = {
-    "runs": '<section id="runs"><h2>Runs</h2><p>Per-run composition and diff.</p></section>',
-    "drill": (
-        '<section id="drill"><h2>Drilldown &amp; chat</h2>'
-        '<p>Pick a run to drill into; the chat below queries this database.</p>'
-        '<form class="ask" id="chat-form">'
-        '<input name="q" placeholder="Ask about this run&#8230;">'
-        '<button type="submit">Ask</button></form>'
-        '<div id="chat-log"></div></section>'
-    ),
-}
+# The chat itself is D15/D16's - this is just the placeholder form the drill
+# route has carried since the routing skeleton (D07), left in place beside
+# D11's own drilldown header/state table until the chat lands.
+_CHAT_PLACEHOLDER_HTML = (
+    '<p>The chat below queries this database.</p>'
+    '<form class="ask" id="chat-form">'
+    '<input name="q" placeholder="Ask about this run&#8230;">'
+    '<button type="submit">Ask</button></form>'
+    '<div id="chat-log"></div>'
+)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -173,8 +172,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 )
             finally:
                 conn.close()
+        elif tab == "runs":
+            conn = load_readonly_connection(self.server.db_path)
+            try:
+                body = runs.render_runs_body(conn)
+            finally:
+                conn.close()
         else:
-            body = _PLACEHOLDER_BODY[tab]
+            params = dict(parse_qsl(split.query))
+            conn = load_readonly_connection(self.server.db_path)
+            try:
+                snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+                extra = runs.render_run_picker_html(conn, selected=snapshot) + _CHAT_PLACEHOLDER_HTML
+                body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
+            finally:
+                conn.close()
         page = render_page(tab, render_banner(data), body)
         self._send(200, page)
 

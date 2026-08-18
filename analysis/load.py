@@ -211,6 +211,18 @@ def _source_count_rows(manifest):
     return [("source_count", source, str(count), None) for source, count in counts.items()]
 
 
+def _code_commit_rows(manifest):
+    """The manifest's `code_commit` (which commit of this repo produced the
+    snapshot), when present - D11's single-run drilldown header names it.
+    Absent is simply no row, never an error, same convention as
+    `_source_count_rows`.
+    """
+    commit = manifest.get("code_commit")
+    if not commit:
+        return []
+    return [("manifest", "code_commit", str(commit), None)]
+
+
 def _load_json(path, context):
     if not os.path.exists(path):
         raise LoadError(f"{context}: file not found at {path}")
@@ -357,6 +369,7 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
     manifest = _load_json(os.path.join(snapshot_dir, "MANIFEST.json"), "MANIFEST.json")
     arm = _derive_arm(manifest, snapshot_dir)
     report.provenance.extend(_source_count_rows(manifest))
+    report.provenance.extend(_code_commit_rows(manifest))
 
     _verify_checksums(snapshot_dir, _CORE_STAGE_FILES, report)
 

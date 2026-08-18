@@ -1,0 +1,226 @@
+"""D11: the Runs screen (overlap matrix + per-run funnels) and the
+single-run drilldown route (mockup.html #runs / #drill).
+
+Fully offline: every fixture is committed under tests/fixtures/. No network,
+no live DB, no `claude` subprocess.
+"""
+import os
+import sqlite3
+
+import pytest
+
+from analysis import load, runs, server
+
+HERE = os.path.dirname(__file__)
+FIXTURE_A = os.path.join(HERE, "fixtures", "analysis_snapshot")
+FIXTURE_B = os.path.join(HERE, "fixtures", "analysis_snapshot_2")
+FIXTURE_LEGACY = os.path.join(HERE, "fixtures", "analysis_snapshot_d11_legacy")
+
+
+@pytest.fixture
+def db_path(tmp_path):
+    path = str(tmp_path / "census.sqlite")
+    for fixture in (FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY):
+        load.load_snapshot(fixture, path)
+    return path
+
+
+@pytest.fixture
+def conn(db_path):
+    c = sqlite3.connect(db_path)
+    yield c
+    c.close()
+
+
+# --- list_runs: code_commit + source_counts, absence recorded not an error ----
+
+def test_list_runs_carries_code_commit_and_source_counts(conn):
+    rows = {r["snapshot"]: r for r in runs.list_runs(conn)}
+    assert rows["analysis_snapshot"]["code_commit"] == "0" * 40
+    assert rows["analysis_snapshot"]["targets"] == 12
+    assert rows["analysis_snapshot"]["source_counts"] == {"censys": 4, "shodan": 8}
+
+
+def test_manifest_lacking_source_counts_and_code_commit_renders_absence_not_an_error(conn):
+    # analysis_snapshot_d11_legacy has a legacy `seed.source` manifest with no
+    # `source_counts` and no `code_commit` key at all - loading it must not
+    # raise, and both must come back as an explicit absence, never a guess.
+    rows = {r["snapshot"]: r for r in runs.list_runs(conn)}
+    legacy = rows["analysis_snapshot_d11_legacy"]
+    assert legacy["code_commit"] is None
+    assert legacy["source_counts"] == {}
+    assert legacy["arm"] == "shodan"
+    assert legacy["targets"] == 1
+
+
+# --- overlap matrix: diagonal = row count, off-diagonal = true intersection ---
+
+def test_overlap_matrix_diagonal_equals_each_runs_row_count(conn):
+    snapshots, matrix = runs.overlap_matrix(conn)
+    assert matrix["analysis_snapshot"]["analysis_snapshot"] == 12
+    assert matrix["analysis_snapshot_2"]["analysis_snapshot_2"] == 3
+    assert matrix["analysis_snapshot_d11_legacy"]["analysis_snapshot_d11_legacy"] == 1
+
+
+def test_overlap_matrix_off_diagonal_matches_a_directly_computed_intersection(conn):
+    ids_a = {r[0] for r in conn.execute(
+        "SELECT target_id FROM seed WHERE snapshot='analysis_snapshot'"
+    )}
+    ids_b = {r[0] for r in conn.execute(
+        "SELECT target_id FROM seed WHERE snapshot='analysis_snapshot_2'"
+    )}
+    directly_computed = len(ids_a & ids_b)
+    assert directly_computed == 0  # the two fixtures are disjoint by construction
+
+    _, matrix = runs.overlap_matrix(conn)
+    assert matrix["analysis_snapshot"]["analysis_snapshot_2"] == directly_computed
+    assert matrix["analysis_snapshot_2"]["analysis_snapshot"] == directly_computed
+
+
+def test_overlap_matrix_off_diagonal_matches_intersection_for_an_overlapping_pair(conn):
+    # Inject a target_id shared between two snapshots directly, bypassing
+    # the fixtures (which are disjoint by construction), so the "matches a
+    # directly computed intersection" criterion is checked against a
+    # genuinely non-zero case too.
+    conn.execute(
+        "INSERT INTO seed (target_id, authority, port, kind, arm, snapshot) "
+        "VALUES ('shared.example:443','shared.example',443,'name','shodan','analysis_snapshot')"
+    )
+    conn.execute(
+        "INSERT INTO seed (target_id, authority, port, kind, arm, snapshot) "
+        "VALUES ('shared.example:443','shared.example',443,'name','registry','analysis_snapshot_2')"
+    )
+    ids_a = {r[0] for r in conn.execute(
+        "SELECT target_id FROM seed WHERE snapshot='analysis_snapshot'"
+    )}
+    ids_b = {r[0] for r in conn.execute(
+        "SELECT target_id FROM seed WHERE snapshot='analysis_snapshot_2'"
+    )}
+    directly_computed = len(ids_a & ids_b)
+    assert directly_computed == 1
+
+    _, matrix = runs.overlap_matrix(conn)
+    assert matrix["analysis_snapshot"]["analysis_snapshot_2"] == directly_computed
+
+
+def test_multi_run_share_is_a_permitted_percentage_over_the_union(conn):
+    multi, total = runs.multi_run_share(conn)
+    assert multi == 0  # all three fixtures are pairwise disjoint
+    assert total == 16  # 12 + 3 + 1 distinct target_ids
+
+
+# --- per-run funnels: each run's own raw state split, never pooled -----------
+
+def test_per_run_bands_are_computed_from_this_runs_own_state_rows_only(conn):
+    confidence, access, total = runs.per_run_bands(conn, "analysis_snapshot")
+    assert confidence == {"CONFIRMED": 2, "INDICATED": 1, "NONE": 9}
+    assert access == {"OPEN": 2, "UNREACHED": 1}
+    assert total == 12
+
+    confidence_b, access_b, total_b = runs.per_run_bands(conn, "analysis_snapshot_2")
+    assert confidence_b == {"CONFIRMED": 1, "NONE": 2}
+    assert access_b == {"OPEN": 1}
+    assert total_b == 3
+
+
+def test_render_runs_body_shows_two_funnels_and_no_combined_trend(conn):
+    body = runs.render_runs_body(conn)
+    assert "analysis_snapshot" in body
+    assert "analysis_snapshot_2" in body
+    assert "12 targets" in body
+    assert "3 targets" in body
+    # 12 + 3 (the two funnel cards summed) must never appear as one trend
+    # figure - 16 legitimately appears once, in the overlap headline, as the
+    # union's own distinct-target count (DASHBOARD.md's one permitted
+    # union-scoped percentage), never as a per-run sum.
+    assert "15 targets" not in body
+
+
+# --- single-run drilldown: code_commit, percentages, a complete partition ----
+
+def test_state_distribution_rest_plus_top_sums_to_run_total(conn):
+    top, rest_count, rest_states, total = runs.state_distribution(conn, "analysis_snapshot")
+    assert total == 12
+    assert sum(n for _, n in top) + rest_count == total
+    assert rest_states == 1  # 5 distinct states total, top_n=4 shown
+
+
+def test_state_distribution_with_fewer_states_than_top_n_has_no_rest(conn):
+    top, rest_count, rest_states, total = runs.state_distribution(conn, "analysis_snapshot_2")
+    assert total == 3
+    assert rest_states == 0
+    assert rest_count == 0
+    assert sum(n for _, n in top) == total
+
+
+def test_drilldown_body_renders_code_commit_and_a_percentage_column(conn):
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    assert "0" * 40 in body
+    assert "% of run" in body
+    assert "41.7%" in body  # 5 of 12 NOT_MCP_UNVERIFIED
+
+
+def test_drilldown_body_renders_absent_code_commit_honestly(conn):
+    body = runs.render_drilldown_body(conn, "analysis_snapshot_d11_legacy")
+    assert "ABSENT" in body
+
+
+def test_drilldown_body_further_states_row_present_when_states_exceed_top_n(conn):
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    assert "further states" in body
+
+
+# --- server wiring -------------------------------------------------------------
+
+def _running_server(db_path):
+    import threading
+    srv = server.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent")
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv
+
+
+def _get(srv, path):
+    import http.client
+    conn = http.client.HTTPConnection(*srv.server_address)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode("utf-8")
+    finally:
+        conn.close()
+
+
+def test_runs_route_renders_the_overlap_matrix(db_path):
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/runs")
+        assert status == 200
+        assert "appear in more than one run" in body
+        assert 'id="runs"' in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_route_defaults_to_the_latest_snapshot_and_keeps_the_chat_form(db_path):
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill")
+        assert status == 200
+        assert 'id="chat-form"' in body
+        assert "code_commit" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_route_honors_an_explicit_snapshot_query_param(db_path):
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
+        assert "analysis_snapshot_2" in body
+        assert "% of run" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
