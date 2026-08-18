@@ -1,0 +1,25 @@
+{
+  "date": "2026-08-16",
+  "names_watched": 100,
+  "dark": 3,
+  "sources": {
+    "old-gone.example": ["2026-01-01-alpha"],
+    "old-stale.example": ["2026-01-01-alpha"],
+    "old-registered.example": ["2026-01-01-alpha"]
+  },
+  "takeoverable": [
+    {"host": "old-gone.example", "resolution_status": "NO_DNS", "rdap_status": "UNREGISTERED",
+     "verdict": {"takeoverable": true, "method": "RDAP_UNREGISTERED", "platform": null,
+                 "confidence": "high", "review": false},
+     "provenance": "PUBLISHED_LISTING", "checked_at": "2026-08-16T00:00:00Z"}
+  ],
+  "dark_not_takeoverable": [
+    {"host": "old-stale.example", "resolution_status": "NO_DNS", "rdap_status": "REGISTERED",
+     "verdict": {"takeoverable": false, "method": "NONE", "platform": null,
+                 "confidence": "low", "review": false},
+     "provenance": "SCANNER_PTR_LABEL", "checked_at": "2026-08-16T00:00:00Z"},
+    {"host": "old-registered.example", "resolution_status": "DEAD_A_RECORD", "rdap_status": null,
+     "verdict": {"takeoverable": false, "method": "NONE", "platform": null,
+                 "confidence": "low", "review": true}}
+  ]
+}

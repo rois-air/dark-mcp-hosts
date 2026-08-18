@@ -1,0 +1,21 @@
+{
+  "date": "2026-08-17",
+  "names_watched": 120,
+  "dark": 2,
+  "sources": {
+    "new-gone.example": ["2026-01-02-beta"],
+    "new-registered.example": ["2026-01-02-beta"]
+  },
+  "takeoverable": [
+    {"host": "new-gone.example", "resolution_status": "NO_DNS", "rdap_status": "UNREGISTERED",
+     "verdict": {"takeoverable": true, "method": "RDAP_UNREGISTERED", "platform": null,
+                 "confidence": "high", "review": false},
+     "provenance": "CNAME_TARGET", "checked_at": "2026-08-17T00:00:00Z"}
+  ],
+  "dark_not_takeoverable": [
+    {"host": "new-registered.example", "resolution_status": "NO_DNS", "rdap_status": "REGISTERED",
+     "verdict": {"takeoverable": false, "method": "NONE", "platform": null,
+                 "confidence": "low", "review": false},
+     "provenance": "PUBLISHED_LISTING", "checked_at": "2026-08-17T00:00:00Z"}
+  ]
+}

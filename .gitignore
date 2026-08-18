@@ -23,7 +23,12 @@ smoke-run/
 runs/
 
 # Watch runs are census output, same as snapshots - they do not travel with the code.
+# Same T24 trap as *.jsonl above: a bare "watch/" ignores tests/fixtures/watch/ too,
+# since a leading-slash-free pattern matches at any depth - the negation keeps D14's
+# fixtures out of that blast radius.
 watch/
+!tests/fixtures/watch/
+!tests/fixtures/watch/*.json
 
 # Acquire runs are per-run purchase/claim logs - real domains, real prices,
 # same reason watch/ and snapshots/ are ignored.
