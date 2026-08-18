@@ -95,7 +95,7 @@
     }
   },
   "access_measured_2026_08_10": {
-    "account": "rois@air.security, OAuth login, scope=free_account",
+    "account": "the operator's account, OAuth login, scope=free_account",
     "credits": "balance 70, resets 2026-08-25",
     "search": "403 Forbidden - 'This endpoint requires an organization ID for API access. Free users can only access this endpoint through the Platform UI.' A free account CANNOT seed from the API at all.",
     "aggregate": "403 Forbidden, same reason - so the T20 count-before-you-pull discipline is also unavailable on a free account.",

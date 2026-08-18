@@ -12,6 +12,7 @@ Two things are enforced statically, with no live network involved:
      (rdap.py), and the injected LLM (stage 5).
 """
 import pathlib
+import subprocess
 import re
 
 import pytest
@@ -36,6 +37,37 @@ def test_no_resource_acquiring_verbs_used_as_actions():
         text = path.read_text()
         flagged = _flagged_actions(text)
         assert not flagged, f"{path} calls a resource-acquiring verb as an action: {flagged}"
+
+
+# Any address whose domain is not an RFC 2606 placeholder. --contact is a
+# precondition that config.user_agent_for deliberately never transmits, so a
+# real address in the tree is pure leak: it identifies the operator to anyone
+# reading the repo while buying nothing.
+REAL_ADDRESS_RE = re.compile(
+    r"\b[\w.+-]+@(?!example\.(?:com|org|net)\b)(?!\w+\.example\b)[\w.-]+\.[a-z]{2,}\b")
+REPO_DIR = PACKAGE_DIR.parent
+
+
+def test_no_real_contact_address_anywhere_in_the_tree():
+    """The operator's address kept reappearing in docstrings, --contact examples
+    and reference fixtures. Reviewing for it by eye failed repeatedly; this is
+    the check that does not get tired. Placeholders (@example.org, .example)
+    stay legal so tests and docs can still show the shape.
+    """
+    tracked = [pathlib.Path(REPO_DIR / p) for p in subprocess.run(
+        ["git", "-C", str(REPO_DIR), "ls-files"],
+        capture_output=True, text=True, check=True).stdout.split()]
+    leaks = {}
+    for path in tracked:
+        if not path.is_file() or path.suffix in (".png", ".gz"):
+            continue
+        try:
+            found = REAL_ADDRESS_RE.findall(path.read_text())
+        except UnicodeDecodeError:
+            continue
+        if found:
+            leaks[str(path.relative_to(REPO_DIR))] = sorted(set(found))
+    assert not leaks, f"real contact address(es) committed: {leaks}"
 
 
 def test_action_verb_scan_would_fail_if_one_were_added():
