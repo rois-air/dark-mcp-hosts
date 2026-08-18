@@ -32,7 +32,8 @@ PartitionSpec = collections.namedtuple("PartitionSpec", ["column", "expected_tot
 
 # The previous layer's internal topic codes (T-A .. T-J) - meaningless
 # without RUN-2026-08-13.md open beside them. They may live on as anchor
-# ids (not checked here) but must never appear in heading/meaning text.
+# ids (not checked here) but must never appear in any visible card text
+# (heading/meaning/caveat/followups).
 _TOPIC_CODE_RE = re.compile(r"\bT-[A-Z]\b")
 
 
@@ -46,10 +47,13 @@ def _e(value):
     return html_lib.escape(str(value)) if value is not None else ""
 
 
-def _check_visible_text(heading, meaning):
+def _check_visible_text(heading, meaning, caveat=None, followups=None):
     if not any(ch.isdigit() for ch in heading):
         raise ValueError(f"card heading carries no number: {heading!r}")
-    for text in (heading, meaning):
+    texts = [heading, meaning, caveat]
+    if followups:
+        texts.extend(followups)
+    for text in texts:
         if text and _TOPIC_CODE_RE.search(text):
             raise ValueError(f"card text names an internal topic code: {text!r}")
 
@@ -100,13 +104,13 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
                  followups=None, anchor=None):
     """Render one finding card from a `derivations.Card`.
 
-    Raises `ValueError` if `heading`/`meaning` fail the visible-text checks
-    (no number in the heading, or a topic code leaking into either), and
-    `PartitionMismatch` (naming the mismatch) if `partition` is given and its
+    Raises `ValueError` if the visible-text checks fail (no number in the
+    heading, or a topic code leaking into heading/meaning/caveat/followups),
+    and `PartitionMismatch` (naming the mismatch) if `partition` is given and its
     `expected_total` disagrees with the sum of the rendered rows - both
     named in the exception so the failure points at the offending card.
     """
-    _check_visible_text(heading, meaning)
+    _check_visible_text(heading, meaning, caveat, followups)
     try:
         table_html = _render_table(card, headers or card.columns, set(numeric_columns), gloss, partition)
     except PartitionMismatch as exc:

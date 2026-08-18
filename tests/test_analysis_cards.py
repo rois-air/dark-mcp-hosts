@@ -72,6 +72,28 @@ def test_no_topic_code_in_visible_text_but_anchor_id_may_carry_one(conn):
     assert not re.search(r"\bT-[A-Z]\b", _visible_text(rendered))
 
 
+def test_topic_code_in_caveat_is_rejected(conn):
+    card = derivations.evidence_tier_by_target(conn)
+    with pytest.raises(ValueError):
+        cards.render_card(
+            "2,113 targets answered HTTP but showed no MCP",
+            "A scanner saw a marker, not a server.",
+            card,
+            caveat="See T-A for background.",
+        )
+
+
+def test_topic_code_in_followups_is_rejected(conn):
+    card = derivations.evidence_tier_by_target(conn)
+    with pytest.raises(ValueError):
+        cards.render_card(
+            "2,113 targets answered HTTP but showed no MCP",
+            "A scanner saw a marker, not a server.",
+            card,
+            followups=["Related to T-B?"],
+        )
+
+
 # --- heading must name the number ----------------------------------------------
 
 def test_heading_without_a_number_is_rejected(conn):
