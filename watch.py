@@ -7,12 +7,11 @@
 and returns a fixed template, so the address is never put on the wire. Do not
 write a real address into a docstring, an example, or a crontab comment.
 
-Names come from the frozen snapshots: every host a census saw MCP on, PLUS
-every host that already carries a stage-4 verdict. The second half is not
-optional - an already-dark name has no MCP state to be present in, so watching
-MCP-present alone drops every known takeoverable. Each run writes
-watch/<date>.json and prints what changed since the previous run - the diff is
-the product, not the census.
+Names come from the frozen snapshots: EVERY non-IP name any census touched, with
+no predicate at all. Takeoverability is a property of the name, not of what we
+found serving on it, and both previous filters here excluded names that could
+still lapse. Each run writes watch/<date>.json and prints what changed since the
+previous run - the diff is the product, not the census.
 
 This never contacts an MCP server. The only traffic is DNS to a resolver and
 RDAP to a registry, plus (for a CNAME already pointed at a body-confirmation
@@ -31,6 +30,7 @@ import asyncio
 import datetime
 import glob
 import json
+from collections import Counter
 import os
 import sys
 
@@ -41,17 +41,11 @@ from darkhosts import config, rdap
 from darkhosts.rdap_cache import RdapCache
 from darkhosts.stages import s4_takeover
 from darkhosts.stages.s2_probe import resolve_host
+from darkhosts.adapters import is_ephemeral_tunnel
 from darkhosts.stages.s3_classify import is_ip_literal
 from darkhosts.util_io import write_stage
 from darkhosts.util_net import RegistryThrottle, TokenBucket
 from freeze import rows
-
-# The states that mean "we saw MCP here". Kept in sync with analysis/hosting.py
-# MCP_STATES by hand; if a third copy shows up, move it into config.
-MCP_PRESENT = frozenset({
-    "MCP_OPEN", "MCP_AUTH_PROTECTED", "MCP_PRESENT_UNREACHED",
-    "MCP_ENDPOINT_PROBE_FAILED", "MCP_OPEN_UNCONFIRMED", "MCP_PRESENT_DISABLED",
-})
 
 # ponytail: DNS only, and to your own resolver - none of this reaches a target
 # host, so PROBE_CONCURRENCY (which exists to protect third parties) does not
@@ -60,55 +54,53 @@ DNS_CONCURRENCY = 50
 
 
 def watched_names(snapshot_root):
-    """Every non-IP name worth re-checking -> the snapshots it came from.
+    """EVERY non-IP name this research has touched -> the snapshots it came from.
 
-    TWO populations, because either alone is wrong:
+    No predicate. Deliberately none, because the two previous attempts at one
+    were both wrong in the same direction:
 
-      1. Names a census saw MCP on. These were healthy then and may lapse
-         later - the "went dark since" case.
-      2. Names that already have a stage-4 verdict. These were ALREADY dark
-         when the census ran, which is why they carry a verdict at all.
+      1. MCP-present only. An already-dark name cannot be fingerprinted for MCP,
+         so its state is UNREACHABLE and this excluded every known takeoverable
+         BY CONSTRUCTION - all 12 of the registry arm's, silently.
+      2. MCP-present plus verdict-carrying. Better, but still 9,109 names short
+         of the census: a name that was neither MCP-positive nor dark at probe
+         time got no verdict row, and can still lapse next month.
 
-    Population 2 is not an extra: it is mandatory. A name that does not resolve
-    cannot be fingerprinted, so its mcp_state is UNREACHABLE and population 1
-    excludes it BY CONSTRUCTION - which silently dropped all 12 of the registry
-    arm's takeoverable names, the exact set most worth watching. Selecting on
-    MCP-present alone looks right and can never surface its own blind spot.
+    Takeoverability is a property of the NAME, not of what we found serving on
+    it. Any filter here is a claim about the future, and every version of that
+    claim has been wrong. So: watch everything, and let the DNS pass - which is
+    cheap and touches no target host - do the narrowing.
+
+    Names come from the seeds (authority + aliases). Captures add only 12 names
+    beyond that, 11 of which are malformed redirect artefacts, and reading 250 MB
+    of jsonl per run to find them is not worth it.
     """
     names = {}
-
-    def add(host, snap):
-        if host and not is_ip_literal(host):
-            names.setdefault(host.lower(), set()).add(snap)
-
     for seed_path in sorted(glob.glob(os.path.join(snapshot_root, "*", "01_seed.json"))):
-        snap_dir = os.path.dirname(seed_path)
-        snap = os.path.basename(snap_dir)
-        state_path = os.path.join(snap_dir, "03_state.json")
-        if not os.path.exists(state_path):
-            continue
-        seed = {t["target_id"]: t for t in rows(seed_path, "targets")}
-        for r in rows(state_path, "targets", "records"):
-            if r.get("mcp_state") not in MCP_PRESENT:
-                continue
-            t = seed.get(r["target_id"])
-            if not t:
-                continue
+        snap = os.path.basename(os.path.dirname(seed_path))
+        for t in rows(seed_path, "targets"):
             # authority + aliases: on the host arm the authority is often the IP
-            # and the buyable name is only in aliases, so taking one would miss
-            # exactly the names this watcher exists to catch.
+            # and the buyable name is only in aliases.
             for host in [t.get("authority")] + list(t.get("aliases") or []):
-                add(host, snap)
-
-        # Population 2. Verdict rows exist only for names that were dark, and a
-        # name the pipeline once judged must not fall out of the watch set -
-        # losing it means losing continuity on a known finding.
-        verdicts_path = os.path.join(snap_dir, "04_verdicts.json")
-        if os.path.exists(verdicts_path):
-            for r in rows(verdicts_path, "verdicts"):
-                add(r.get("host"), snap)
-
+                if not host or is_ip_literal(host):
+                    continue
+                if is_ephemeral_tunnel(host):
+                    continue  # a rotating lease, not a domain anyone lets lapse
+                names.setdefault(host.lower(), set()).add(snap)
     return {h: sorted(s) for h, s in sorted(names.items())}
+
+
+def all_provenance(snapshot_root):
+    """host -> provenance, merged across snapshots. First non-UNKNOWN answer
+    wins: a name published in a registry stays PUBLISHED_LISTING even if a
+    scanner arm also stumbled onto it later.
+    """
+    prov = {}
+    for seed_path in sorted(glob.glob(os.path.join(snapshot_root, "*", "01_seed.json"))):
+        for host, kind in s4_takeover._provenance(seed_path).items():
+            if prov.get(host, "UNKNOWN") == "UNKNOWN":
+                prov[host] = kind
+    return prov
 
 
 async def _resolve_all(names, resolver, progress):
@@ -200,13 +192,22 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
         resolver = dns.asyncresolver.Resolver()
     dns_by_host = await _resolve_all(list(names), resolver, progress)
 
-    # Reuse stage 4's own filter (IP literals, ephemeral tunnels, provider-generic
-    # names) rather than restating it - one name at a time, because _dark_hosts
-    # judges each independently and that is the property we want here too.
-    dark = [d for host, dns_result in sorted(dns_by_host.items())
-            for d in s4_takeover._dark_hosts({host: dns_result})]
+    # Reuse stage 4's own filters rather than restating them - one name at a
+    # time, because each is judged independently and that is the property we
+    # want here too. The de-gated lane (names that RESOLVE but sit on a platform
+    # pattern) comes along for the same reason: if stage 4 judges it, so must the
+    # watcher, or the two disagree about what a takeover is.
+    candidates = []
+    for host, dns_result in sorted(dns_by_host.items()):
+        one = {host: dns_result}
+        candidates += s4_takeover._dark_hosts(one)
+        if config.DEGATE_PLATFORM_LANE:
+            candidates += s4_takeover._live_platform_hosts(one)
+    dark = candidates
+    n_dark = sum(1 for c in dark if c[2])
     if progress:
-        print(f"{len(dark)} dark, judging", file=sys.stderr)
+        print(f"{len(dark)} to judge ({n_dark} dark, {len(dark) - n_dark} "
+              f"resolving-on-a-platform), judging", file=sys.stderr)
 
     # A persistent cache across daily runs; dark names still bypass it via
     # max_age_days=0 inside _build_verdict_for_host, so freshness where it
@@ -221,13 +222,29 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
                               rdap_bootstrap, cache)
     cache.save()
 
+    prov = all_provenance(snapshot_root)
+    for r in judged:
+        r["provenance"] = prov.get(r["host"], "UNKNOWN")
+    took = [r for r in judged if r["verdict"]["takeoverable"]]
     current = {
         "date": datetime.date.today().isoformat(),
         "names_watched": len(names),
-        "dark": len(dark),
+        # `names_judged` replaces the old `dark` int, which was BOTH redundant
+        # (it equalled the two list lengths summed) and, once the platform lane
+        # landed, wrong - not everything judged is dark any more. Dark is now a
+        # per-row property: resolution_status == "RESOLVES" means it is not.
+        "names_judged": len(judged),
         "sources": {h: names[h] for h in sorted({r["host"] for r in judged})},
-        "takeoverable": [r for r in judged if r["verdict"]["takeoverable"]],
-        "dark_not_takeoverable": [r for r in judged if not r["verdict"]["takeoverable"]],
+        "takeoverable": took,
+        # Renamed from dark_not_takeoverable for the same reason. Still retained
+        # in full, so a later run can see one flip.
+        "not_takeoverable": [r for r in judged if not r["verdict"]["takeoverable"]],
+        # A takeoverable count is not a count of anything actionable: a
+        # SCANNER_PTR_LABEL row is a name a scanner found attached to an IP, and
+        # registering it intercepts no client. Published here so a caveat can
+        # cite a live denominator instead of one worked example.
+        "takeoverable_by_provenance": dict(
+            Counter(r["provenance"] for r in took).most_common()),
     }
     out_path = os.path.join(watch_dir, f"{current['date']}.json")
     previous = _previous(watch_dir, out_path)

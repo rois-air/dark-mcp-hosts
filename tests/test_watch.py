@@ -117,15 +117,28 @@ def _run(tmp_path, monkeypatch, dns_plan, http_plan):
     return json.load(open(written[-1])), client
 
 
-def test_selects_both_populations_and_no_others(tmp_path):
+def test_watches_every_name_with_no_predicate(tmp_path):
     _census(str(tmp_path / "snapshots"))
     names = watch.watched_names(str(tmp_path / "snapshots"))
-    # notmcp.example was never MCP; the bare IP is not a buyable name; the
-    # orphan state row has no seed target so there is no name to take.
+    # notmcp.example IS watched: never MCP-positive, but the name can still
+    # lapse, and every filter tried here has excluded something that mattered.
+    # The bare IP is not a buyable name, so it stays out.
     assert sorted(names) == ["dark.example", "gone.example", "live.example",
-                             "vhost.example"]
+                             "notmcp.example", "vhost.example"]
     # A name seen twice is watched once, but keeps both provenances.
     assert names["gone.example"] == ["2026-01-01-alpha", "2026-01-02-beta"]
+
+
+def test_an_ephemeral_tunnel_is_not_watched(tmp_path):
+    """A quick-tunnel hostname is a rotating lease, not a domain anyone lets
+    lapse - it is NXDOMAIN by design the moment the tunnel closes."""
+    root = str(tmp_path / "snapshots")
+    _snapshot(root, "2026-01-04-delta", [
+        {"target_id": "abc-def-ghi.trycloudflare.com:443",
+         "authority": "abc-def-ghi.trycloudflare.com", "port": 443,
+         "sources": [{"source": "registry:official"}]},
+    ], [{"target_id": "abc-def-ghi.trycloudflare.com:443", "mcp_state": "MCP_OPEN"}])
+    assert "abc-def-ghi.trycloudflare.com" not in watch.watched_names(root)
 
 
 def test_an_already_dark_name_with_a_verdict_stays_watched(tmp_path):
@@ -143,7 +156,8 @@ def test_an_already_dark_name_with_a_verdict_stays_watched(tmp_path):
 def test_flags_the_dark_name_and_leaves_the_live_one_alone(tmp_path, monkeypatch):
     _census(str(tmp_path / "snapshots"))
     dns_plan = {"live.example": DNS_OK, "vhost.example": DNS_OK,
-                "gone.example": DNS_GONE, "dark.example": DNS_OK}
+                "gone.example": DNS_GONE, "dark.example": DNS_OK,
+                "notmcp.example": DNS_OK}
     # gone.example is a .example name, and only .com is in BOOTSTRAP, so a
     # registrable-domain lookup would go INCONCLUSIVE. Point it at .com instead.
     monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
@@ -152,14 +166,18 @@ def test_flags_the_dark_name_and_leaves_the_live_one_alone(tmp_path, monkeypatch
                        {"https://rdap.example-registry.com/domain/gone.com":
                         FakeResponse(404)})
 
-    assert run["names_watched"] == 4
-    assert run["dark"] == 1
+    assert run["names_watched"] == 5
+    assert run["names_judged"] == 1
     assert [r["host"] for r in run["takeoverable"]] == ["gone.example"]
     assert run["takeoverable"][0]["verdict"]["method"] == "RDAP_UNREGISTERED"
     assert run["takeoverable"][0]["verdict"]["confidence"] == "high"
     # Provenance travels with the finding - a takeoverable name is only
     # actionable if you know which census claimed MCP was there.
     assert run["sources"]["gone.example"] == ["2026-01-01-alpha", "2026-01-02-beta"]
+    # Provenance travels with the finding, and the split is published so a
+    # caveat can cite a live denominator rather than one worked example.
+    assert run["takeoverable"][0]["provenance"] == "CERT_OR_WEB_PROPERTY"
+    assert run["takeoverable_by_provenance"] == {"CERT_OR_WEB_PROPERTY": 1}
 
     # THE boundary check: the only request made was to the registry. A name
     # that still resolves is never contacted, and neither is the dark one.
@@ -172,13 +190,14 @@ def test_a_registered_dark_domain_is_not_takeoverable(tmp_path, monkeypatch):
                         lambda host: "gone.com")
     run, _ = _run(tmp_path, monkeypatch,
                   {"live.example": DNS_OK, "vhost.example": DNS_OK,
-                   "gone.example": DNS_GONE, "dark.example": DNS_OK},
+                   "gone.example": DNS_GONE, "dark.example": DNS_OK,
+                   "notmcp.example": DNS_OK},
                   {"https://rdap.example-registry.com/domain/gone.com":
                    FakeResponse(200, b"{}")})
     assert run["takeoverable"] == []
     # It is still reported as dark-but-judged, not dropped: the next run needs
     # to be able to see it flip.
-    assert [r["host"] for r in run["dark_not_takeoverable"]] == ["gone.example"]
+    assert [r["host"] for r in run["not_takeoverable"]] == ["gone.example"]
 
 
 def test_report_diffs_against_the_previous_run(tmp_path, capsys):
@@ -210,6 +229,6 @@ def test_a_resolver_failure_is_not_a_dark_name(tmp_path, monkeypatch):
     asyncio.run(watch.main(CONTACT, progress=False, resolver=FakeResolver({}),
                            client=client, rdap_bootstrap=BOOTSTRAP))
     run = json.load(open(sorted((tmp_path / "watch").glob("*.json"))[-1]))
-    assert run["dark"] == 0
+    assert run["names_judged"] == 0
     assert run["takeoverable"] == []
     assert client.calls == []
