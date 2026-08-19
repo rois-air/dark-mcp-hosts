@@ -145,6 +145,33 @@ def test_banner_names_a_not_loaded_snapshot_when_the_fixture_set_is_a_subset(tmp
         srv.server_close()
 
 
+def test_banner_names_an_excluded_snapshot_distinctly_from_a_merely_not_loaded_one(tmp_path):
+    """D19: a snapshot load_all skipped for a known, recorded reason must
+    not render like a snapshot simply absent from the DB - the banner names
+    the reason under a separate 'Excluded' label."""
+    no_redirect_dir = os.path.join(HERE, "fixtures", "analysis_snapshot_no_redirect")
+    root = tmp_path / "snapshots"
+    root.mkdir()
+    shutil.copytree(FIXTURE_DIR, root / "analysis_snapshot")
+    shutil.copytree(no_redirect_dir, root / "analysis_snapshot_no_redirect")
+
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_all(db_path=db_path, snapshots_root=str(root))
+
+    srv = _running_server(db_path, snapshots_root=str(root))
+    try:
+        _, body = _get(srv, "/")
+        assert "1 of 2 snapshots loaded" in body
+        assert "Excluded" in body
+        assert "analysis_snapshot_no_redirect" in body
+        assert "final_host" in body and "final_path" in body
+        # It must not also be counted as an unexplained "Not loaded" absence.
+        assert "Not loaded" not in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_checksum_status_reports_not_verifiable_snapshot_by_name(tmp_path):
     unsummed = tmp_path / "no_sums"
     shutil.copytree(FIXTURE_DIR, unsummed)

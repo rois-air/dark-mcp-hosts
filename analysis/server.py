@@ -72,20 +72,27 @@ def _materialised_tables_are_current(db_path):
 
 def banner_data(db_path, snapshots_root=None):
     """Which snapshots the live DB has loaded, which the snapshot root on
-    disk has but the DB doesn't, and each loaded snapshot's SHA256SUMS
-    status - never a single green tick, always the not-verifiable ones
-    named."""
+    disk has but the DB doesn't (split into "excluded for a known, recorded
+    reason" - D19 - versus genuinely unexplained), and each loaded
+    snapshot's SHA256SUMS status - never a single green tick, always the
+    not-verifiable ones named."""
     conn = load_readonly_connection(db_path)
     try:
         loaded = sorted(r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM seed"))
         statuses = {}
         for snap, status in conn.execute("SELECT snapshot, status FROM provenance WHERE kind='checksum'"):
             statuses.setdefault(snap, set()).add(status)
+        try:
+            excluded = dict(conn.execute("SELECT snapshot, reason FROM load_exclusions"))
+        except sqlite3.OperationalError:
+            # A database written before D19 has no load_exclusions table -
+            # that's simply zero recorded exclusions, not an error.
+            excluded = {}
     finally:
         conn.close()
 
     on_disk = load.discover_snapshot_ids(snapshots_root or load.SNAPSHOTS_ROOT)
-    not_loaded = [s for s in on_disk if s not in loaded]
+    not_loaded = [s for s in on_disk if s not in loaded and s not in excluded]
     total = len(set(on_disk) | set(loaded)) if on_disk else len(loaded)
 
     verified = [s for s in loaded if statuses.get(s) == {"verified"}]
@@ -95,6 +102,7 @@ def banner_data(db_path, snapshots_root=None):
         "loaded": loaded,
         "total": total,
         "not_loaded": not_loaded,
+        "excluded": excluded,
         "verified": verified,
         "not_verifiable": not_verifiable,
     }
@@ -115,6 +123,11 @@ def render_banner(data):
             f" <b>Not loaded:</b> {names}, so every denominator here means "
             f"{len(loaded)} of {total}."
         )
+    if data["excluded"]:
+        reasons = "; ".join(
+            f"{html.escape(s)} &mdash; {html.escape(r)}" for s, r in sorted(data["excluded"].items())
+        )
+        parts.append(f" <b>Excluded:</b> {reasons}.")
     nv = data["not_verifiable"]
     if nv:
         names = ", ".join(html.escape(s) for s in nv)

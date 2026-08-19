@@ -32,13 +32,28 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     if args.command == "load":
-        snapshot_ids = [args.snapshot_id] if args.snapshot_id else load.discover_snapshot_ids()
-        for snapshot_id in snapshot_ids:
-            snapshot_dir = os.path.join(load.SNAPSHOTS_ROOT, snapshot_id)
+        if args.snapshot_id:
+            # Asked for by name: the error is not softened into a skip.
+            snapshot_dir = os.path.join(load.SNAPSHOTS_ROOT, args.snapshot_id)
             report = load.load_snapshot(snapshot_dir, load.DB_PATH, with_captures=args.with_captures)
             for note in report.notes:
                 print(f"note: {note}", file=sys.stderr)
-            print(f"loaded {snapshot_id} -> {load.DB_PATH}")
+            print(f"loaded {args.snapshot_id} -> {load.DB_PATH}")
+        else:
+            # Whole-census load: one unloadable snapshot must not abort the
+            # rest. load_all already recorded its reason in the DB.
+            reports = load.load_all(load.DB_PATH, with_captures=args.with_captures)
+            any_failed = False
+            for snapshot_id, report in reports.items():
+                if isinstance(report, load.LoadError):
+                    any_failed = True
+                    print(f"error: {snapshot_id} did not load: {report}", file=sys.stderr)
+                    continue
+                for note in report.notes:
+                    print(f"note: {note}", file=sys.stderr)
+                print(f"loaded {snapshot_id} -> {load.DB_PATH}")
+            if any_failed:
+                sys.exit(1)
     elif args.command == "sql":
         try:
             result = sql.run_sql(args.query)

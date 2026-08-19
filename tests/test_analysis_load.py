@@ -349,6 +349,129 @@ def test_load_all_loads_every_discovered_snapshot(tmp_path):
         conn.close()
 
 
+NO_REDIRECT_DIR = os.path.join(HERE, "fixtures", "analysis_snapshot_no_redirect")
+
+
+def test_loading_the_no_redirect_snapshot_by_id_still_raises(tmp_path):
+    db_path = tmp_path / "out.sqlite"
+    with pytest.raises(load.LoadError) as exc:
+        load.load_snapshot(NO_REDIRECT_DIR, str(db_path))
+    assert "final_host" in str(exc.value)
+    assert "final_path" in str(exc.value)
+
+
+def test_load_all_skips_an_unloadable_snapshot_but_loads_the_rest(tmp_path):
+    root = tmp_path / "snapshots"
+    root.mkdir()
+    shutil.copytree(FIXTURE_DIR, root / "analysis_snapshot")
+    shutil.copytree(NO_REDIRECT_DIR, root / "analysis_snapshot_no_redirect")
+
+    db_path = tmp_path / "census.sqlite"
+    reports = load.load_all(db_path=str(db_path), snapshots_root=str(root))
+
+    assert set(reports) == {"analysis_snapshot", "analysis_snapshot_no_redirect"}
+    assert isinstance(reports["analysis_snapshot_no_redirect"], load.LoadError)
+    assert "final_host" in str(reports["analysis_snapshot_no_redirect"])
+    assert not isinstance(reports["analysis_snapshot"], load.LoadError)
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        # The loadable snapshot's own rows are there...
+        assert conn.execute(
+            "SELECT count(*) FROM seed WHERE snapshot='analysis_snapshot'"
+        ).fetchone()[0] == 12
+        # ...and the unloadable one contributed nothing - no synthesised
+        # final_host/final_path, no partial row of any kind.
+        assert conn.execute(
+            "SELECT count(*) FROM seed WHERE snapshot='analysis_snapshot_no_redirect'"
+        ).fetchone()[0] == 0
+        assert conn.execute(
+            "SELECT count(*) FROM captures WHERE snapshot='analysis_snapshot_no_redirect'"
+        ).fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_load_all_records_the_exclusion_reason_in_the_database(tmp_path):
+    root = tmp_path / "snapshots"
+    root.mkdir()
+    shutil.copytree(FIXTURE_DIR, root / "analysis_snapshot")
+    shutil.copytree(NO_REDIRECT_DIR, root / "analysis_snapshot_no_redirect")
+
+    db_path = tmp_path / "census.sqlite"
+    load.load_all(db_path=str(db_path), snapshots_root=str(root))
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute(
+            "SELECT reason FROM load_exclusions WHERE snapshot='analysis_snapshot_no_redirect'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is not None
+    assert "final_host" in row[0] and "final_path" in row[0]
+
+
+def test_a_snapshot_that_later_loads_cleanly_clears_its_old_exclusion(tmp_path):
+    db_path = tmp_path / "census.sqlite"
+    load._record_exclusion(str(db_path), "analysis_snapshot", "a stale, fixed reason")
+
+    load.load_snapshot(FIXTURE_DIR, str(db_path))
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute(
+            "SELECT * FROM load_exclusions WHERE snapshot='analysis_snapshot'"
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row is None
+
+
+def test_cli_whole_census_load_exits_nonzero_but_still_loads_the_rest(tmp_path, monkeypatch, capsys):
+    from analysis import __main__ as cli
+
+    root = tmp_path / "snapshots"
+    root.mkdir()
+    shutil.copytree(FIXTURE_DIR, root / "analysis_snapshot")
+    shutil.copytree(NO_REDIRECT_DIR, root / "analysis_snapshot_no_redirect")
+    db_path = tmp_path / "census.sqlite"
+
+    monkeypatch.setattr(load, "SNAPSHOTS_ROOT", str(root))
+    monkeypatch.setattr(load, "DB_PATH", str(db_path))
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["load"])
+    assert exc.value.code != 0
+
+    err = capsys.readouterr().err
+    assert "analysis_snapshot_no_redirect" in err
+    assert "final_host" in err and "final_path" in err
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        assert conn.execute(
+            "SELECT count(*) FROM seed WHERE snapshot='analysis_snapshot'"
+        ).fetchone()[0] == 12
+    finally:
+        conn.close()
+
+
+def test_cli_load_by_id_of_the_no_redirect_snapshot_still_raises(tmp_path, monkeypatch):
+    from analysis import __main__ as cli
+
+    root = tmp_path / "snapshots"
+    root.mkdir()
+    shutil.copytree(NO_REDIRECT_DIR, root / "analysis_snapshot_no_redirect")
+    db_path = tmp_path / "census.sqlite"
+
+    monkeypatch.setattr(load, "SNAPSHOTS_ROOT", str(root))
+    monkeypatch.setattr(load, "DB_PATH", str(db_path))
+
+    with pytest.raises(load.LoadError):
+        cli.main(["load", "analysis_snapshot_no_redirect"])
+
+
 def test_gitignore_covers_analysis_db_snapshots_and_sqlite():
     with open(os.path.join(HERE, "..", ".gitignore")) as f:
         lines = {line.strip() for line in f}

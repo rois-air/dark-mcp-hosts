@@ -282,6 +282,7 @@ def _create_schema(conn):
     for table in ("seed", "state", "verdicts", "captures", "provenance"):
         conn.execute(f"CREATE INDEX idx_{table}_snapshot ON {table} (snapshot)")
     _create_supporting_indexes(conn)
+    _ensure_load_exclusions_table(conn)
 
 
 # D18: the join/group-by shape inventory.ensure_views' recursive SQL uses
@@ -296,6 +297,38 @@ def _create_supporting_indexes(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_state_target_snapshot ON state (target_id, snapshot)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_verdicts_target_snapshot ON verdicts (target_id, snapshot)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_seed_target_snapshot ON seed (target_id, snapshot)")
+
+
+# D19: which snapshots `load_all` skipped and why, so the banner can name a
+# known, permanent reason (e.g. "predates final_host/final_path") instead of
+# rendering the same unexplained blank as a snapshot nobody has loaded yet.
+# `IF NOT EXISTS` so a database created before this story picks it up on its
+# next reload, same convention as the D18 indexes above.
+def _ensure_load_exclusions_table(conn):
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS load_exclusions (snapshot TEXT PRIMARY KEY, reason TEXT)"
+    )
+
+
+def _record_exclusion(db_path, snapshot_id, reason):
+    """Persist a snapshot's load failure to the DB itself - stdout is not
+    enough, or the banner would have no way to distinguish 'known, permanent
+    reason' from 'on disk, simply never loaded'."""
+    if not os.path.exists(db_path):
+        _create_fresh_db(db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("BEGIN")
+        _ensure_load_exclusions_table(conn)
+        conn.execute("DELETE FROM load_exclusions WHERE snapshot=?", (snapshot_id,))
+        conn.execute("INSERT INTO load_exclusions VALUES (?,?)", (snapshot_id, reason))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def _create_fresh_db(db_path):
@@ -419,8 +452,13 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("BEGIN")
         _create_supporting_indexes(conn)
+        _ensure_load_exclusions_table(conn)
         for table in ("seed", "state", "verdicts", "captures", "provenance"):
             conn.execute(f"DELETE FROM {table} WHERE snapshot=?", (snapshot_id,))
+        # A snapshot that previously failed (recorded by load_all below) and
+        # now loads cleanly is no longer excluded - drop the stale row rather
+        # than let the banner keep citing a reason that no longer applies.
+        conn.execute("DELETE FROM load_exclusions WHERE snapshot=?", (snapshot_id,))
 
         conn.executemany(
             "INSERT INTO seed VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -501,12 +539,22 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
 
 def load_all(db_path=None, snapshots_root=None, with_captures=False):
     """Discover and load every snapshot under `snapshots_root`. Returns
-    {snapshot_id: LoadReport}. A single snapshot's LoadError propagates -
-    the caller decides whether to skip it and continue."""
+    {snapshot_id: LoadReport | LoadError} - a whole-census load must not let
+    one bad snapshot (a known, permanent schema difference, e.g. an arm that
+    predates final_host/final_path) abort every other snapshot that CAN
+    load. A snapshot whose load_snapshot call raises is recorded in the
+    returned dict as the LoadError itself (never re-raised here) and its
+    reason is persisted to load_exclusions so the banner can name it -
+    calling load_snapshot directly for that snapshot id still raises,
+    unchanged."""
     db_path = db_path or DB_PATH
     root = snapshots_root or SNAPSHOTS_ROOT
     reports = {}
     for snapshot_id in discover_snapshot_ids(root):
         snapshot_dir = os.path.join(root, snapshot_id)
-        reports[snapshot_id] = load_snapshot(snapshot_dir, db_path, with_captures=with_captures)
+        try:
+            reports[snapshot_id] = load_snapshot(snapshot_dir, db_path, with_captures=with_captures)
+        except LoadError as exc:
+            reports[snapshot_id] = exc
+            _record_exclusion(db_path, snapshot_id, str(exc))
     return reports

@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: pre-redirect-tracking analysis loader snapshot (D19)",
+  "seed": {
+    "source_counts": {
+      "shodan": 1
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 1
+  },
+  "snapshot": "analysis_snapshot_no_redirect",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-10",
+  "why": "D19: a one-target fixture whose captures predate final_host/final_path, mirroring 2026-08-10-shodan-only-1581 - scrubbed by construction (.example hostname)."
+}

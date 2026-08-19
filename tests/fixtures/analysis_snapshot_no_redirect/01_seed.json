@@ -1,0 +1,21 @@
+[
+  {
+    "target_id": "legacy1.example:443",
+    "authority": "legacy1.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": ["203.0.113.99"],
+    "paths": [],
+    "aliases": [],
+    "sources": [
+      {
+        "source": "shodan",
+        "observed_at": "2026-08-10T00:00:00Z",
+        "evidence": "medium: banner session-id leak",
+        "query": "port:443 mcp-session-id"
+      }
+    ],
+    "meta": {},
+    "ssl": null
+  }
+]

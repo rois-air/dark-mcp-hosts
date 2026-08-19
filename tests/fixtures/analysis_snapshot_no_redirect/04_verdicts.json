@@ -1,0 +1,16 @@
+[
+  {
+    "target_id": "legacy1.example:443",
+    "host": "legacy1.example",
+    "resolution_status": "RESOLVED",
+    "rdap_status": "INCONCLUSIVE",
+    "judged_host": null,
+    "verdict": {
+      "takeoverable": false,
+      "method": null,
+      "platform": null,
+      "confidence": null,
+      "review": false
+    }
+  }
+]

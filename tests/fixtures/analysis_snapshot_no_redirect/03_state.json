@@ -1,0 +1,21 @@
+[
+  {
+    "target_id": "legacy1.example:443",
+    "host": "legacy1.example",
+    "port": 443,
+    "resolution_status": "RESOLVED",
+    "evidence": {"reason": "D19 fixture row"},
+    "dark_hosts": [],
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "framework": null,
+    "cors_scope": null,
+    "oauth_resource_metadata": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "modern_supported_versions": null,
+    "protocol_version": null,
+    "protocol_version_source": null,
+    "protocol_version_offered": null
+  }
+]
