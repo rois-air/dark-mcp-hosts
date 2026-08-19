@@ -64,6 +64,11 @@ IMPL_PROMPT='@prd.json @progress.txt @CLAUDE.md @DASHBOARD.md
 
 You are the IMPLEMENTER. Work on exactly ONE story per run.
 
+YOU GET EXACTLY ONE TURN. There is no next turn: this is a headless run and nothing you defer
+will ever resume. Never end your turn saying you will wait for, check back on, or report after a
+background task. Run every command in the FOREGROUND to completion, or do not start it. If a step
+would take longer than your budget, it does not belong in this story - say so in progress.txt.
+
 1. Pick the highest-priority story where passes:false whose depends_on all pass.
 2. Before coding, write one sentence per acceptance criterion on how you will verify it.
 3. REFERENCE-FIRST: if the story names or implies a reference artifact — a generating
@@ -117,6 +122,10 @@ If every story already has passes:true, print exactly: <promise>COMPLETE</promis
 VERIFIER_PROMPT='@prd.json @progress.txt @CLAUDE.md @DASHBOARD.md
 
 You are the VERIFIER. Be adversarial. You did NOT write the implementation.
+
+YOU GET EXACTLY ONE TURN. Never end your turn waiting on a background task - run checks in the
+foreground to completion. A criterion you could not check in this turn is a FAIL with the reason,
+never a deferral.
 
 1. Find the story marked READY_FOR_VERIFICATION in progress.txt; read its acceptance
    criteria in prd.json.
