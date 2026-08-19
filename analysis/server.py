@@ -47,6 +47,29 @@ class MissingDatabaseError(Exception):
         self.db_path = db_path
 
 
+class StaleMaterialisationError(Exception):
+    """`inventory` is missing or is still a VIEW (a database built before
+    D18's load.py) - every render path here now assumes the materialised
+    TABLE exists, and querying the un-materialised recursive view instead
+    is exactly the 9-minute GET / hang D18 measured. Caught at server
+    start-up, not discovered by a render path timing out."""
+
+    def __init__(self, db_path):
+        super().__init__(db_path)
+        self.db_path = db_path
+
+
+def _materialised_tables_are_current(db_path):
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        row = conn.execute(
+            "SELECT type FROM sqlite_master WHERE name='inventory'"
+        ).fetchone()
+        return row is not None and row[0] == "table"
+    finally:
+        conn.close()
+
+
 def banner_data(db_path, snapshots_root=None):
     """Which snapshots the live DB has loaded, which the snapshot root on
     disk has but the DB doesn't, and each loaded snapshot's SHA256SUMS
@@ -225,6 +248,8 @@ def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=
     db_path = db_path or load.DB_PATH
     if not os.path.exists(db_path):
         raise MissingDatabaseError(db_path)
+    if not _materialised_tables_are_current(db_path):
+        raise StaleMaterialisationError(db_path)
     server = DashboardServer(("127.0.0.1", port), Handler)
     server.db_path = db_path
     server.snapshots_root = snapshots_root

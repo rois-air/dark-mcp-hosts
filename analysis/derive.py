@@ -1,7 +1,9 @@
 """D04: mcp_confidence / access - two independent axes over mcp_state - plus
 last_seen_live / last_seen_source / last_seen_live_reason. Layered on top of
-D03's `inventory` view as `inventory_derived` (never materialised - same
-staleness argument as inventory.py: a view re-derives on every query).
+D03's `inventory` table as `inventory_derived`. Shipped as a view originally
+(the same staleness argument inventory.py's module docstring made); D18
+materialises this the same way and for the same reason - see that docstring
+for the measurement.
 
 mcp_confidence and access are TWO AXES, not one ladder (DASHBOARD.md):
 MCP_AUTH_PROTECTED is *stronger evidence* than MCP_OPEN_UNCONFIRMED (both are
@@ -32,6 +34,7 @@ there is no seed query time anywhere.
 stdlib sqlite3 only, no file I/O, no network - this module only ever touches
 the connection it is given.
 """
+from . import inventory
 
 # --- axis 1: mcp_confidence -------------------------------------------------
 CONFIRMED_STATES = {"MCP_OPEN", "MCP_AUTH_PROTECTED", "MCP_PRESENT_DISABLED"}
@@ -200,21 +203,43 @@ LEFT JOIN seed_reason sr ON sr.target_id = i.target_id
 """
 
 
-INVENTORY_DERIVED_VIEW_SQL = _derived_view_sql("inventory_derived", "inventory")
-INVENTORY_HOST_DERIVED_VIEW_SQL = _derived_view_sql("inventory_host_derived", "inventory_host")
-INVENTORY_IP_HOST_DERIVED_VIEW_SQL = _derived_view_sql("inventory_ip_host_derived", "inventory_ip_host")
+# D18: these are read on the funnel/targets hot path (funnel.py's
+# confidence_bands/access_bands, targets.py's filters) exactly like
+# inventory.py's own tables, and pay the same recursive-view cost per
+# reference at census scale - materialised the same way, off a throwaway
+# view holding the same SQL, never restated.
+_INVENTORY_DERIVED_BUILD = "_inventory_derived_recursive_build"
+_INVENTORY_HOST_DERIVED_BUILD = "_inventory_host_derived_recursive_build"
+_INVENTORY_IP_HOST_DERIVED_BUILD = "_inventory_ip_host_derived_recursive_build"
 
-_DERIVED_VIEWS = ("inventory_derived", "inventory_host_derived", "inventory_ip_host_derived")
+INVENTORY_DERIVED_VIEW_SQL = _derived_view_sql(_INVENTORY_DERIVED_BUILD, "inventory")
+INVENTORY_HOST_DERIVED_VIEW_SQL = _derived_view_sql(_INVENTORY_HOST_DERIVED_BUILD, "inventory_host")
+INVENTORY_IP_HOST_DERIVED_VIEW_SQL = _derived_view_sql(_INVENTORY_IP_HOST_DERIVED_BUILD, "inventory_ip_host")
+
+# (table name, build view name, its CREATE VIEW sql) - rebuilt in this order
+# every call, same idempotency guarantee as inventory.ensure_views.
+_DERIVED = (
+    ("inventory_derived", _INVENTORY_DERIVED_BUILD, INVENTORY_DERIVED_VIEW_SQL),
+    ("inventory_host_derived", _INVENTORY_HOST_DERIVED_BUILD, INVENTORY_HOST_DERIVED_VIEW_SQL),
+    ("inventory_ip_host_derived", _INVENTORY_IP_HOST_DERIVED_BUILD, INVENTORY_IP_HOST_DERIVED_VIEW_SQL),
+)
 
 
 def ensure_view(conn):
-    """(Re)create every `*_derived` view on `conn`. Safe to call again after a
-    reload - DROP VIEW IF EXISTS first, same pattern as inventory.ensure_views."""
-    for name in _DERIVED_VIEWS:
-        conn.execute(f"DROP VIEW IF EXISTS {name}")
-    conn.execute(INVENTORY_DERIVED_VIEW_SQL)
-    conn.execute(INVENTORY_HOST_DERIVED_VIEW_SQL)
-    conn.execute(INVENTORY_IP_HOST_DERIVED_VIEW_SQL)
+    """(Re)build every `*_derived` TABLE on `conn` from the base inventory
+    tables' current rows. Safe to call again after a reload - drops
+    everything first, whether it currently exists as a TABLE or a VIEW (a
+    pre-D18 database had these as views), same pattern as
+    inventory.ensure_views, which this must run after (each `_derived` table
+    reads the already-materialised `inventory`/`inventory_host`/
+    `inventory_ip_host` table)."""
+    for name, build_name, _ in _DERIVED:
+        inventory._drop_if_exists(conn, name)
+        inventory._drop_if_exists(conn, build_name)
+    for name, build_name, build_sql in _DERIVED:
+        conn.execute(build_sql)
+        conn.execute(f"CREATE TABLE {name} AS SELECT * FROM {build_name}")
+        conn.execute(f"DROP VIEW {build_name}")
 
 
 def assert_partitions(conn):

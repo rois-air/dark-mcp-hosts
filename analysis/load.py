@@ -281,6 +281,21 @@ def _create_schema(conn):
     )
     for table in ("seed", "state", "verdicts", "captures", "provenance"):
         conn.execute(f"CREATE INDEX idx_{table}_snapshot ON {table} (snapshot)")
+    _create_supporting_indexes(conn)
+
+
+# D18: the join/group-by shape inventory.ensure_views' recursive SQL uses
+# every time it runs - measured to take that view itself from 94.1s to 6.5s
+# on the real census. `IF NOT EXISTS` so a database created before this
+# story picks these up on its next reload rather than needing a rebuild.
+def _create_supporting_indexes(conn):
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_captures_snapshot_target_observed "
+        "ON captures (snapshot, target_id, observed_at)"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_state_target_snapshot ON state (target_id, snapshot)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_verdicts_target_snapshot ON verdicts (target_id, snapshot)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_seed_target_snapshot ON seed (target_id, snapshot)")
 
 
 def _create_fresh_db(db_path):
@@ -403,6 +418,7 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("BEGIN")
+        _create_supporting_indexes(conn)
         for table in ("seed", "state", "verdicts", "captures", "provenance"):
             conn.execute(f"DELETE FROM {table} WHERE snapshot=?", (snapshot_id,))
 
@@ -457,10 +473,16 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
             "INSERT INTO provenance VALUES (?,?,?,?,?)",
             [(kind, key, value, status, snapshot_id) for kind, key, value, status in report.provenance],
         )
-        # Every screen queries the inventory/derived views, never the raw
-        # tables directly - (re)create them here so the persisted database a
-        # real `python -m analysis load` produces is immediately queryable,
-        # not just the in-test connections that call these by hand.
+        # Every screen queries the inventory/derived tables, never the raw
+        # tables directly - rebuild them here, inside the same transaction as
+        # the base-table writes, so the persisted database a real
+        # `python -m analysis load` produces is immediately queryable (not
+        # just the in-test connections that call these by hand) and so a
+        # failure anywhere above rolls back the materialised tables too,
+        # never leaving them stale against fresh base rows (D18). The dedup
+        # is cross-snapshot, so this rebuilds from ALL loaded snapshots'
+        # rows every time - loading one snapshot cannot rebuild only its own
+        # slice.
         inventory.ensure_views(conn)
         derive.ensure_view(conn)
         conn.commit()

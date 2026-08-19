@@ -96,6 +96,12 @@ def test_partitions_hold_over_the_fixture_set(conn):
 
 def test_injected_unmapped_mcp_state_makes_the_partition_assertion_fail_loudly(conn):
     conn.execute("UPDATE state SET mcp_state='MCP_TOTALLY_NEW_STATE' WHERE host='listed.example'")
+    # D18: inventory_derived is a materialised TABLE, rebuilt only on demand -
+    # not a view that would see this UPDATE immediately. A real state change
+    # only reaches it through a reload (inventory.ensure_views then
+    # derive.ensure_view), same as load.load_snapshot does.
+    inventory.ensure_views(conn)
+    derive.ensure_view(conn)
     with pytest.raises(derive.UnmappedStateError, match="MCP_TOTALLY_NEW_STATE"):
         derive.assert_partitions(conn)
 

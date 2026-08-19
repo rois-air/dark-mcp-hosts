@@ -3,6 +3,7 @@ import http.client
 import os
 import shutil
 import socket
+import sqlite3
 import threading
 from urllib.parse import urlencode
 
@@ -72,6 +73,44 @@ def test_missing_database_prints_loader_instruction_and_exits_nonzero(capsys, tm
         cli.main(["serve", "--db", missing_db])
     assert exc.value.code != 0
     assert "python -m analysis load" in capsys.readouterr().err
+
+
+def test_stale_materialisation_prints_rebuild_instruction_and_exits_nonzero(capsys, tmp_path):
+    """D18 acceptance: 'if the materialised table is missing (a DB loaded by
+    an older build), the server says so and names the command to rebuild -
+    it does not fall back to the slow path and hang.' Simulate an
+    older-build database by dropping the materialised `inventory` table
+    (base tables stay, exactly what a pre-D18 database's base rows would
+    look like once its own view-shaped `inventory` is torn down)."""
+    from analysis import __main__ as cli
+
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("DROP TABLE inventory")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["serve", "--db", db_path])
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert "python -m analysis load" in err
+    assert db_path in err
+
+
+def test_make_server_raises_stale_materialisation_error_not_a_hang(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("DROP TABLE inventory")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(server.StaleMaterialisationError):
+        server.make_server(port=0, db_path=db_path)
 
 
 def test_banner_lists_exactly_the_snapshots_present_in_the_db(tmp_path):

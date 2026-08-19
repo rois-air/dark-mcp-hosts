@@ -139,6 +139,43 @@ def test_loading_two_snapshots_keeps_both_and_reload_leaves_the_other_byte_ident
         conn.close()
 
 
+def test_a_crash_during_materialisation_leaves_no_table_inconsistent(tmp_path, monkeypatch):
+    """D18 acceptance: 'a load that raises partway leaves no materialised
+    table inconsistent with the base tables.' Base-table inserts and the
+    inventory/derived rebuild share one transaction (load_snapshot's own
+    BEGIN/commit/rollback) - a failure inside the rebuild step must roll
+    back the inserts too, so the materialised tables staying exactly as
+    they were is consistency, not luck."""
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_DIR, db_path)
+    load.load_snapshot(FIXTURE_DIR_2, db_path)
+
+    def _table_snapshot(conn):
+        tables = ("seed", "state", "verdicts", "captures", "inventory", "inventory_derived")
+        return {t: conn.execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall() for t in tables}
+
+    conn = sqlite3.connect(db_path)
+    try:
+        before = _table_snapshot(conn)
+    finally:
+        conn.close()
+
+    def _boom(conn):
+        raise RuntimeError("simulated crash mid-materialisation")
+
+    monkeypatch.setattr(load.derive, "ensure_view", _boom)
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        load.load_snapshot(FIXTURE_DIR, db_path)  # reload - inserts would run, then the crash
+
+    conn = sqlite3.connect(db_path)
+    try:
+        after = _table_snapshot(conn)
+    finally:
+        conn.close()
+
+    assert after == before
+
+
 def test_sha256_mismatch_fails_loudly_and_writes_no_db(tmp_path):
     db_path = tmp_path / "x.sqlite"
     with pytest.raises(load.LoadError) as exc:

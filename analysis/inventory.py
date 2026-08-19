@@ -1,15 +1,31 @@
-"""The union inventory - as VIEWS, never a materialised table.
+"""The union inventory - MATERIALISED TABLES, rebuilt whole on every load.
 
-A materialised union can go stale against its inputs, which is the failure
-mode this project keeps publishing corrections for (DASHBOARD.md's defect
-table); a view re-derives on every query instead, at a measured cost
-(65,675 rows in 0.455s on the real census) far below what would justify a
-build step.
+D03 shipped these as views: a materialised union can go stale against its
+inputs, and a view re-derives on every query instead, measured then at
+65,675 rows in 0.455s. D18 revisits that decision on a new measurement, not
+on taste: at census scale (four real snapshots, 752,454 captures) the same
+view cost 94-160s PER REFERENCE, and every card pays it from scratch - GET /
+never returned, killed at 9 minutes. Materialising takes 15.4s once, at
+load time, and every subsequent query answers in well under a second.
 
-Three views, `ensure_views(conn)` (re)creates all of them on a writable
-connection:
+The staleness risk D03 was guarding against is handled a different way here:
+`ensure_views(conn)` still rebuilds every table from the current base rows
+on every call (load.load_snapshot calls it after every snapshot's insert),
+so "materialised" never means "stale" - it means "rebuilt, not re-derived
+per query". There is deliberately no incremental rebuild: the dedup is
+cross-snapshot (loading snapshot A can change which row wins for a target
+snapshot B also saw), so a partial rebuild is not a real option.
 
-- `inventory` - one row per (host, port), the port grain. Dedup by
+Each table is built `CREATE TABLE ... AS SELECT * FROM <view>` off a
+throwaway view holding the exact same SQL D03 used - never restated, so the
+dedup logic keeps exactly one definition. The throwaway view is dropped
+immediately after; nothing outside this module ever queries it, and no
+render path may reference it (see test_no_render_path_queries_the_recursive_view).
+
+Three tables plus one cheap view, `ensure_views(conn)` (re)creates all of
+them on a writable connection:
+
+- `inventory` (TABLE) - one row per (host, port), the port grain. Dedup by
   ROW_NUMBER() OVER (PARTITION BY host, port ORDER BY probe_at DESC,
   snapshot DESC): the latest observation wins the non-source columns, but
   `sources` is UNIONED across every snapshot that ever saw the (host, port)
@@ -18,15 +34,17 @@ connection:
   snapshot. IP-literal rows (`kind='ip'`) are kept, not dropped - there is
   no hostname to normalise them to and this layer has no network path for
   reverse DNS.
-- `inventory_host` - the host grain: one row per host (IP-literal rows
-  excluded - see `inventory_excluded_ip`), taking the strongest mcp_state
-  across that host's ports and a `port_count`. This is NOT the mcp_confidence
-  banding (that is D04's derived column); it is only an internal ranking
-  used to pick which port's row represents the host, and every port's own
-  row is still present, unranked, in `inventory`.
-- `inventory_excluded_ip` - the IP-literal rows dropped from
-  `inventory_host`, each carrying `exclusion_reason` so the exclusion is
-  retrievable rather than silent.
+- `inventory_host` / `inventory_ip_host` (TABLEs) - the host grain, split the
+  same way `inventory` itself splits kind='ip' vs not: one row per host,
+  taking the strongest mcp_state across that host's ports and a
+  `port_count`. This is NOT the mcp_confidence banding (that is D04's
+  derived column); it is only an internal ranking used to pick which port's
+  row represents the host, and every port's own row is still present,
+  unranked, in `inventory`.
+- `inventory_excluded_ip` (VIEW - a plain filter over the now-fast
+  `inventory` table, not worth its own copy) - the IP-literal rows excluded
+  from `inventory_host`, each carrying `exclusion_reason` so the exclusion
+  is retrievable rather than silent.
 
 Nothing here computes a rate - counts only, per CLAUDE.md/DASHBOARD.md.
 stdlib sqlite3 only; no network, no file I/O beyond the connection given.
@@ -51,8 +69,13 @@ _STATE_STRENGTH_SQL = """CASE mcp_state
         ELSE 1
     END"""
 
-INVENTORY_VIEW_SQL = """
-CREATE VIEW inventory AS
+# The recursive dedup, held under a throwaway name - never queried directly
+# by any render path (see test_no_render_path_queries_the_recursive_view).
+# `ensure_views` builds it, materialises `inventory` from it, then drops it.
+_INVENTORY_RECURSIVE_VIEW = "_inventory_recursive_build"
+
+INVENTORY_VIEW_SQL = f"""
+CREATE VIEW {_INVENTORY_RECURSIVE_VIEW} AS
 WITH probe_time AS (
     SELECT snapshot, target_id, MAX(observed_at) AS probe_at
     FROM captures
@@ -140,8 +163,11 @@ WHERE r.host_rn = 1
 """
 
 
-INVENTORY_HOST_VIEW_SQL = _host_rollup_sql("inventory_host", "kind != 'ip'")
-INVENTORY_IP_HOST_VIEW_SQL = _host_rollup_sql("inventory_ip_host", "kind = 'ip'")
+_INVENTORY_HOST_RECURSIVE_VIEW = "_inventory_host_recursive_build"
+_INVENTORY_IP_HOST_RECURSIVE_VIEW = "_inventory_ip_host_recursive_build"
+
+INVENTORY_HOST_VIEW_SQL = _host_rollup_sql(_INVENTORY_HOST_RECURSIVE_VIEW, "kind != 'ip'")
+INVENTORY_IP_HOST_VIEW_SQL = _host_rollup_sql(_INVENTORY_IP_HOST_RECURSIVE_VIEW, "kind = 'ip'")
 
 INVENTORY_EXCLUDED_IP_VIEW_SQL = f"""
 CREATE VIEW inventory_excluded_ip AS
@@ -150,18 +176,50 @@ FROM inventory
 WHERE kind = 'ip'
 """
 
-_VIEWS = ("inventory_excluded_ip", "inventory_ip_host", "inventory_host", "inventory")
+# The three materialised tables, and the throwaway view each is built from -
+# same order both ways (drop derived-on-inventory before inventory itself;
+# rebuild inventory first so the other two see its fresh rows).
+_TABLES = ("inventory_host", "inventory_ip_host", "inventory")
+_ALL_NAMES = ("inventory_excluded_ip",) + _TABLES
+_BUILD_VIEWS = (
+    _INVENTORY_RECURSIVE_VIEW, _INVENTORY_HOST_RECURSIVE_VIEW, _INVENTORY_IP_HOST_RECURSIVE_VIEW,
+)
+
+
+def _drop_if_exists(conn, name):
+    """DROP `name` regardless of whether it is currently a TABLE or a VIEW -
+    plain `DROP VIEW IF EXISTS` raises OperationalError ('use DROP TABLE to
+    delete table X') when the object exists but is the other kind, which is
+    exactly what happens on the second call onward once `ensure_views` has
+    turned these into tables (and on a pre-D18 database transitioning from
+    views)."""
+    row = conn.execute("SELECT type FROM sqlite_master WHERE name=?", (name,)).fetchone()
+    if row is not None:
+        conn.execute(f"DROP {row[0].upper()} {name}")
 
 
 def ensure_views(conn):
-    """(Re)create the inventory views on `conn`. Drops in dependency order
-    (the two derived views before the base one) then recreates in the
-    reverse order, so calling this again after a reload never fails on a
-    stale definition and never leaves a half-dropped set.
+    """(Re)build the inventory tables (and the one cheap view on top) on
+    `conn`, from the base tables' CURRENT rows - every loaded snapshot, not
+    just the one just inserted (the dedup is cross-snapshot, so a partial
+    rebuild is not a real option; see module docstring). Drops everything
+    first, then rebuilds `inventory` before the two rollups that read it, so
+    calling this again after a reload never fails on a stale definition and
+    never leaves a half-dropped set.
     """
-    for name in _VIEWS:
-        conn.execute(f"DROP VIEW IF EXISTS {name}")
+    for name in _ALL_NAMES + _BUILD_VIEWS:
+        _drop_if_exists(conn, name)
+
     conn.execute(INVENTORY_VIEW_SQL)
+    conn.execute(f"CREATE TABLE inventory AS SELECT * FROM {_INVENTORY_RECURSIVE_VIEW}")
+    conn.execute(f"DROP VIEW {_INVENTORY_RECURSIVE_VIEW}")
+
     conn.execute(INVENTORY_HOST_VIEW_SQL)
+    conn.execute(f"CREATE TABLE inventory_host AS SELECT * FROM {_INVENTORY_HOST_RECURSIVE_VIEW}")
+    conn.execute(f"DROP VIEW {_INVENTORY_HOST_RECURSIVE_VIEW}")
+
     conn.execute(INVENTORY_IP_HOST_VIEW_SQL)
+    conn.execute(f"CREATE TABLE inventory_ip_host AS SELECT * FROM {_INVENTORY_IP_HOST_RECURSIVE_VIEW}")
+    conn.execute(f"DROP VIEW {_INVENTORY_IP_HOST_RECURSIVE_VIEW}")
+
     conn.execute(INVENTORY_EXCLUDED_IP_VIEW_SQL)

@@ -52,6 +52,13 @@ def main(argv=None):
         except server.MissingDatabaseError as exc:
             print(f"no database at {exc.db_path} - run: python -m analysis load", file=sys.stderr)
             sys.exit(1)
+        except server.StaleMaterialisationError as exc:
+            print(
+                f"{exc.db_path} predates the materialised inventory tables (D18) - "
+                "run: python -m analysis load",
+                file=sys.stderr,
+            )
+            sys.exit(1)
         except OSError as exc:
             print(f"cannot bind 127.0.0.1:{args.port}: {exc}", file=sys.stderr)
             sys.exit(1)

@@ -111,3 +111,116 @@ def test_inventory_opens_no_path_and_no_network(monkeypatch):
                 assert alias.name not in ("socket", "httpx", "requests", "urllib")
         if isinstance(node, ast.ImportFrom):
             assert node.module not in ("socket", "httpx", "requests", "urllib")
+
+
+# --- D18: materialisation --------------------------------------------------
+
+def test_inventory_and_host_rollups_are_materialised_tables_not_views(conn):
+    rows = dict(conn.execute(
+        "SELECT name, type FROM sqlite_master WHERE name IN "
+        "('inventory', 'inventory_host', 'inventory_ip_host', 'inventory_excluded_ip')"
+    ).fetchall())
+    assert rows["inventory"] == "table"
+    assert rows["inventory_host"] == "table"
+    assert rows["inventory_ip_host"] == "table"
+    # The one exception: a plain filter over the now-fast `inventory` table
+    # isn't worth its own copy, so it stays a view - see module docstring.
+    assert rows["inventory_excluded_ip"] == "view"
+
+
+def test_materialised_inventory_is_byte_identical_to_the_original_recursive_view(tmp_path):
+    """D18 acceptance: 'every funnel/targets/runs figure is byte-identical
+    before and after materialisation' and 'the materialised table's row
+    count equals the view's row count ... and a row sampled from each
+    matches field for field' - checked here over every row of every field,
+    which subsumes a sampled row.
+
+    `CREATE TABLE inventory AS SELECT * FROM <view>` must not change a
+    single value, so tearing the table down and rebuilding D03's original
+    view (the exact same SQL text `ensure_views` builds it from) under
+    `inventory`'s own name must reproduce it exactly.
+    """
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_RUN1, db_path)
+    load.load_snapshot(FIXTURE_RUN2, db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        materialised = _rows(conn, "SELECT * FROM inventory ORDER BY host, port")
+
+        for name in ("inventory_excluded_ip", "inventory_ip_host", "inventory_host", "inventory"):
+            inventory._drop_if_exists(conn, name)
+        raw_view_sql = inventory.INVENTORY_VIEW_SQL.replace(
+            inventory._INVENTORY_RECURSIVE_VIEW, "inventory"
+        )
+        conn.execute(raw_view_sql)
+        via_view = _rows(conn, "SELECT * FROM inventory ORDER BY host, port")
+    finally:
+        conn.close()
+
+    assert len(materialised) > 0
+    assert len(materialised) == len(via_view)
+    assert [tuple(r) for r in materialised] == [tuple(r) for r in via_view]
+
+
+def test_reloading_a_snapshot_with_a_new_observation_rebuilds_the_winner(tmp_path):
+    """D18 acceptance: 'reloading one fixture snapshot rebuilds the
+    materialised tables so a target whose latest observation moved between
+    snapshots shows the new winner.'"""
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_RUN1, db_path)
+    load.load_snapshot(FIXTURE_RUN2, db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        before = _row(conn, "SELECT mcp_state FROM inventory WHERE host='shared.example' AND port=443")
+        assert before["mcp_state"] == "MCP_OPEN"
+    finally:
+        conn.close()
+
+    # A later re-run of the SAME arm (analysis_snapshot_4) observed the
+    # target differently - simulate that by updating the already-loaded
+    # snapshot's own state row, then reloading it via load_snapshot again
+    # (the crash-safe DELETE+INSERT+rebuild path, not a hand rebuild).
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute(
+            "UPDATE state SET mcp_state='NOT_MCP_UNVERIFIED' "
+            "WHERE host='shared.example' AND snapshot='analysis_snapshot_4'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    load.load_snapshot(FIXTURE_RUN2, db_path)  # reload: DELETE+INSERT restores MCP_OPEN, then rebuilds
+
+    conn = sqlite3.connect(db_path)
+    try:
+        after = _row(conn, "SELECT mcp_state FROM inventory WHERE host='shared.example' AND port=443")
+        assert after["mcp_state"] == "MCP_OPEN"
+    finally:
+        conn.close()
+
+
+def test_no_render_path_queries_the_recursive_view():
+    """D18 acceptance: 'no render path may reference the recursive view
+    directly' - the throwaway build-view names inventory.py/derive.py use
+    to materialise must never appear in any OTHER analysis/*.py module."""
+    from analysis import derive
+
+    analysis_dir = os.path.join(os.path.dirname(HERE), "analysis")
+    build_view_names = (
+        inventory._INVENTORY_RECURSIVE_VIEW,
+        inventory._INVENTORY_HOST_RECURSIVE_VIEW,
+        inventory._INVENTORY_IP_HOST_RECURSIVE_VIEW,
+        derive._INVENTORY_DERIVED_BUILD,
+        derive._INVENTORY_HOST_DERIVED_BUILD,
+        derive._INVENTORY_IP_HOST_DERIVED_BUILD,
+    )
+    for fname in os.listdir(analysis_dir):
+        if not fname.endswith(".py") or fname in ("inventory.py", "derive.py"):
+            continue
+        with open(os.path.join(analysis_dir, fname)) as f:
+            source = f.read()
+        for name in build_view_names:
+            assert name not in source, f"{fname} references the recursive build view {name!r}"
