@@ -112,6 +112,23 @@ DEGATE_PLATFORM_LANE = True
 # GET to a host that is currently ALIVE - a change in kind from "at most one GET
 # per dark candidate", not just in volume. Turn on deliberately, not by drifting.
 DEGATE_DIRECT_TENANTS = False
+
+# One GET to the NAME UNDER TEST for a resolving name whose CNAME points at a
+# body-confirmable platform. 243 names: Vercel 155, Heroku 49, GitHub Pages 27,
+# Azure App Service 11, ngrok 1. The other 2,122 names on vendored patterns are
+# `confirmation: manual` and are never fetched.
+#
+# This is a deliberate widening of the footprint, authorised for this research.
+# A dark candidate's GET lands on a platform ingress because nothing is running;
+# these hosts ARE running and serving somebody's users. What buys the widening is
+# that no smaller request answers the question: the CNAME target is a shared
+# ingress (cname.vercel-dns.com fronts every Vercel custom domain) and says the
+# same thing about claimed and abandoned names alike. Only the name's own Host
+# header makes the platform answer about that name. Assuming otherwise published
+# 128 live sites as takeoverable.
+#
+# Still one GET, GET / only, no retries, global rate limit, sequential judging.
+DEGATE_LIVE_HOST_GET = True
 RETRY_MAX = 5
 # Cap for the response body kept on each capture. Stage 2 truncates the body to
 # this length when writing body_snippet; stage 3's MCPTEXT scan reads only this

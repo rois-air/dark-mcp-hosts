@@ -76,32 +76,105 @@ def _run(tmp_path, client, **kw):
     return read_stage(str(out))
 
 
-def test_a_live_platform_name_is_surfaced_for_review_not_asserted(tmp_path):
-    """These two tests used to assert the opposite, and passed, because the
-    fixture picked a PER-TENANT cname (`ghost.vercel.app`) - the one shape where
-    fetching the CNAME target is meaningful. Real Vercel custom domains almost
-    all point at the SHARED `cname.vercel-dns.com`, where the same fetch returns
-    "deployment could not be found" for claimed and abandoned names alike. The
-    invented data was right for a reason nobody stated, and production was the
-    other shape 128 times over.
+SHARED = "cname.vercel-dns.com"   # what real Vercel custom domains point at
 
-    A resolving name now yields a review candidate and no claim.
+
+def test_the_get_goes_to_the_name_under_test_not_the_cname_target(tmp_path):
+    """THE regression. 128 live claimed sites were published as takeoverable
+    because the fetch went to the CNAME target - one shared ingress serving
+    every Vercel custom domain, which answers "deployment could not be found"
+    for claimed and abandoned names alike.
+
+    The plan here answers the unclaimed fingerprint at the SHARED host and a
+    running app at the name itself: the old code scores this takeoverable, the
+    correct code scores it claimed. FakeClient raises on any unplanned URL, so
+    the asserted call list is exhaustive.
     """
-    _setup(tmp_path, "app.example.com",
-           _live_cname("app.example.com", "cname.vercel-dns.com"))
-    client = FakeClient({})   # unplanned GETs raise, which is the assertion
+    _setup(tmp_path, "app.example.com", _live_cname("app.example.com", SHARED))
+    client = FakeClient({f"https://{SHARED}/": FakeResponse(404, VERCEL_UNCLAIMED),
+                         "https://app.example.com/": FakeResponse(200, VERCEL_CLAIMED)})
     rows = _run(tmp_path, client, degate=True)
 
-    assert len(rows) == 1
+    assert client.calls == ["https://app.example.com/"]
+    assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["confidence"] == "high"
+    assert rows[0]["verdict"]["review"] is False
+
+
+def test_an_unclaimed_slot_on_a_live_name_is_takeoverable(tmp_path):
+    """The finding the lane exists for: DNS points at Vercel, Vercel says it has
+    no deployment for this name, so the slot is there for the taking."""
+    _setup(tmp_path, "app.example.com", _live_cname("app.example.com", SHARED))
+    client = FakeClient({"https://app.example.com/": FakeResponse(404, VERCEL_UNCLAIMED)})
+    rows = _run(tmp_path, client, degate=True)
+
     assert rows[0]["verdict"] == {
-        "takeoverable": False, "method": "PROVIDER_FINGERPRINT",
-        "platform": "Vercel", "confidence": "low", "review": True}
+        "takeoverable": True, "method": "PROVIDER_FINGERPRINT",
+        "platform": "Vercel", "confidence": "high", "review": False}
     # RDAP must NOT have been asked: the name resolves, so its apex is
     # registered by construction and a lookup is a wasted third-party request.
     assert rows[0]["rdap_status"] == rdap.NOT_APPLICABLE
     assert rows[0]["resolution_status"] == "RESOLVES"
-    # And no body request either: it could only ever have said one thing.
+
+
+def test_a_get_that_never_landed_is_not_a_clean_negative(tmp_path):
+    """A timeout must not read as "the slot is claimed". Every transient network
+    failure would otherwise silently retire a real finding."""
+    class Dead:
+        calls = []
+
+        async def get(self, url, headers=None):
+            self.calls.append(url)
+            raise OSError("connection refused")
+
+    _setup(tmp_path, "app.example.com", _live_cname("app.example.com", SHARED))
+    rows = _run(tmp_path, Dead(), degate=True)
+
+    assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["confidence"] == "low"
+    assert rows[0]["verdict"]["review"] is True
+
+
+def test_a_platform_with_no_body_fingerprint_is_never_fetched(tmp_path):
+    """No fingerprint means no GET can match, so the request is pure footprint
+    with no information in it. Railway is `vulnerable: false` as vendored, so it
+    is not queued for review either - a manual entry we declined to call
+    vulnerable must not resurface as a question."""
+    _setup(tmp_path, "app.example.com",
+           _live_cname("app.example.com", "svc.up.railway.app"))
+    client = FakeClient({})   # any request raises
+    rows = _run(tmp_path, client, degate=True)
+
     assert client.calls == []
+    assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["review"] is False
+
+
+def test_a_vulnerable_platform_we_cannot_confirm_is_queued_for_review(tmp_path):
+    """Elastic Beanstalk is vulnerable but confirmed by target NXDOMAIN, which
+    on a RESOLVING name says nothing. Unanswered, not answered no."""
+    _setup(tmp_path, "app.example.com",
+           _live_cname("app.example.com", "env.eu-west-2.elasticbeanstalk.com"))
+    client = FakeClient({})
+    rows = _run(tmp_path, client, degate=True)
+
+    assert client.calls == []
+    assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["review"] is True
+
+
+def test_the_live_get_can_be_turned_off_without_touching_the_dark_lane(tmp_path,
+                                                                       monkeypatch):
+    """DEGATE_LIVE_HOST_GET is the footprint switch. Off, the lane still lists
+    its candidates for review - it just stops asserting about them."""
+    monkeypatch.setattr(config, "DEGATE_LIVE_HOST_GET", False)
+    _setup(tmp_path, "app.example.com", _live_cname("app.example.com", SHARED))
+    client = FakeClient({})
+    rows = _run(tmp_path, client, degate=True)
+
+    assert client.calls == []
+    assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["review"] is True
 
 
 def test_the_body_lane_still_confirms_a_DARK_name(tmp_path):
@@ -249,20 +322,16 @@ def test_bootstrap_failure_is_not_cached(tmp_path):
     assert cache.entries == {}
 
 
-def test_a_resolving_platform_name_is_never_claimed_takeoverable(monkeypatch):
-    """The false-positive regression, in one assertion.
-
-    128 live claimed sites were published as takeoverable at high confidence
-    because _confirm_body fetched the CNAME TARGET (cname.vercel-dns.com),
-    which answers "deployment could not be found" for everyone. Here the body
-    lane is rigged to return that exact fingerprint - the worst case - and the
-    verdict must still refuse to assert.
-    """
+def test_the_shared_ingress_answer_alone_never_decides(monkeypatch):
+    """Unit-level guard on the same regression, from the other direction: rig
+    the body lane to always return the unclaimed fingerprint - as the shared
+    ingress genuinely does - and confirm the verdict is driven by a request to
+    the name under test, not by that constant."""
     async def go():
-        calls = []
+        asked = []
 
         async def spy(client, host, contact, bucket, throttle=None):
-            calls.append(host)
+            asked.append(host)
             return "The deployment could not be found on Vercel"
 
         monkeypatch.setattr(s4_takeover, "_confirm_body", spy)
@@ -270,11 +339,8 @@ def test_a_resolving_platform_name_is_never_claimed_takeoverable(monkeypatch):
                               "cname_chain": ["cname.vercel-dns.com"]}
         verdict, rdap_status = await s4_takeover._build_verdict_for_host(
             "claimed.example", dns_live_on_vercel, None, None, CONTACT, None, {})
-        assert verdict["takeoverable"] is False
-        assert verdict["confidence"] == "low"
-        assert verdict["review"] is True   # surfaced, not asserted
+        assert asked == ["claimed.example"], "asked the ingress, not the name"
+        assert verdict["takeoverable"] is True     # this rigged body says unclaimed
         assert rdap_status == rdap.NOT_APPLICABLE
-        # And the request that could only ever say one thing is not made at all.
-        assert calls == []
 
     asyncio.run(go())

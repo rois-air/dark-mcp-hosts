@@ -132,9 +132,21 @@ def _load_host_dns(captures_path):
 
 
 async def _confirm_body(client, host, contact, bucket, throttle=None):
-    """One GET to the platform's own hostname, capped like stage 2's
-    body_snippet. Returns None (never raises) on any connection failure -
-    that just means the body lane can't confirm, not that the walk stops.
+    """One GET, capped like stage 2's body_snippet. Returns None (never raises)
+    on any connection failure - that just means the body lane can't confirm,
+    not that the walk stops.
+
+    WHICH host to pass is the whole question, and getting it wrong published 128
+    false positives:
+
+      dark lane      -> the CNAME TARGET. The name under test does not resolve,
+                        so there is nothing to ask; the target IS the slot.
+      resolving lane -> the NAME UNDER TEST. Its CNAME target is a shared
+                        ingress (cname.vercel-dns.com serves every Vercel custom
+                        domain), which answers "deployment could not be found"
+                        for claimed and abandoned names alike. Only a request
+                        carrying the name's own Host header makes the platform
+                        say anything specific to it.
     """
     headers = {"User-Agent": config.user_agent_for(contact)}
     url = f"https://{host}/"
@@ -182,37 +194,51 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
             "review": False,
         }, rdap_status
 
-    body_platform = None
-    if (dark_reason is not None and cname_platform and cname_platform["vulnerable"]
-            and cname_platform["confirmation"] == "body"):
-        # Dark lane only. On a name that still RESOLVES this request cannot
-        # answer the question - see the resolving branch below.
-        body = await _confirm_body(client, final_target, contact, bucket, throttle)
-        if body:
-            body_platform, _snippet = match_body(body)
+    body_platform, body = None, None
+    if cname_platform and cname_platform["vulnerable"] and cname_platform["confirmation"] == "body":
+        if dark_reason is not None:
+            probe_host = final_target       # nothing answers at `host`
+        elif config.DEGATE_LIVE_HOST_GET:
+            probe_host = host               # the only request that distinguishes
+        else:
+            probe_host = None
+        if probe_host is not None:
+            body = await _confirm_body(client, probe_host, contact, bucket, throttle)
+            if body:
+                body_platform, _snippet = match_body(body)
 
     if cname_platform:
         both_match = body_platform is not None and body_platform["platform"] == cname_platform["platform"]
         if dark_reason is None:
-            # A resolving name on a platform pattern CANNOT be judged from here,
-            # and this branch used to claim otherwise.
+            # A resolving name is takeoverable only if the platform, asked about
+            # THIS name, says it has no deployment for it. Nothing else in the
+            # DNS distinguishes a claimed slot from an abandoned one.
             #
-            # The reasoning was right: a claimed Vercel app and an abandoned one
-            # carry the same CNAME, so only the platform's "no such deployment"
-            # page separates them. The implementation then asked the platform
-            # about the WRONG NAME. docs.x.com, docs.attio.com, www.ninjachat.ai
-            # and mcp.law.ai all CNAME to the one host cname.vercel-dns.com, so
-            # _confirm_body fetched that same URL for each; Vercel has no project
-            # bound to that literal hostname and answers "The deployment could
-            # not be found on Vercel" every time. The fingerprint matched, and
-            # 128 live claimed sites - Notion's and X's developer docs among
-            # them - were published as takeoverable at HIGH confidence.
-            #
-            # The input never depended on the name under test, so the check was
-            # a constant wearing a conditional's clothes. Confirming it properly
-            # means a GET to the name under test, carrying its own Host header -
-            # a live third-party host, outside "one GET per dark candidate". So
-            # this lane surfaces candidates for review and asserts nothing.
+            # This branch once returned `both_match` computed from a fetch of the
+            # CNAME target, which for the 155 Vercel names was the single shared
+            # host cname.vercel-dns.com - the same URL, the same "deployment
+            # could not be found", for every one of them. 128 live claimed sites,
+            # Notion's and X's developer docs among them, were published as
+            # takeoverable at HIGH confidence.
+            confirmable = (cname_platform["vulnerable"]
+                           and cname_platform["confirmation"] == "body")
+            if confirmable and config.DEGATE_LIVE_HOST_GET and body is not None:
+                # Both directions are high confidence: the platform answered
+                # about this exact name. `not both_match` means it served
+                # something real, i.e. the slot is somebody's.
+                return {
+                    "takeoverable": both_match,
+                    "method": "PROVIDER_FINGERPRINT",
+                    "platform": cname_platform["platform"],
+                    "confidence": "high",
+                    "review": False,
+                }, rdap_status
+            # A GET that never landed is an unanswered question, not a clean
+            # negative - falling through to `takeoverable: False` at HIGH
+            # confidence would turn every timeout into a claimed slot.
+            # Vulnerable but unconfirmable from here - either the platform has no
+            # body fingerprint (`confirmation: manual`) or the live GET is off.
+            # Say so rather than implying a clean negative.
             return {
                 "takeoverable": False,
                 "method": "PROVIDER_FINGERPRINT",

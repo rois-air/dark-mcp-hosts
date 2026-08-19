@@ -13,11 +13,12 @@ found serving on it, and both previous filters here excluded names that could
 still lapse. Each run writes watch/<date>.json and prints what changed since the
 previous run - the diff is the product, not the census.
 
-This never contacts an MCP server. The only traffic is DNS to a resolver and
-RDAP to a registry, plus (for a CNAME already pointed at a body-confirmation
-platform) one GET to THAT PLATFORM - never to the name under test. That is why
-it is safe to run on a schedule when the full pipeline is not: no probe, no
-per-host lane, nothing for the one-request-per-host rule to govern.
+This never runs the MCP probe. The traffic is DNS to a resolver, RDAP to a
+registry, and one GET per name whose CNAME points at a body-confirmable
+platform - 243 of them, to the NAME UNDER TEST, because its CNAME target is a
+shared ingress that answers the same thing for claimed and abandoned names
+alike (see config.DEGATE_LIVE_HOST_GET). GET / only, no retries, judging is
+sequential, so it is one request at a time under the global rate limit.
 
 Detection only, unchanged: it reads DNS and registry records and stops.
 
