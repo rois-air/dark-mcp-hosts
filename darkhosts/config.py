@@ -104,19 +104,27 @@ RDAP_RATE_PER_REGISTRY = 2  # requests/sec, per registry endpoint
 # platforms.json carries a `confirmation: body` mode for 26 of 63 entries that
 # the gate could never reach. Measured cost: 243 GETs, and each one goes to the
 # PLATFORM's hostname, never the customer domain, so this adds no exposure to a
-# third-party victim.
+# third-party victim. This lane is mechanism A: the name reached the platform by
+# CNAME, so stage 4 judges it on `claim_custom_domain`.
 DEGATE_PLATFORM_LANE = True
 
 # The THIRD population: names that ARE the tenant (foo.workers.dev, no CNAME).
-# 1,600 names, 1,038 MCP-positive. Off by default because checking one means a
-# GET to a host that is currently ALIVE - a change in kind from "at most one GET
-# per dark candidate", not just in volume. Turn on deliberately, not by drifting.
+# 1,600 names, 1,038 MCP-positive. This lane is mechanism B - nobody has to
+# attach a foreign name, the attacker just re-registers the slot - so stage 4
+# judges it on `claim_tenant_slot`, and most of platforms.json is `null` there,
+# which means most of these names come out as review rather than as a verdict.
+# Off by default because checking one means a GET to a host that is currently
+# ALIVE - a change in kind from "at most one GET per dark candidate", not just
+# in volume. Turn on deliberately, not by drifting.
 DEGATE_DIRECT_TENANTS = False
 
 # One GET to the NAME UNDER TEST for a resolving name whose CNAME points at a
-# body-confirmable platform. 243 names: Vercel 155, Heroku 49, GitHub Pages 27,
-# Azure App Service 11, ngrok 1. The other 2,122 names on vendored patterns are
-# `confirmation: manual` and are never fetched.
+# body-confirmable platform we also believe is claimable this way
+# (`claim_custom_domain: true`). 243 names: Vercel 155, Heroku 49,
+# GitHub Pages 27, Azure App Service 11, ngrok 1 - of which Azure App Service is
+# now `claim_custom_domain: false` (Azure binds a custom hostname only to the
+# app the record already points at) and is no longer fetched. The other 2,122
+# names on vendored patterns are `confirmation: manual` and never were.
 #
 # This is a deliberate widening of the footprint, authorised for this research.
 # A dark candidate's GET lands on a platform ingress because nothing is running;

@@ -10,8 +10,14 @@ Two lanes, evaluated per dark target (NO_DNS, DANGLING_CNAME, DEAD_A_RECORD):
       platform (darkhosts.platforms), optionally confirmed by one HTTP GET
       to that platform's own hostname matching its not-found body
       fingerprint. `platform` is populated whenever the CNAME matches a
-      known host, claimable or not; not_claimable/manual platforms never
-      come out takeoverable (enforced already in platforms.json).
+      known host, claimable or not.
+
+For a name that RESOLVES, Lane B asks platforms.json which of its two takeover
+mechanisms applies (see darkhosts/platforms.py) and reads THAT field:
+reached-by-CNAME asks `claim_custom_domain`, the-name-IS-the-slot asks
+`claim_tenant_slot`. `false` is a clean negative; `null` is an unknown and
+routes to review, never to silence; `true` still needs the body confirmation
+before anything is reported takeoverable.
 
 DEAD_A_RECORD with neither lane confirming anything is a live IP that
 merely refused every connection - takeoverable=false, confidence=low,
@@ -26,7 +32,7 @@ import httpx
 
 from .. import config, rdap
 from ..adapters import is_ephemeral_tunnel
-from ..platforms import match_body, match_cname
+from ..platforms import auto_confirmable, match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import RegistryThrottle, TokenBucket
 from .s3_classify import host_dark_reason, is_ip_literal, target_id_for_capture
@@ -94,9 +100,9 @@ def _live_platform_hosts(host_dns):
     Only names whose CNAME target matches a vendored pattern are returned. The
     alternative — every resolving name — would be 39,314 rows saying nothing.
     Direct tenant names (the name IS foo.workers.dev, no CNAME) are a THIRD
-    population and are deliberately not here: checking one means a GET to a
-    live host, which widens the footprint beyond "one GET per dark candidate".
-    See DEGATE_DIRECT_TENANTS.
+    population, gated separately behind DEGATE_DIRECT_TENANTS: they are a
+    mechanism-B question, and checking one means a GET to a live host, which
+    widens the footprint beyond "one GET per dark candidate".
     """
     out = []
     for host, dns in sorted(host_dns.items()):
@@ -105,7 +111,9 @@ def _live_platform_hosts(host_dns):
         if host_dark_reason(dns):
             continue  # the dark lane already owns it
         chain = dns.get("cname_chain") or []
-        if chain and match_cname(chain[-1]):
+        if not chain and not config.DEGATE_DIRECT_TENANTS:
+            continue
+        if match_cname(chain[-1] if chain else host):
             out.append((host, dns, None))
     return out
 
@@ -159,6 +167,32 @@ async def _confirm_body(client, host, contact, bucket, throttle=None):
     return body.decode("utf-8", errors="ignore")
 
 
+def _mechanisms(cname_chain, platform):
+    """Which of platforms.json's two takeover mechanisms can apply to a RESOLVING
+    name, given how it reached the platform.
+
+    The name IS the slot -> mechanism B only. There is no custom domain to attach.
+
+    Reached by CNAME -> mechanism A always, and mechanism B too, because the
+    target may itself be a tenant slot the victim can free. We do not try to
+    tell a per-tenant target (myapp.vercel.app) from a shared ingress
+    (cname.vercel-dns.com): guessing wrong in the cautious direction costs one
+    GET, guessing wrong the other way loses a finding.
+
+    EXCEPT when the platform's confirmation is `target_nxdomain`. That value is
+    a statement that a freed slot STOPS RESOLVING - which makes the name dark,
+    which hands it to the dark lane. Mechanism B on such a platform is therefore
+    already covered, and considering it here only manufactures review rows for
+    Elastic Beanstalk and the Azure family whose slots are demonstrably still
+    occupied (their targets resolved, or we would not be in this lane).
+    """
+    if not cname_chain:
+        return ("claim_tenant_slot",)
+    if platform["confirmation"] == "target_nxdomain":
+        return ("claim_custom_domain",)
+    return ("claim_custom_domain", "claim_tenant_slot")
+
+
 async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
                                   bucket, rdap_bootstrap, resolver=None,
                                   throttle=None, cache=None):
@@ -171,6 +205,16 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
     cname_chain = dns_result.get("cname_chain") or []
     final_target = cname_chain[-1] if cname_chain else host
     cname_platform = match_cname(final_target) if final_target else None
+
+    # WHICH of platforms.json's two mechanisms a resolving name is exposed to is
+    # decided by HOW it reached the platform, not by the platform alone:
+    #   reached by CNAME     -> the attacker has to make the platform serve
+    #                           somebody else's name off their own resource
+    #                           (mechanism A, claim_custom_domain)
+    #   the name IS the slot -> the attacker re-registers the slot itself
+    #                           (mechanism B, claim_tenant_slot; only reachable
+    #                           at all when DEGATE_DIRECT_TENANTS is on)
+    mechanism = "claim_custom_domain" if cname_chain else "claim_tenant_slot"
 
     if dark_reason is None:
         # RDAP is informative ONLY for a name that does not resolve. Nothing
@@ -194,8 +238,28 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
             "review": False,
         }, rdap_status
 
+    # Only a platform that answers `true` for the mechanism under test is worth
+    # a request: on `false` there is nothing to find, and on `null` a body would
+    # tell us whether the slot is occupied without telling us whether it could
+    # be claimed - so it buys an unknown a request and leaves it unknown.
+    # The dark lane's gate is `confirmation == "body"` alone, which is what the
+    # retired `vulnerable and confirmation == "body"` already evaluated to.
+    confirmable = cname_platform is not None and cname_platform["confirmation"] == "body"
+    if dark_reason is None:
+        # Probe if EITHER mechanism could be live, not just the one the arrival
+        # shape names. A name reached by CNAME is definitely exposed to A, and
+        # MAY also be exposed to B when its target is a tenant slot the victim
+        # can free - and both mechanisms produce the identical observable, the
+        # platform serving its not-found page for this name. Asking only A here
+        # dropped Azure App Service's 11 names (A false, B true, and a freed
+        # Azure slot still answers "404 Web Site not found") to a clean negative
+        # with no request. The probe is the same single GET whichever mechanism
+        # applies, so buying back the coverage costs nothing.
+        confirmable = confirmable and any(
+            cname_platform[m] is True for m in _mechanisms(cname_chain, cname_platform))
+
     body_platform, body = None, None
-    if cname_platform and cname_platform["vulnerable"] and cname_platform["confirmation"] == "body":
+    if confirmable:
         if dark_reason is not None:
             probe_host = final_target       # nothing answers at `host`
         elif config.DEGATE_LIVE_HOST_GET:
@@ -220,8 +284,22 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
             # could not be found", for every one of them. 128 live claimed sites,
             # Notion's and X's developer docs among them, were published as
             # takeoverable at HIGH confidence.
-            confirmable = (cname_platform["vulnerable"]
-                           and cname_platform["confirmation"] == "body")
+            if cname_platform[mechanism] is False and not any(
+                    cname_platform[m] is True for m in _mechanisms(cname_chain, cname_platform)):
+                # Every mechanism that could apply here is documented as
+                # prevented (see claim_evidence). That is a clean negative, not
+                # a question. Deliberately NOT symmetric with the probe gate
+                # above: `null` on the other mechanism leaves this a clean
+                # negative rather than review, because treating every unknown as
+                # a question would move 681 Railway names into review and drown
+                # the 27 that are genuinely open.
+                return {
+                    "takeoverable": False,
+                    "method": "PROVIDER_FINGERPRINT",
+                    "platform": cname_platform["platform"],
+                    "confidence": "low",
+                    "review": False,
+                }, rdap_status
             if confirmable and config.DEGATE_LIVE_HOST_GET and body is not None:
                 # Both directions are high confidence: the platform answered
                 # about this exact name. `not both_match` means it served
@@ -233,18 +311,21 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
                     "confidence": "high",
                     "review": False,
                 }, rdap_status
-            # A GET that never landed is an unanswered question, not a clean
-            # negative - falling through to `takeoverable: False` at HIGH
-            # confidence would turn every timeout into a claimed slot.
-            # Vulnerable but unconfirmable from here - either the platform has no
-            # body fingerprint (`confirmation: manual`) or the live GET is off.
-            # Say so rather than implying a clean negative.
+            # Everything left is an open question, and all of it goes to review:
+            #  - the mechanism is `null`, i.e. nobody has established whether
+            #    this platform can be claimed this way at all. An unknown is not
+            #    a clean negative; answering it with silence is what made 1,316
+            #    direct-tenant names invisible.
+            #  - or it is `true` but unconfirmable from here: no body
+            #    fingerprint, the live GET is off, or the GET never landed.
+            #    Falling through to `takeoverable: False` would turn every
+            #    timeout into a claimed slot.
             return {
                 "takeoverable": False,
                 "method": "PROVIDER_FINGERPRINT",
                 "platform": cname_platform["platform"],
                 "confidence": "low",
-                "review": bool(cname_platform["vulnerable"]),
+                "review": True,
             }, rdap_status
         nxdomain_confirmed = (
             cname_platform["confirmation"] == "target_nxdomain"
@@ -256,8 +337,14 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
             confidence = "high"
         else:
             confidence = "medium"
+        # The dark lane is deliberately unchanged by the mechanism split: it
+        # still keys off whether the match can be confirmed automatically, which
+        # is all the retired `vulnerable` boolean ever encoded. A dangling CNAME
+        # is really a mechanism-B question, but rewiring this lane onto
+        # `claim_tenant_slot` is a separate, deliberate change - not a side
+        # effect of this one.
         return {
-            "takeoverable": cname_platform["vulnerable"],
+            "takeoverable": auto_confirmable(cname_platform),
             "method": "PROVIDER_FINGERPRINT",
             "platform": cname_platform["platform"],
             "confidence": confidence,

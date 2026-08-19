@@ -15,6 +15,7 @@ import pytest
 
 from darkhosts import config, rdap
 from darkhosts.rdap_cache import RdapCache
+from darkhosts.platforms import match_cname
 from darkhosts.stages import s4_takeover
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 from darkhosts.util_net import RegistryThrottle
@@ -137,9 +138,10 @@ def test_a_get_that_never_landed_is_not_a_clean_negative(tmp_path):
 
 def test_a_platform_with_no_body_fingerprint_is_never_fetched(tmp_path):
     """No fingerprint means no GET can match, so the request is pure footprint
-    with no information in it. Railway is `vulnerable: false` as vendored, so it
-    is not queued for review either - a manual entry we declined to call
-    vulnerable must not resurface as a question."""
+    with no information in it. Railway is also `claim_custom_domain: false` -
+    Railway confirms domain ownership with a TXT record before it routes any
+    traffic - so it is not queued for review either: a documented negative must
+    not resurface as a question."""
     _setup(tmp_path, "app.example.com",
            _live_cname("app.example.com", "svc.up.railway.app"))
     client = FakeClient({})   # any request raises
@@ -150,9 +152,15 @@ def test_a_platform_with_no_body_fingerprint_is_never_fetched(tmp_path):
     assert rows[0]["verdict"]["review"] is False
 
 
-def test_a_vulnerable_platform_we_cannot_confirm_is_queued_for_review(tmp_path):
-    """Elastic Beanstalk is vulnerable but confirmed by target NXDOMAIN, which
-    on a RESOLVING name says nothing. Unanswered, not answered no."""
+def test_a_platform_that_prevents_the_custom_domain_lane_is_a_clean_negative(tmp_path):
+    """Was test_a_vulnerable_platform_we_cannot_confirm_is_queued_for_review,
+    which used Elastic Beanstalk and expected review=True on the strength of
+    `vulnerable: true`. That value came from `confirmation: target_nxdomain`,
+    not from anything about Beanstalk. On the actual mechanism this lane tests,
+    Beanstalk is a documented NO: it has no hostname registration at all, so an
+    environment only ever receives traffic already addressed to its own name and
+    an attacker's differently-named environment cannot be reached. False, not
+    unknown, so it is answered rather than queued."""
     _setup(tmp_path, "app.example.com",
            _live_cname("app.example.com", "env.eu-west-2.elasticbeanstalk.com"))
     client = FakeClient({})
@@ -160,7 +168,60 @@ def test_a_vulnerable_platform_we_cannot_confirm_is_queued_for_review(tmp_path):
 
     assert client.calls == []
     assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["review"] is False
+
+
+def test_an_unknown_mechanism_is_reviewed_never_silently_dropped(tmp_path):
+    """THE bug this schema exists to fix. Cloudflare Pages has no documented
+    answer on whether an attacker can attach a foreign custom domain, so
+    `claim_custom_domain` is null. A null is an open question: it must reach a
+    human, not fall through to "nothing here". Under the old single boolean this
+    name reported as nothing at all - not takeoverable, not even queued."""
+    assert match_cname("site.pages.dev")["claim_custom_domain"] is None
+    _setup(tmp_path, "app.example.com", _live_cname("app.example.com", "site.pages.dev"))
+    client = FakeClient({})   # unknown buys no request: a body cannot answer it
+    rows = _run(tmp_path, client, degate=True)
+
+    assert client.calls == []
+    assert rows[0]["verdict"]["takeoverable"] is False
     assert rows[0]["verdict"]["review"] is True
+
+
+def test_a_platform_that_frees_its_tenant_slot_is_visible_not_silent(tmp_path):
+    """Render is the case that proves the two mechanisms are different
+    questions: it is unknown-to-negative on custom domains, but a deleted Render
+    service demonstrably frees its <service>.onrender.com name. Filed under one
+    conflated `vulnerable: false` that whole population read as "not a takeover"
+    and was reported as nothing. With DEGATE_DIRECT_TENANTS on, the name that IS
+    the slot is judged on claim_tenant_slot and comes out as a finding to look
+    at."""
+    render = match_cname("svc.onrender.com")
+    assert render["claim_tenant_slot"] is True
+    assert render["claim_custom_domain"] is not True   # the lanes disagree
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(config, "DEGATE_DIRECT_TENANTS", True)
+    try:
+        # No CNAME: the name IS the tenant slot.
+        _setup(tmp_path, "svc.onrender.com",
+               {"status": "OK", "a": ["203.0.113.10"], "aaaa": [], "cname_chain": []})
+        rows = _run(tmp_path, FakeClient({}), degate=True)
+    finally:
+        monkey.undo()
+
+    assert len(rows) == 1
+    assert rows[0]["host"] == "svc.onrender.com"
+    assert rows[0]["verdict"]["platform"] == "Render"
+    assert rows[0]["verdict"]["review"] is True        # visible...
+    assert rows[0]["verdict"]["takeoverable"] is False  # ...but never claimed unconfirmed
+
+
+def test_direct_tenant_names_stay_gated_off_by_default(tmp_path):
+    """DEGATE_DIRECT_TENANTS is the footprint switch for the third population.
+    Off (the default), a name that IS a tenant slot is not judged at all."""
+    _setup(tmp_path, "svc.onrender.com",
+           {"status": "OK", "a": ["203.0.113.10"], "aaaa": [], "cname_chain": []})
+    assert _run(tmp_path, FakeClient({}), degate=True) == []
 
 
 def test_the_live_get_can_be_turned_off_without_touching_the_dark_lane(tmp_path,
@@ -344,3 +405,40 @@ def test_the_shared_ingress_answer_alone_never_decides(monkeypatch):
         assert rdap_status == rdap.NOT_APPLICABLE
 
     asyncio.run(go())
+
+
+def test_a_platform_exposed_only_by_the_OTHER_mechanism_is_still_probed(tmp_path):
+    """Azure App Service is claim_custom_domain=False, claim_tenant_slot=True.
+    Choosing the mechanism from the arrival shape alone - "has a CNAME, so ask
+    about custom domains" - dropped its 11 census names to a clean negative with
+    no request. But a freed Azure slot still answers "404 Web Site not found",
+    so the name stays in the resolving lane where the dark lane cannot see it,
+    and mechanism B is live there.
+
+    Either mechanism produces the same observable, and the probe is the same
+    single GET, so the gate is `any mechanism live`, not `the obvious one`.
+    """
+    _setup(tmp_path, "app.example.com",
+           _live_cname("app.example.com", "victim-app.azurewebsites.net"))
+    client = FakeClient({"https://app.example.com/": FakeResponse(404, b"404 Web Site not found")})
+    rows = _run(tmp_path, client, degate=True)
+
+    assert client.calls == ["https://app.example.com/"]
+    assert rows[0]["verdict"]["takeoverable"] is True
+    assert rows[0]["verdict"]["confidence"] == "high"
+
+
+def test_a_freed_slot_that_stops_resolving_is_left_to_the_dark_lane(tmp_path):
+    """The converse. `confirmation: target_nxdomain` IS the statement that a
+    freed slot stops resolving, so its mechanism B is already the dark lane's
+    business. Counting it here would queue Elastic Beanstalk and the Azure
+    family for review on the strength of slots that demonstrably still exist -
+    their targets resolved, or this name would not be in the resolving lane."""
+    _setup(tmp_path, "app.example.com",
+           _live_cname("app.example.com", "env.eu-west-2.elasticbeanstalk.com"))
+    client = FakeClient({})
+    rows = _run(tmp_path, client, degate=True)
+
+    assert client.calls == []
+    assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["review"] is False

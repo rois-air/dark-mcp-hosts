@@ -4,22 +4,52 @@ identify hosting platforms and confirm claimable subdomain-takeover targets.
 Vendored in platforms.json (seeded from mcprecon/fingerprints.json) for
 reproducibility and offline tests - this means it goes stale. To refresh:
 pull the current platform list from https://github.com/EdOverflow/can-i-take-over-xyz,
-re-derive cname_patterns/body_fingerprint/confirmation/vulnerable/caveat per
-platform, and replace platforms.json in place. The loader and the
-match_cname/match_body API do not need to change.
+re-derive the fields below per platform, and replace platforms.json in place.
+The loader and the match_cname/match_body API do not need to change.
 
-`confirmation` says what turns a CNAME suffix match into a real finding, since a
-suffix match alone only proves "points at this platform" - a live app on the
-same platform CNAMEs to the same suffix:
+TWO MECHANISMS, NOT ONE
+-----------------------
+There are two independent ways to end up serving somebody else's hostname on a
+hosting platform, and a platform can be exposed to either, both, or neither.
+platforms.json answers them separately because the answers genuinely differ -
+Render and Cloudflare Pages are false on the first and true on the second.
+
+`claim_custom_domain` - MECHANISM A, claim the custom domain.
+    mcp.law.ai CNAMEs to the platform. An attacker adds mcp.law.ai as a custom
+    domain to THEIR OWN, differently-named resource and the platform starts
+    serving it. True when the CNAME is the platform's only check; false when
+    something the attacker cannot produce stands in the way - a TXT/ACME
+    challenge, a certificate covering the name, an "already in use by another
+    account" refusal, or a validation rule of the form "the record must point
+    at YOUR resource" (which an attacker with a different resource name fails).
+    Also false where the platform has no custom-domain feature at all, since
+    then there is no way to attach a foreign name to your own resource.
+
+`claim_tenant_slot` - MECHANISM B, claim the tenant slot.
+    The name IS myapp.platform.tld, or CNAMEs to it. The tenant deleted their
+    project, freeing `myapp` in the platform's namespace; an attacker registers
+    that name and inherits the hostname. True when deleted names go back in the
+    pool; false when the platform reserves them permanently, or when the
+    hostname embeds something the attacker cannot request - a random hash, an
+    account subdomain, a project number.
+
+Both are tri-state. `null` means UNKNOWN: no vendor documentation or other
+authoritative source settled it. Unknown is an open question, so stage 4 routes
+it to review - never to silence, and never to takeoverable. Every non-null
+value carries `claim_evidence` naming the source it came from; every null says
+why in `caveat`.
+
+`confirmation` is a THIRD, orthogonal question: not "is this exploitable" but
+"can we tell without a human", since a CNAME suffix match alone only proves
+"points at this platform" - a live app on the same platform CNAMEs to the same
+suffix:
   body            - the platform serves a recognisable unclaimed-resource page
   target_nxdomain - the target itself stops resolving when unclaimed; there is
                     no body to match (Azure family, Elastic Beanstalk, Discourse)
-  manual          - takeable only once the name is released on the platform, so
-                    nothing here can confirm it automatically
-  not_claimable   - the platform verifies domain ownership, so a suffix match is
-                    a false positive for takeover. Kept for the platform label
-                    only (stage 4 wants `platform` populated whether claimable
-                    or not).
+  manual          - nothing here can confirm it automatically
+  not_claimable   - no automatic confirmation is wanted; the entry is kept for
+                    the platform label only (stage 4 wants `platform` populated
+                    whether claimable or not).
 """
 import fnmatch
 import json
@@ -53,3 +83,17 @@ def match_body(text):
         if fingerprint and fingerprint in text:
             return platform, fingerprint
     return None, None
+
+
+def auto_confirmable(platform):
+    """Whether a CNAME match on this platform can become a finding with no
+    human in the loop: `body` and `target_nxdomain` can, `manual` and
+    `not_claimable` cannot.
+
+    This is all the retired `vulnerable` boolean ever held - it equalled
+    `confirmation in {body, target_nxdomain}` for all 73 entries, so it was a
+    denormalised copy of `confirmation` and never an independent claim about
+    exploitability. Named here so the dark lane, whose behaviour is unchanged,
+    says what it actually keys off.
+    """
+    return platform["confirmation"] in ("body", "target_nxdomain")
