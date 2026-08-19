@@ -176,6 +176,29 @@ def test_a_crash_during_materialisation_leaves_no_table_inconsistent(tmp_path, m
     assert after == before
 
 
+def test_load_snapshot_alone_populates_the_materialised_tables_with_no_separate_command(tmp_path):
+    """D18 acceptance: 'the rebuild is invoked by load itself, asserted by
+    loading a fixture snapshot and finding the materialised table populated
+    with no separate command run.' Call ONLY load.load_snapshot - no
+    inventory.ensure_views / derive.ensure_view of our own - then query
+    `inventory` and `inventory_derived` directly."""
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_DIR, db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        kind = dict(conn.execute(
+            "SELECT name, type FROM sqlite_master WHERE name IN "
+            "('inventory', 'inventory_derived')"
+        ).fetchall())
+        assert kind["inventory"] == "table"
+        assert kind["inventory_derived"] == "table"
+        assert conn.execute("SELECT count(*) FROM inventory").fetchone()[0] > 0
+        assert conn.execute("SELECT count(*) FROM inventory_derived").fetchone()[0] > 0
+    finally:
+        conn.close()
+
+
 def test_sha256_mismatch_fails_loudly_and_writes_no_db(tmp_path):
     db_path = tmp_path / "x.sqlite"
     with pytest.raises(load.LoadError) as exc:

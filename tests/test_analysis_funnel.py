@@ -186,3 +186,43 @@ def test_render_has_no_external_http_reference(conn):
     body = funnel.render_body(conn, watch_dir=WATCH_DIR)
     assert "http://" not in body
     assert "https://" not in body
+
+
+# --- D18: materialisation timing guard --------------------------------------
+
+_BASE_TABLES = ("captures", "state", "verdicts")
+
+
+def test_rendering_the_funnel_twice_issues_no_base_table_scans_either_time(conn):
+    """D18 acceptance: 'rendering the funnel twice issues no more base-table
+    scans the second time than the first - i.e. the pages read the
+    materialised table, not a re-derived view. Assert via sqlite's
+    statement/scan counters or by counting queries against a wrapped
+    connection, not by wall-clock, which is meaningless at fixture scale.'
+
+    A wrapped connection records every SQL statement sqlite actually
+    executes (set_trace_callback fires for the top-level statement text,
+    not sub-derivations - if `inventory`/`inventory_derived` were still the
+    recursive view, sqlite would need to re-run the captures GROUP BY/join
+    inside that SAME statement, which is exactly the cost D18 measured at
+    94-160s per reference on the real census). If any executed statement
+    names a base table directly, render_body stopped reading the
+    materialised tables and is back to paying that cost.
+    """
+    executed = []
+    conn.set_trace_callback(executed.append)
+    try:
+        funnel.render_body(conn, watch_dir=WATCH_DIR)
+        first_count = len(executed)
+        executed.clear()
+        funnel.render_body(conn, watch_dir=WATCH_DIR)
+        second_count = len(executed)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert second_count <= first_count
+    for sql in executed:
+        for table in _BASE_TABLES:
+            assert f"FROM {table}" not in sql and f"JOIN {table}" not in sql, (
+                f"render_body issued a base-table scan against {table!r}: {sql}"
+            )
