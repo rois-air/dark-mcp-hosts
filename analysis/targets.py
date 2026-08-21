@@ -119,11 +119,28 @@ FROM targets
 
 
 def _parse_now(now):
-    if now is None:
-        return datetime.datetime.now(datetime.timezone.utc)
+    """`now` must already be resolved - see `census_now`. There is
+    deliberately no wall-clock fallback here: the census is a frozen set of
+    snapshots (the newest observation loaded is 2026-08-17), so `datetime.
+    now()` only gets further from every date in it, and is exactly the D30
+    defect (both `last_seen_live` range filters return 0 rows forever)."""
     if isinstance(now, str):
         return datetime.datetime.fromisoformat(now)
     return now
+
+
+def census_now(conn):
+    """The census's own latest observation - the anchor every 'last N' range
+    filter is relative to, instead of the wall clock. `last_seen_live` is
+    already normalised (derive.py) to one canonical, string-comparable
+    representation, so MAX() over it is safe. Falls back to a fixed epoch
+    (never `datetime.now()`) on a census with zero timestamped rows, so a
+    range filter against it honestly returns nothing rather than lying about
+    what 'now' means."""
+    row = conn.execute("SELECT MAX(last_seen_live) FROM inventory_derived").fetchone()
+    if row[0] is None:
+        return datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+    return _parse_now(row[0])
 
 
 def _apply_filters(filters, now):
@@ -162,7 +179,11 @@ def _apply_filters(filters, now):
     if last_seen_live == "never":
         where.append("last_seen_live IS NULL")
     elif last_seen_live in _LAST_SEEN_LIVE_RANGES:
-        cutoff = _parse_now(now) - datetime.timedelta(days=_LAST_SEEN_LIVE_RANGES[last_seen_live])
+        # microsecond=0 so the cutoff's isoformat() matches last_seen_live's
+        # own canonical shape (derive.py's strftime drops microseconds too) -
+        # a length mismatch between the two is exactly how a naive/aware pair
+        # compared wrong before D30.
+        cutoff = (_parse_now(now) - datetime.timedelta(days=_LAST_SEEN_LIVE_RANGES[last_seen_live])).replace(microsecond=0)
         where.append("last_seen_live >= ?")
         params.append(cutoff.isoformat())
 
@@ -173,10 +194,12 @@ def _apply_filters(filters, now):
 def query_targets(conn, filters=None, page=1, page_size=DEFAULT_PAGE_SIZE, now=None):
     """Server-side filtered + paged host-grain rows, plus the total row count
     under the active filter - never the whole inventory shipped to the
-    caller."""
+    caller. `now` anchors the `last_seen_live` range filters; if not given it
+    defaults to `census_now(conn)`, never the wall clock (D30)."""
     filters = filters or {}
+    resolved_now = _parse_now(now) if now is not None else census_now(conn)
     base = _select_sql()
-    where_sql, params = _apply_filters(filters, now)
+    where_sql, params = _apply_filters(filters, resolved_now)
 
     total = conn.execute(f"SELECT COUNT(*) FROM ({base}){where_sql}", params).fetchone()[0]
 
@@ -207,11 +230,28 @@ def takeover_cell(takeover_code):
     return TAKEOVER_LABELS[takeover_code]
 
 
+def _minute_precision(iso_value):
+    """'2026-08-12T18:14:12+00:00' -> '2026-08-12 18:14' (D30, per the
+    mockup). derive.py's strftime already normalises last_seen_live to this
+    exact canonical shape, so slicing off seconds/offset and swapping the
+    separator is safe - no parsing needed."""
+    return iso_value[:16].replace("T", " ")
+
+
+def _bare_date(iso_value):
+    """'2026-08-17T00:00:00Z' -> '2026-08-17' (D30: checked_at renders as a
+    bare date). ISO 8601 always opens with the date, whatever comes after -
+    unlike last_seen_live, checked_at is upstream-owned (verdicts.json) and
+    not run through derive.py's normalisation, so this slices rather than
+    assumes a canonical suffix."""
+    return iso_value[:10] if iso_value else None
+
+
 def last_seen_cell(last_seen_live, last_seen_live_reason):
     """A NULL last_seen_live always renders its reason code - 'never seen
     live by us' is a first-class value, never a blank cell."""
     if last_seen_live is not None:
-        return last_seen_live
+        return _minute_precision(last_seen_live)
     return f"never — {last_seen_live_reason}" if last_seen_live_reason else "never"
 
 
@@ -237,10 +277,23 @@ def _e(value):
 
 _MCP_CONFIDENCE_OPTIONS = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_OPTIONS = ("OPEN", "AUTH_GATED", "DISABLED", "UNREACHED")
-_LAST_SEEN_LIVE_OPTIONS = (("24h", "last 24h"), ("3d", "last 3 days"), ("never", "never seen live by us"))
 _LAST_SEEN_SOURCE_OPTIONS = ("PROBE", "SEED")
 _TAKEOVER_OPTIONS = tuple(TAKEOVER_LABELS.items())
 _KIND_OPTIONS = ("name", "ip")
+
+
+def _last_seen_live_options(freeze_date):
+    """The census is frozen, so 'last 24h' / 'last 3 days' relative to the
+    wall clock is a lie the day after this page ships (D30) - label the
+    option against the census's own freeze date instead, so it reads as
+    'the 24h before this data was taken', never 'since you loaded the page'.
+    `freeze_date` is a bare date string, e.g. from `census_now(conn).date()`.
+    """
+    return (
+        ("24h", f"last 24h before the {freeze_date} freeze"),
+        ("3d", f"last 3 days before the {freeze_date} freeze"),
+        ("never", "never seen live by us"),
+    )
 
 
 def _distinct(conn, expr, source="inventory_host_derived"):
@@ -281,7 +334,8 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     expanded = {h for h in (params.get("expand") or "").split(",") if h}
     filters = {k: params.get(k, "") for k in FILTER_KEYS}
 
-    rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=now)
+    resolved_now = _parse_now(now) if now is not None else census_now(conn)
+    rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
 
     provenance_values = _distinct(conn, "provenance") + ["ABSENT"]
     arm_values = _distinct(conn, "arm")
@@ -295,7 +349,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     filter_html = "".join([
         _select_field("mcp_confidence", _opt_pairs(_MCP_CONFIDENCE_OPTIONS), filters["mcp_confidence"], "MCP confidence"),
         _select_field("access", _opt_pairs(_ACCESS_OPTIONS), filters["access"], "Access"),
-        _select_field("last_seen_live", _LAST_SEEN_LIVE_OPTIONS, filters["last_seen_live"], "Last seen live"),
+        _select_field("last_seen_live", _last_seen_live_options(resolved_now.date().isoformat()), filters["last_seen_live"], "Last seen live"),
         _select_field("last_seen_source", _opt_pairs(_LAST_SEEN_SOURCE_OPTIONS), filters["last_seen_source"], "Last seen source"),
         _select_field("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
         _select_field("provenance", _opt_pairs(provenance_values), filters["provenance"], "Provenance"),
@@ -325,7 +379,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             f'<td>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'
             f'<td>{_e(row["last_seen_source"]) or "—"}</td>'
             f'<td>{_e(takeover_cell(row["takeover_code"]))}</td>'
-            f'<td>{_e(row["checked_at"]) or "—"}</td>'
+            f'<td>{_e(_bare_date(row["checked_at"])) or "—"}</td>'
             f'<td>{_e(row["arm"])}</td></tr>'
         )
         if host in expanded:

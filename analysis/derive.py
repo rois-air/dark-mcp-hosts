@@ -31,6 +31,19 @@ timestamp) or SOURCE_IS_A_LISTING for the registry (a listing is a
 publication, not a sighting). The snapshot freeze date is never substituted -
 there is no seed query time anywhere.
 
+Raw sources disagree on shape: `captures.observed_at` carries microseconds
+and a `+00:00` offset, `seed.sources[].observed_at` is either a bare `Z`
+suffix or (registry entries) no offset at all. Compared as raw strings these
+three shapes do not sort chronologically against each other or against a
+cutoff built from a `datetime` (D30) - a same-instant naive value, being a
+strict prefix of its offset-aware twin, sorts as strictly earlier. `strftime`
+normalises every shape to one canonical `YYYY-MM-DDTHH:MM:SS+00:00` (no
+microseconds, one offset spelling, treating every source as already UTC -
+consistent with there being no timezone field anywhere in this pipeline)
+before it is ever stored as `last_seen_live`, so every consumer - the range
+filter's `>=` comparison and the rendered cell alike - compares and displays
+that one representation, never the raw column.
+
 stdlib sqlite3 only, no file I/O, no network - this module only ever touches
 the connection it is given.
 """
@@ -157,6 +170,15 @@ def _reason_case_sql(family_expr):
     return f"CASE {branches} END"
 
 
+# One canonical shape for every last_seen_live source shape - see the module
+# docstring's "Raw sources disagree on shape" paragraph. Applied at the point
+# a value becomes last_seen_live, so the column is normalised whether it read
+# a NULL-passthrough (strftime returns NULL for a NULL input, so the
+# surrounding CASE's NULL branches are unaffected).
+def _normalise_ts_sql(expr):
+    return f"strftime('%Y-%m-%dT%H:%M:%S+00:00', {expr})"
+
+
 def _derived_view_sql(view_name, base_view):
     """Same shape for any host- or port-grain base view: D09's targets table
     needs the mcp_confidence/access/last_seen_* columns at the host grain too
@@ -183,8 +205,8 @@ SELECT
     {_confidence_case_sql('i.mcp_state')} AS mcp_confidence,
     {_access_case_sql('i.mcp_state')} AS access,
     CASE
-        WHEN i.liveness = 'HTTP_OK' AND i.probe_at IS NOT NULL THEN i.probe_at
-        WHEN ss.max_seed_date IS NOT NULL THEN ss.max_seed_date
+        WHEN i.liveness = 'HTTP_OK' AND i.probe_at IS NOT NULL THEN {_normalise_ts_sql('i.probe_at')}
+        WHEN ss.max_seed_date IS NOT NULL THEN {_normalise_ts_sql('ss.max_seed_date')}
         ELSE NULL
     END AS last_seen_live,
     CASE

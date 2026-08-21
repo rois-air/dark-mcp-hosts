@@ -1,4 +1,5 @@
 import ast
+import json
 import os
 import sqlite3
 
@@ -173,3 +174,87 @@ def test_last_seen_pure_function_reason_codes_by_family():
         == (None, None, "SOURCE_HAS_NO_TIMESTAMP")
     assert derive.last_seen("NO_DNS", [{"source": "registry:official", "observed_at": None}], None) \
         == (None, None, "SOURCE_IS_A_LISTING")
+
+
+# --- D30: last_seen_live is normalised to one representation -----------------
+#
+# Raw observed_at shapes disagree across sources: captures carry microseconds
+# plus a `+00:00` offset, seed sources are either `Z`-suffixed or (registry)
+# bare naive strings with no offset at all. A self-contained minimal base
+# table (not a fixture snapshot) drives derive._derived_view_sql directly,
+# the same SQL every real *_derived table is built from, so this exercises
+# production code rather than re-deriving the logic in the test.
+
+def _mini_derived_conn(rows):
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE mini (target_id TEXT, sources TEXT, liveness TEXT, "
+        "probe_at TEXT, mcp_state TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO mini VALUES (?, ?, ?, ?, ?)",
+        [(r["target_id"], r["sources"], r["liveness"], r["probe_at"], r["mcp_state"])
+         for r in rows],
+    )
+    conn.execute(derive._derived_view_sql("mini_derived", "mini"))
+    return conn
+
+
+def _seed_sources_json(observed_at):
+    return json.dumps([{"source": "registry:official", "observed_at": observed_at}])
+
+
+def test_naive_z_suffixed_and_offset_seed_timestamps_normalise_identically():
+    conn = _mini_derived_conn([
+        {"target_id": "naive.example", "liveness": "NO_DNS", "probe_at": None,
+         "mcp_state": "NOT_MCP_UNVERIFIED", "sources": _seed_sources_json("2026-08-10T00:00:00")},
+        {"target_id": "zsuffix.example", "liveness": "NO_DNS", "probe_at": None,
+         "mcp_state": "NOT_MCP_UNVERIFIED", "sources": _seed_sources_json("2026-08-10T00:00:00Z")},
+        {"target_id": "offset.example", "liveness": "NO_DNS", "probe_at": None,
+         "mcp_state": "NOT_MCP_UNVERIFIED", "sources": _seed_sources_json("2026-08-10T00:00:00+00:00")},
+    ])
+    try:
+        rows = dict(conn.execute("SELECT target_id, last_seen_live FROM mini_derived").fetchall())
+    finally:
+        conn.close()
+    assert rows == {
+        "naive.example": "2026-08-10T00:00:00+00:00",
+        "zsuffix.example": "2026-08-10T00:00:00+00:00",
+        "offset.example": "2026-08-10T00:00:00+00:00",
+    }
+
+
+def test_probe_timestamp_microseconds_are_normalised_away():
+    conn = _mini_derived_conn([
+        {"target_id": "probed.example", "liveness": "HTTP_OK",
+         "probe_at": "2026-08-12T18:14:12.851935+00:00",
+         "mcp_state": "MCP_OPEN", "sources": "[]"},
+    ])
+    try:
+        value = conn.execute(
+            "SELECT last_seen_live FROM mini_derived WHERE target_id='probed.example'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert value == "2026-08-12T18:14:12+00:00"
+
+
+def test_naive_and_offset_aware_same_instant_compare_equal_in_a_range_query():
+    # Before D30's normalisation, a naive value (a strict string prefix of
+    # its offset-aware twin at the same instant) sorted as strictly EARLIER
+    # than an aware cutoff at the identical moment - so a `>=` filter could
+    # wrongly exclude a row that is, in fact, exactly at the boundary.
+    conn = _mini_derived_conn([
+        {"target_id": "naive.example", "liveness": "NO_DNS", "probe_at": None,
+         "mcp_state": "NOT_MCP_UNVERIFIED", "sources": _seed_sources_json("2026-08-10T00:00:00")},
+        {"target_id": "aware.example", "liveness": "NO_DNS", "probe_at": None,
+         "mcp_state": "NOT_MCP_UNVERIFIED", "sources": _seed_sources_json("2026-08-10T00:00:00+00:00")},
+    ])
+    try:
+        cutoff = "2026-08-10T00:00:00+00:00"
+        hosts = {r[0] for r in conn.execute(
+            "SELECT target_id FROM mini_derived WHERE last_seen_live >= ?", (cutoff,)
+        ).fetchall()}
+    finally:
+        conn.close()
+    assert hosts == {"naive.example", "aware.example"}

@@ -334,7 +334,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if tab == "targets":
                 conn = load_readonly_connection(self.server.db_path)
                 try:
-                    body = targets.render_body(conn, split.query)
+                    # D30: never let this default to the wall clock - the
+                    # census is frozen, so the range filters must be anchored
+                    # to the census's own latest observation.
+                    body = targets.render_body(conn, split.query, now=targets.census_now(conn))
                 finally:
                     conn.close()
             elif tab == "funnel":

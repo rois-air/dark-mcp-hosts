@@ -80,6 +80,43 @@ def test_last_seen_live_24h_filter_narrows_relative_to_injected_now(conn):
     assert rows[0]["host"] == "gated.example"
 
 
+# --- D30: range filters anchor to the census, never the wall clock ----------
+
+def test_census_now_is_the_max_last_seen_live_not_the_wall_clock(conn):
+    # gated.example (2026-08-16T00:00:00) is the latest observation in this
+    # fixture - census_now must equal it exactly, never today's real date.
+    import datetime
+    assert targets.census_now(conn) == datetime.datetime(
+        2026, 8, 16, 0, 0, 0, tzinfo=datetime.timezone.utc,
+    )
+
+
+def test_query_targets_with_no_now_given_anchors_to_census_now_not_today(conn):
+    # Omitting `now` entirely must still narrow to a non-zero count against
+    # this frozen fixture - a wall-clock default (today, years after
+    # 2026-08-16) would make every "24h"/"3d" window permanently empty,
+    # which is exactly the D30 defect. census_now is gated.example's
+    # 2026-08-16T00:00:00, so the 24h window (>= 2026-08-15T00:00:00) also
+    # catches multi.example, probed the day before.
+    rows, total = targets.query_targets(conn, {"last_seen_live": "24h"})
+    assert total == 2
+    assert _hosts(rows) == ["gated.example", "multi.example"]
+
+
+def test_render_body_with_no_now_given_still_narrows_the_24h_filter(conn):
+    body = targets.render_body(conn, "last_seen_live=24h")
+    assert "gated.example" in body
+    assert "multi.example" in body
+    assert "listed.example" not in body
+    assert "stale.example" not in body
+
+
+def test_last_seen_live_option_labels_are_relative_to_the_census_freeze_date(conn):
+    body = targets.render_body(conn, "")
+    assert "2026-08-16" in body  # the fixture's own freeze date, not today's
+    assert "last 24h before the 2026-08-16 freeze" in body
+
+
 def test_domain_class_filter_narrows_to_ip_literal(conn):
     rows, total = targets.query_targets(conn, {"domain_class": "IP_LITERAL"}, now=NOW)
     assert total == 1
@@ -169,6 +206,30 @@ def test_null_last_seen_live_renders_its_reason_code_never_blank(conn):
         == "never — SOURCE_HAS_NO_TIMESTAMP"
     assert targets.last_seen_cell(listed["last_seen_live"], listed["last_seen_live_reason"]) \
         == "never — SOURCE_IS_A_LISTING"
+
+
+# --- D30: rendered dates carry no microseconds and no offset -----------------
+
+def test_last_seen_cell_renders_minute_precision_no_offset_no_microseconds():
+    cell = targets.last_seen_cell("2026-08-12T18:14:12+00:00", None)
+    assert cell == "2026-08-12 18:14"
+    assert "+00:00" not in cell
+    assert "." not in cell
+
+
+def test_bare_date_takes_only_the_date_component_from_any_iso_shape():
+    assert targets._bare_date("2026-08-17T00:00:00Z") == "2026-08-17"
+    assert targets._bare_date("2026-08-17T00:00:00+00:00") == "2026-08-17"
+    assert targets._bare_date(None) is None
+
+
+def test_rendered_body_checked_at_column_is_a_bare_date(conn):
+    rows, _ = targets.query_targets(conn, {}, now=NOW)
+    dark1 = next(r for r in rows if r["host"] == "dark1.example")
+    assert dark1["checked_at"] == "2026-08-17T00:00:00Z"  # raw column, unmodified
+    body = targets.render_body(conn, "", now=NOW)
+    assert "2026-08-17T00:00:00Z" not in body
+    assert "<td>2026-08-17</td>" in body
 
 
 # --- host/port expand ----------------------------------------------------------

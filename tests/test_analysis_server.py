@@ -641,6 +641,37 @@ def test_following_a_followup_link_and_posting_keeps_sql_context_and_snapshot(tm
         srv.server_close()
 
 
+# D30: the server must never let the /targets range filter default to the
+# wall clock - the census is frozen, so `now` must always be resolved from
+# the data itself and passed through explicitly at the production call site.
+
+def test_targets_route_passes_an_explicit_non_none_census_relative_now(tmp_path, monkeypatch):
+    from analysis import targets as targets_module
+
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        captured = {}
+        real_render_body = targets_module.render_body
+
+        def _spy(conn, query_string, page_size=targets_module.DEFAULT_PAGE_SIZE, now=None):
+            captured["now"] = now
+            return real_render_body(conn, query_string, page_size=page_size, now=now)
+
+        monkeypatch.setattr(server.targets, "render_body", _spy)
+        status, _ = _get(srv, "/targets")
+        assert status == 200
+        assert captured["now"] is not None
+        # Matches this fixture's own latest observation, never today's real
+        # wall-clock date (which is years past every date in the fixture).
+        assert captured["now"] == targets_module.census_now(
+            server.load_readonly_connection(db_path)
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_no_test_spawns_the_claude_binary():
     # Mirrors test_analysis_chat.py's own guard: every run_fn passed to a
     # server test here is a plain in-process callable, never subprocess
