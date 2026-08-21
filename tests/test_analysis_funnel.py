@@ -11,7 +11,7 @@ import sqlite3
 
 import pytest
 
-from analysis import derivations, funnel, load, sql
+from analysis import derivations, funnel, inventory, load, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
@@ -41,7 +41,10 @@ def conn(db_path):
 
 def test_header_counts_both_grains(conn):
     header = funnel.header_counts(conn)
-    assert header == {"hostnames": 23, "probe_targets": 24}
+    # D24: names and ip_hosts are the two SEPARATE labelled figures; host_rows
+    # (their sum) is kept only as the internal denominator confidence/access
+    # bands partition - it is never itself rendered as "hostnames".
+    assert header == {"names": 21, "ip_hosts": 2, "host_rows": 23, "probe_targets": 24}
 
 
 # --- composition: raw per-run seed counts, never claimed to sum to the union ---
@@ -63,16 +66,16 @@ def test_composition_lists_every_loaded_snapshot_with_its_arm(conn):
 
 def test_confidence_bands_partition_both_grains(conn):
     header = funnel.header_counts(conn)
-    bands = funnel.confidence_bands(conn, header["hostnames"], header["probe_targets"])
-    assert bands["CONFIRMED"] == {"hostnames": 12, "probe_targets": 12}
-    assert bands["PROBABLE"] == {"hostnames": 1, "probe_targets": 1}
-    assert bands["INDICATED"] == {"hostnames": 1, "probe_targets": 1}
-    assert bands["NONE"] == {"hostnames": 9, "probe_targets": 10}
-    assert sum(b["hostnames"] for b in bands.values()) == header["hostnames"]
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    assert bands["CONFIRMED"] == {"host_rows": 12, "probe_targets": 12}
+    assert bands["PROBABLE"] == {"host_rows": 1, "probe_targets": 1}
+    assert bands["INDICATED"] == {"host_rows": 1, "probe_targets": 1}
+    assert bands["NONE"] == {"host_rows": 9, "probe_targets": 10}
+    assert sum(b["host_rows"] for b in bands.values()) == header["host_rows"]
     assert sum(b["probe_targets"] for b in bands.values()) == header["probe_targets"]
 
 
-def test_confidence_hostnames_would_double_count_at_the_port_grain(conn):
+def test_confidence_host_rows_would_double_count_at_the_port_grain(conn):
     # multi.example carries two ports in different bands (CONFIRMED and
     # NONE) - count(DISTINCT host) grouped at the port grain would count it
     # in both groups, breaking the partition. The host-grain query must not.
@@ -82,37 +85,37 @@ def test_confidence_hostnames_would_double_count_at_the_port_grain(conn):
         ).fetchall()
     )
     header = funnel.header_counts(conn)
-    assert port_grain_sum != header["hostnames"]  # the bug this design avoids
-    bands = funnel.confidence_bands(conn, header["hostnames"], header["probe_targets"])
-    assert sum(b["hostnames"] for b in bands.values()) == header["hostnames"]
+    assert port_grain_sum != header["host_rows"]  # the bug this design avoids
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    assert sum(b["host_rows"] for b in bands.values()) == header["host_rows"]
 
 
 def test_confidence_bands_raise_named_error_on_injected_mismatch(conn):
     header = funnel.header_counts(conn)
     with pytest.raises(funnel.FunnelPartitionError) as excinfo:
-        funnel.confidence_bands(conn, header["hostnames"] + 1, header["probe_targets"])
+        funnel.confidence_bands(conn, header["host_rows"] + 1, header["probe_targets"])
     assert "mcp_confidence" in str(excinfo.value)
 
 
 # --- access: a separate axis over the MCP-positive subset ---------------------
 
 def test_access_bands_partition_the_mcp_positive_subset(conn):
-    hostnames = conn.execute(funnel.MCP_POSITIVE_HOSTNAMES_SQL).fetchone()[0]
+    host_rows = conn.execute(funnel.MCP_POSITIVE_HOST_ROWS_SQL).fetchone()[0]
     targets = conn.execute(funnel.MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
-    bands = funnel.access_bands(conn, hostnames, targets)
-    assert bands["OPEN"] == {"hostnames": 9, "probe_targets": 9}
-    assert bands["AUTH_GATED"] == {"hostnames": 3, "probe_targets": 3}
-    assert bands["DISABLED"] == {"hostnames": 1, "probe_targets": 1}
-    assert bands["UNREACHED"] == {"hostnames": 1, "probe_targets": 1}
-    assert sum(b["hostnames"] for b in bands.values()) == hostnames
+    bands = funnel.access_bands(conn, host_rows, targets)
+    assert bands["OPEN"] == {"host_rows": 9, "probe_targets": 9}
+    assert bands["AUTH_GATED"] == {"host_rows": 3, "probe_targets": 3}
+    assert bands["DISABLED"] == {"host_rows": 1, "probe_targets": 1}
+    assert bands["UNREACHED"] == {"host_rows": 1, "probe_targets": 1}
+    assert sum(b["host_rows"] for b in bands.values()) == host_rows
     assert sum(b["probe_targets"] for b in bands.values()) == targets
 
 
 def test_access_bands_raise_named_error_on_injected_mismatch(conn):
-    hostnames = conn.execute(funnel.MCP_POSITIVE_HOSTNAMES_SQL).fetchone()[0]
+    host_rows = conn.execute(funnel.MCP_POSITIVE_HOST_ROWS_SQL).fetchone()[0]
     targets = conn.execute(funnel.MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
     with pytest.raises(funnel.FunnelPartitionError) as excinfo:
-        funnel.access_bands(conn, hostnames, targets + 5)
+        funnel.access_bands(conn, host_rows, targets + 5)
     assert "access" in str(excinfo.value)
 
 
@@ -200,8 +203,18 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
 
 def test_seed_stage_shows_both_grains(conn):
     body = funnel.render_body(conn)
-    assert "23 hostnames" in body
+    # D24: names and IP-keyed hosts are separate, labelled figures - the
+    # union of the two (23) is never itself printed as "hostnames".
+    assert "21 names" in body
+    assert "2 IP-keyed hosts" in body
+    assert "23 hostnames" not in body
     assert "24" in body and "probe targets" in body
+
+
+def test_seed_stage_names_the_ip_exclusion_reason(conn):
+    body = funnel.render_body(conn)
+    stage_card = body.split('id="funnel-findings"')[0]
+    assert inventory.IP_EXCLUSION_REASON in html.unescape(stage_card)
 
 
 def test_every_confidence_and_access_band_shows_both_grains(conn):

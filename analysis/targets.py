@@ -26,7 +26,7 @@ import datetime
 import html as html_lib
 from urllib.parse import parse_qsl, urlencode
 
-from . import cards, derivations
+from . import cards, derivations, inventory
 
 DEFAULT_PAGE_SIZE = 50
 
@@ -72,11 +72,29 @@ _EMPTY_DATE_CAVEAT = (
     "observation, and the reason differs: a Censys web-property aggregate carries no scan "
     "time by construction (<code>SOURCE_HAS_NO_TIMESTAMP</code>), while a registry entry is "
     "a <em>publication</em> rather than a sighting (<code>SOURCE_IS_A_LISTING</code>). "
-    "Neither is filled in with the run's freeze date. <b>1,608 IP-keyed rows</b> are kept "
-    "and flagged rather than dropped — they hold 1,072 MCP-positive results including 305 "
-    "open — and they drop out of name-scoped views with the reason shown."
+    "Neither is filled in with the run's freeze date. <b>{ip_total} IP-keyed rows</b>, at "
+    "this table's own host grain, are kept and flagged rather than dropped — {reason} — "
+    "they hold {ip_mcp_positive} MCP-positive results including {ip_open} open, and they "
+    "appear in the default view below like any other host row; filter <b>Kind</b> to "
+    "isolate or exclude them."
 )
 cards.assert_no_topic_codes(_EMPTY_DATE_CAVEAT)
+
+IP_KEYED_SUMMARY_SQL = (
+    "SELECT count(*), "
+    "count(CASE WHEN mcp_confidence != 'NONE' THEN 1 END), "
+    "count(CASE WHEN access = 'OPEN' THEN 1 END) "
+    "FROM inventory_ip_host_derived"
+)
+
+
+def ip_keyed_summary(conn):
+    """(total, mcp_positive, open_count) IP-keyed host rows, at the SAME
+    host grain the targets table itself renders - the caveat above must
+    never quote a different grain's figure (D24: the pre-fix caveat quoted
+    port-grain literals under a host-grain table)."""
+    total, mcp_positive, open_count = conn.execute(IP_KEYED_SUMMARY_SQL).fetchone()
+    return {"total": total, "mcp_positive": mcp_positive, "open_count": open_count}
 
 FILTER_KEYS = (
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
@@ -309,6 +327,18 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         + "</tbody></table></div>"
     )
 
+    ip_summary = ip_keyed_summary(conn)
+    empty_date_caveat = _EMPTY_DATE_CAVEAT.format(
+        ip_total=ip_summary["total"],
+        ip_mcp_positive=ip_summary["mcp_positive"],
+        ip_open=ip_summary["open_count"],
+        reason=inventory.IP_EXCLUSION_REASON,
+    )
+    ip_summary_details = (
+        "<details><summary>show the query</summary><pre>"
+        f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
+    )
+
     return (
         '<section id="targets"><h2>Every probed target '
         '<span class="n">host grain · expand a row for its ports</span></h2>'
@@ -316,6 +346,6 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f'<div class="count">{total} host row{"s" if total != 1 else ""} under the active filter</div>'
         "</form>"
         f"{table_html}"
-        f'<div class="caveat">{_EMPTY_DATE_CAVEAT}</div>'
+        f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
         "</section>"
     )

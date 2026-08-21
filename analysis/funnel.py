@@ -31,7 +31,7 @@ stdlib only: html. No file I/O beyond the connection given, no network.
 """
 import html as html_lib
 
-from . import cards, derivations, watch_reader
+from . import cards, derivations, inventory, watch_reader
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
@@ -65,17 +65,29 @@ def _assert_sum(stage_name, actual, expected):
 
 
 HEADER_SQL = (
-    f"SELECT (SELECT count(*) FROM ({HOST_GRAIN_UNION_SQL})), (SELECT count(*) FROM inventory)"
+    "SELECT (SELECT count(*) FROM inventory_host_derived), "
+    "(SELECT count(*) FROM inventory_ip_host_derived), "
+    "(SELECT count(*) FROM inventory)"
 )
 
 
 def header_counts(conn):
-    """(hostnames, probe_targets) over the whole deduplicated union - the
-    two grains the header must always print together. hostnames is the
-    host-grain row count (one row per host/IP); probe_targets is the
-    port-grain row count."""
-    hostnames, probe_targets = conn.execute(HEADER_SQL).fetchone()
-    return {"hostnames": hostnames, "probe_targets": probe_targets}
+    """{names, ip_hosts, host_rows, probe_targets} over the whole
+    deduplicated union. `names` (real hostnames) and `ip_hosts` (IP
+    literals, no hostname to normalise to) are the two figures the header
+    must print SEPARATELY and labelled - a prior version summed them and
+    called the sum "hostnames", which was false for the IP-keyed share
+    (D24). `host_rows` is that sum, kept only as the internal denominator
+    the confidence/access bands below partition (those bands are a
+    host-GRAIN rollup and legitimately include both); it is never itself
+    rendered as "hostnames". `probe_targets` is the port-grain row count."""
+    names, ip_hosts, probe_targets = conn.execute(HEADER_SQL).fetchone()
+    return {
+        "names": names,
+        "ip_hosts": ip_hosts,
+        "host_rows": names + ip_hosts,
+        "probe_targets": probe_targets,
+    }
 
 
 COMPOSITION_SQL = (
@@ -92,7 +104,7 @@ def composition(conn):
     return [{"snapshot": r[0], "arm": r[1], "targets": r[2]} for r in rows]
 
 
-CONFIDENCE_HOSTNAMES_SQL = (
+CONFIDENCE_HOST_ROWS_SQL = (
     f"SELECT mcp_confidence, count(*) FROM ({HOST_GRAIN_UNION_SQL}) GROUP BY mcp_confidence"
 )
 CONFIDENCE_TARGETS_SQL = (
@@ -100,23 +112,26 @@ CONFIDENCE_TARGETS_SQL = (
 )
 
 
-def confidence_bands(conn, expected_hostnames, expected_targets):
-    """{band: {hostnames, probe_targets}} for every mcp_confidence value,
+def confidence_bands(conn, expected_host_rows, expected_targets):
+    """{band: {host_rows, probe_targets}} for every mcp_confidence value,
     checked to partition exactly the caller-supplied totals - the caller
     (render_body) passes header_counts' own numbers, so this always
-    partitions the same denominator the header just printed. hostnames is
-    counted at the host grain (HOST_GRAIN_UNION_SQL) so a multi-port host
-    whose ports land in different bands is never double-counted."""
-    host_rows = dict(conn.execute(CONFIDENCE_HOSTNAMES_SQL).fetchall())
+    partitions the same denominator the header just printed. `host_rows` is
+    counted at the host grain (HOST_GRAIN_UNION_SQL, names + IP literals
+    together) so a multi-port host whose ports land in different bands is
+    never double-counted - it is deliberately NOT called "hostnames": a
+    band's host_rows figure includes whatever IP-keyed share that band
+    carries (D24)."""
+    host_rows = dict(conn.execute(CONFIDENCE_HOST_ROWS_SQL).fetchall())
     target_rows = dict(conn.execute(CONFIDENCE_TARGETS_SQL).fetchall())
     bands = {
-        band: {"hostnames": host_rows.get(band, 0), "probe_targets": target_rows.get(band, 0)}
+        band: {"host_rows": host_rows.get(band, 0), "probe_targets": target_rows.get(band, 0)}
         for band in set(host_rows) | set(target_rows)
     }
     _assert_sum(
-        "mcp_confidence (hostnames)",
-        sum(b["hostnames"] for b in bands.values()),
-        expected_hostnames,
+        "mcp_confidence (host_rows)",
+        sum(b["host_rows"] for b in bands.values()),
+        expected_host_rows,
     )
     _assert_sum(
         "mcp_confidence (probe_targets)",
@@ -126,7 +141,7 @@ def confidence_bands(conn, expected_hostnames, expected_targets):
     return bands
 
 
-ACCESS_HOSTNAMES_SQL = (
+ACCESS_HOST_ROWS_SQL = (
     f"SELECT access, count(*) FROM ({HOST_GRAIN_UNION_SQL}) "
     "WHERE access IS NOT NULL GROUP BY access"
 )
@@ -134,7 +149,7 @@ ACCESS_TARGETS_SQL = (
     "SELECT access, count(*) FROM inventory_derived WHERE access IS NOT NULL GROUP BY access"
 )
 
-MCP_POSITIVE_HOSTNAMES_SQL = (
+MCP_POSITIVE_HOST_ROWS_SQL = (
     f"SELECT count(*) FROM ({HOST_GRAIN_UNION_SQL}) WHERE mcp_confidence != 'NONE'"
 )
 MCP_POSITIVE_TARGETS_SQL = (
@@ -142,21 +157,22 @@ MCP_POSITIVE_TARGETS_SQL = (
 )
 
 
-def access_bands(conn, expected_hostnames, expected_targets):
-    """{band: {hostnames, probe_targets}} for every access value - a
+def access_bands(conn, expected_host_rows, expected_targets):
+    """{band: {host_rows, probe_targets}} for every access value - a
     separate axis over the MCP-positive subset only, checked to partition
-    the caller-supplied MCP-positive hostname/target counts (access is
-    NULL, by construction, for confidence=NONE rows)."""
-    host_rows = dict(conn.execute(ACCESS_HOSTNAMES_SQL).fetchall())
+    the caller-supplied MCP-positive host_rows/target counts (access is
+    NULL, by construction, for confidence=NONE rows). `host_rows` includes
+    both names and IP literals, same caveat as confidence_bands."""
+    host_rows = dict(conn.execute(ACCESS_HOST_ROWS_SQL).fetchall())
     target_rows = dict(conn.execute(ACCESS_TARGETS_SQL).fetchall())
     bands = {
-        band: {"hostnames": host_rows.get(band, 0), "probe_targets": target_rows.get(band, 0)}
+        band: {"host_rows": host_rows.get(band, 0), "probe_targets": target_rows.get(band, 0)}
         for band in set(host_rows) | set(target_rows)
     }
     _assert_sum(
-        "access (hostnames)",
-        sum(b["hostnames"] for b in bands.values()),
-        expected_hostnames,
+        "access (host_rows)",
+        sum(b["host_rows"] for b in bands.values()),
+        expected_host_rows,
     )
     _assert_sum(
         "access (probe_targets)",
@@ -197,10 +213,15 @@ _TOP_CAVEAT = (
 )
 
 _CONFIDENCE_GLOSS = (
-    'Partitions exactly: {hostnames} hostnames, {targets} probe targets. '
-    '<b>Confirmed</b> means protocol-level proof - a handshake, or an RFC '
-    '9728 challenge on a located endpoint. It does <em>not</em> mean '
-    'reachable; that is the next axis.'
+    'Partitions exactly: {host_rows} hosts (names and IP-keyed together), '
+    '{targets} probe targets. <b>Confirmed</b> means protocol-level proof - '
+    'a handshake, or an RFC 9728 challenge on a located endpoint. It does '
+    '<em>not</em> mean reachable; that is the next axis.'
+)
+
+_IP_EXCLUSION_GLOSS = (
+    '<b>{names} names</b> is the true hostname count. <b>{ip_hosts} IP-keyed '
+    'hosts</b> are counted alongside it, never inside it: {reason}.'
 )
 
 _DARK_WIDE_GLOSS = (
@@ -211,7 +232,7 @@ _DARK_WIDE_GLOSS = (
     'meanings is how a large gap between them travels unnoticed.'
 )
 
-_DARK_FIELD_DISAGREEMENT = (
+_DARK_FIELD_DISAGREEMENT_CAVEAT = (
     '<b>Two fields disagree on which names are dark, and this rung reports '
     'that rather than pick a winner.</b> <code>resolution_status</code> '
     'marks <b>{status_hostnames} hostnames</b> dark - kept as this rung\'s '
@@ -237,12 +258,12 @@ _TARGETS_GLOSS = (
 
 
 def _band_html(label, band):
-    hostnames = band["hostnames"]
+    host_rows = band["host_rows"]
     targets = band["probe_targets"]
     return (
         '<div class="band"><div class="k">{label}</div>'
-        '<div class="v">{h} hostnames <small>/ {t} probe targets</small></div></div>'
-    ).format(label=_e(label), h=hostnames, t=targets)
+        '<div class="v">{h} hosts <small>/ {t} probe targets</small></div></div>'
+    ).format(label=_e(label), h=host_rows, t=targets)
 
 
 def _composition_html(rows):
@@ -281,7 +302,7 @@ def _takeoverable_stage_html(conn, watch_dir, provenance):
             f'{_e(watch_dir)} - the peer watcher has not produced one yet.'
             "</div></div></div>"
         )
-    total_names = header_counts(conn)["hostnames"]
+    total_names = header_counts(conn)["names"]
     return watch_reader.render_takeoverable_stage(run, total_names, provenance=provenance)
 
 
@@ -290,12 +311,14 @@ def render_body(conn, watch_dir=None, provenance=None):
     -> access -> live/dark -> takeoverable, each stage's own query attached
     beside it in a collapsed `<details>`."""
     header = header_counts(conn)
-    hostnames, probe_targets = header["hostnames"], header["probe_targets"]
+    names, ip_hosts, host_rows, probe_targets = (
+        header["names"], header["ip_hosts"], header["host_rows"], header["probe_targets"]
+    )
 
-    conf_bands = confidence_bands(conn, hostnames, probe_targets)
-    mcp_positive_hostnames = conn.execute(MCP_POSITIVE_HOSTNAMES_SQL).fetchone()[0]
+    conf_bands = confidence_bands(conn, host_rows, probe_targets)
+    mcp_positive_host_rows = conn.execute(MCP_POSITIVE_HOST_ROWS_SQL).fetchone()[0]
     mcp_positive_targets = conn.execute(MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
-    acc_bands = access_bands(conn, mcp_positive_hostnames, mcp_positive_targets)
+    acc_bands = access_bands(conn, mcp_positive_host_rows, mcp_positive_targets)
     dark_card = derivations.dark_definitions(conn)
     dark = {row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in dark_card.rows}
     narrow = dark.get("narrow", {"hostnames": 0, "probe_targets": 0})
@@ -312,9 +335,10 @@ def render_body(conn, watch_dir=None, provenance=None):
     disagreement_impossible = disagreement.get("impossible_handshake_marked_dark", _empty_band)
 
     seed_val = (
-        f'<div class="big">{hostnames} hostnames <small>&middot; {probe_targets} '
-        f'probe targets</small></div>'
+        f'<div class="big">{names} names <small>&middot; {ip_hosts} IP-keyed hosts '
+        f'&middot; {probe_targets} probe targets</small></div>'
         f'{_composition_html(composition(conn))}'
+        f'<p class="gloss">{_IP_EXCLUSION_GLOSS.format(names=names, ip_hosts=ip_hosts, reason=inventory.IP_EXCLUSION_REASON)}</p>'
         f'<p class="gloss">{_TARGETS_GLOSS}</p>'
     )
 
@@ -322,7 +346,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         '<div class="bands">'
         + "".join(_band_html(band, conf_bands[band]) for band in _CONFIDENCE_ORDER if band in conf_bands)
         + "</div>"
-        + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(hostnames=hostnames, targets=probe_targets)}</p>'
+        + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=host_rows, targets=probe_targets)}</p>'
     )
 
     access_val = (
@@ -335,13 +359,13 @@ def render_body(conn, watch_dir=None, provenance=None):
         f'<div class="big">{narrow["hostnames"]} hostnames dark <small>&middot; '
         f'{narrow["probe_targets"]} probe targets</small></div>'
         f'<p class="gloss">{_DARK_WIDE_GLOSS.format(wide_hostnames=wide["hostnames"], wide_targets=wide["probe_targets"])}</p>'
-        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT.format(status_hostnames=disagreement_status["hostnames"], field_hostnames=disagreement_field["hostnames"], disagree_hostnames=disagreement_gap["hostnames"], impossible_hostnames=disagreement_impossible["hostnames"])}</div>'
+        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=disagreement_status["hostnames"], field_hostnames=disagreement_field["hostnames"], disagree_hostnames=disagreement_gap["hostnames"], impossible_hostnames=disagreement_impossible["hostnames"])}</div>'
     )
 
     query_details = (
         "<details><summary>show the query</summary><pre>"
-        f"{_e(HEADER_SQL)};\n{_e(CONFIDENCE_HOSTNAMES_SQL)};\n"
-        f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOSTNAMES_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
+        f"{_e(HEADER_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
+        f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
         f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)}"
         "</pre></details>"
     )

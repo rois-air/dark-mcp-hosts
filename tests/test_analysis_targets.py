@@ -1,5 +1,7 @@
+import html
 import http.client
 import os
+import re
 import sqlite3
 import threading
 
@@ -218,12 +220,46 @@ def test_filter_value_containing_a_quote_does_not_widen_the_result_set(conn):
 # --- row count matches what's displayed ---------------------------------------
 
 def test_caveat_names_both_reason_codes_and_the_ip_keyed_row_figures(conn):
+    # D24: the caveat's IP-keyed figures must be computed live, at THIS
+    # table's own host grain - not string literals quoting a different
+    # grain's numbers.
     body = targets.render_body(conn, "", now=NOW)
+    summary = targets.ip_keyed_summary(conn)
+    assert summary == {"total": 1, "mcp_positive": 1, "open_count": 1}
     assert "SOURCE_HAS_NO_TIMESTAMP" in body
     assert "SOURCE_IS_A_LISTING" in body
-    assert "1,608" in body
-    assert "1,072" in body
-    assert "305" in body
+    assert f'<b>{summary["total"]} IP-keyed rows</b>' in body
+    assert f'{summary["mcp_positive"]} MCP-positive results' in body
+    assert f'including {summary["open_count"]} open' in body
+    assert inventory.IP_EXCLUSION_REASON in html.unescape(body)
+
+
+def test_caveat_ip_figures_change_when_the_fixture_set_changes(tmp_path):
+    # Proves the figures are re-derived from the connection, not hardcoded:
+    # loading a second snapshot that adds another IP-keyed host must move
+    # every one of the three numbers.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    load.load_snapshot(
+        os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry"), db_path
+    )
+    conn2 = sqlite3.connect(db_path)
+    try:
+        summary = targets.ip_keyed_summary(conn2)
+        assert summary == {"total": 2, "mcp_positive": 2, "open_count": 2}
+        body = targets.render_body(conn2, "", now=NOW)
+        assert "<b>2 IP-keyed rows</b>" in body
+    finally:
+        conn2.close()
+
+
+def test_no_count_anywhere_in_this_caveat_is_a_string_literal():
+    # Source-level guard: the raw (unformatted) caveat template must carry
+    # only format placeholders where a count goes, never a baked-in number -
+    # this is exactly how "1,608 / 1,072 / 305" survived a fixture-set
+    # change untouched (D24).
+    stripped = re.sub(r"\{[^}]*\}", "", targets._EMPTY_DATE_CAVEAT)
+    assert not re.search(r"\d{2,}", stripped)
 
 
 def test_displayed_count_in_rendered_body_matches_the_query_total(conn):
