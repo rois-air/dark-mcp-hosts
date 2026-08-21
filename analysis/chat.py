@@ -1,4 +1,4 @@
-"""D15/D16: the chat panel in mockup.html's #drill - the model WRITES SQL
+"""D15/D16/D27: the chat panel in mockup.html's #drill - the model WRITES SQL
 and may ask to READ one repo file, this module is the only thing that ever
 RUNS either.
 
@@ -8,10 +8,11 @@ Two `claude` subprocess calls per turn, never more:
     read, the model replies with the SQL to run and/or the file to read -
     it never sees a row of data or file content at this point, only table/
     view definitions;
- 2. given that SQL, the rows D05's read-only path actually returned, and
-    any file content D16's fs_read.read_file returned, the model replies
-    with narration grounded in that evidence, plus an optional
-    `not_checked` line naming what it does not settle.
+ 2. given that SQL, the rows D05's read-only path actually returned (capped
+    independently of the row limit shown to the reader - see
+    EVIDENCE_ROW_LIMIT), and any file content D16's fs_read.read_file
+    returned, the model replies with narration grounded in that evidence,
+    plus an optional `not_checked` line naming what it does not settle.
 
 The transcript this produces is rendered as ordered steps - Ran SQL, then
 Rows, then narration - never narration first with evidence beneath it,
@@ -23,7 +24,14 @@ the reader can see, copy and re-run.
 and fails to parse it on 100% of records in one arm while the envelope
 itself is fine - so a code-fenced reply, a reply with a prose preamble, and
 a reply that never contains JSON at all are all first-class outcomes here,
-never an exception.
+never an exception. On the unparseable path the raw reply is shown as
+evidence, never promoted into the narration slot - that would render the
+same unparsed string twice, once as evidence and once as if it were an
+authoritative answer.
+
+The prompt travels on stdin (`claude -p -`), not argv: a 1000-row result
+serialised into an argv element measures past Linux's ARG_MAX comfortably
+(low megabytes), which stdin has no such ceiling for.
 
 stdlib only: html, json, re, sqlite3, subprocess. The `claude` subprocess
 this module shells out to is this layer's one permitted exception to "no
@@ -41,8 +49,33 @@ from . import sql as sql_mod
 
 COST_PER_CALL = 0.08  # measured: ~37k cached system-prompt tokens/invocation
 
-_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
-_JSON_OBJ_RE = re.compile(r"\{.*\}", re.DOTALL)
+# The rows table shown to the reader is capped by sql.ROW_LIMIT (1000). What
+# is fed to the model as evidence is capped separately and much lower - a
+# reader can scan a wide table, a model call cannot usefully reason over
+# thousands of rows and paying to send them is wasted cost.
+EVIDENCE_ROW_LIMIT = 50
+
+_NOT_CHECKED_NO_QUERY = (
+    "the model did not name a query or file to check, so nothing here is "
+    "verified against the data"
+)
+_NOT_CHECKED_SQL_ERROR = "the query failed to run, so nothing here is checked against the data"
+_NOT_CHECKED_UNPARSEABLE_NARRATION = (
+    "the model's narration reply could not be parsed, so what it did or did "
+    "not check is unknown"
+)
+_UNPARSEABLE_NARRATION = (
+    "The model's reply could not be parsed as JSON. The raw reply is shown "
+    "above as evidence instead of being treated as an answer."
+)
+
+_FENCE_RE = re.compile(r"```[^\n`]*\n(.*?)```", re.DOTALL)
+
+
+class ClaudeCallError(Exception):
+    """A `claude` subprocess call could not be completed - binary missing,
+    non-zero exit, or no stdout at all. Always caught inside ask(); this
+    module never lets a subprocess failure raise out of a chat turn."""
 
 
 def _e(value):
@@ -50,27 +83,65 @@ def _e(value):
 
 
 def _run_claude(prompt, run_fn):
+    """Run one `claude -p -` call with `prompt` on stdin (never argv - see
+    module docstring). Raises ClaudeCallError - never anything else - for a
+    missing binary, a non-zero exit or a None stdout, always carrying
+    stderr when there is any."""
     run_fn = run_fn or subprocess.run
-    argv = ["claude", "-p", prompt, "--model", "sonnet", "--output-format", "json"]
-    proc = run_fn(argv, capture_output=True, text=True)
+    argv = ["claude", "-p", "-", "--model", "sonnet", "--output-format", "json"]
+    try:
+        proc = run_fn(argv, input=prompt, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise ClaudeCallError(f"the claude binary could not be found: {exc}") from None
+    returncode = getattr(proc, "returncode", 0) or 0
+    if returncode:
+        stderr = (getattr(proc, "stderr", "") or "").strip()
+        detail = f": {stderr}" if stderr else ""
+        raise ClaudeCallError(f"claude exited {returncode}{detail}")
+    if proc.stdout is None:
+        raise ClaudeCallError("claude produced no output")
     return proc.stdout
 
 
-def _extract_json_text(text):
-    """Strip a ```json fence if present, else fall back to the first
-    `{...}` span so a prose preamble doesn't block parsing."""
-    fence = _FENCE_RE.search(text)
-    if fence:
-        return fence.group(1).strip()
-    obj = _JSON_OBJ_RE.search(text)
-    return obj.group(0) if obj else text
+def _balanced_brace_spans(text):
+    """Every top-level `{...}` span in `text`, found by brace-depth
+    counting rather than a greedy `\\{.*\\}` regex - the regex spans from
+    the first `{` to the LAST `}` in the whole text, so a stray brace in a
+    trailing prose postamble silently swallows it into the "JSON" and
+    breaks the parse."""
+    spans = []
+    depth = 0
+    start = None
+    for i, ch in enumerate(text):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start is not None:
+                spans.append(text[start:i + 1])
+                start = None
+    return spans
+
+
+def _candidates(text):
+    """Every plausible JSON span in `text`, in the order to try them: each
+    fenced block (there may be more than one - e.g. a ```sql fence with the
+    raw query followed by a ```json fence with the actual reply, where only
+    the second is JSON), then every balanced-brace span, then the raw text
+    itself as a last resort."""
+    out = [m.group(1).strip() for m in _FENCE_RE.finditer(text)]
+    out.extend(_balanced_brace_spans(text))
+    out.append(text)
+    return out
 
 
 def _parse_reply(stdout):
     """Unwrap the `claude -p ... --output-format json` envelope and parse
-    its `result` as a JSON object, tolerating a code fence or a prose
-    preamble. Returns (data, raw_text): `data` is None - never a raised
-    exception - if nothing parseable was found, and `raw_text` is always
+    its `result` as a JSON object, trying every candidate span in turn.
+    Returns (data, raw_text): `data` is None - never a raised exception -
+    if no candidate parsed to a JSON object, and `raw_text` is always
     available so the caller can surface it instead.
     """
     try:
@@ -80,11 +151,14 @@ def _parse_reply(stdout):
     except (json.JSONDecodeError, TypeError):
         raw = stdout
 
-    try:
-        data = json.loads(_extract_json_text(raw))
-    except (json.JSONDecodeError, ValueError):
-        return None, raw
-    return (data, raw) if isinstance(data, dict) else (None, raw)
+    for candidate in _candidates(raw):
+        try:
+            data = json.loads(candidate)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if isinstance(data, dict):
+            return data, raw
+    return None, raw
 
 
 def _schema_text(db_path):
@@ -116,10 +190,13 @@ def _sql_prompt(question, schema_text):
     )
 
 
-def _narration_prompt(question, query, result, read_path=None, read_content=None):
+def _narration_prompt(question, query, evidence_result, evidence_capped, read_path=None, read_content=None):
     evidence = []
     if query:
-        evidence.append(f"SQL: {query}\nRows:\n{sql_mod.format_table(result)}")
+        table_text = sql_mod.format_table(evidence_result)
+        if evidence_capped:
+            table_text += f"\n... only the first {len(evidence_result.rows)} rows were sent to you as evidence"
+        evidence.append(f"SQL: {query}\nRows:\n{table_text}")
     if read_path:
         evidence.append(f"Read {read_path}:\n{read_content}")
     return (
@@ -143,17 +220,35 @@ def _cost_note(n_calls):
     return f"~${total:.2f} ({n_calls} model call{plural}, ~37k cached tokens each)"
 
 
-def ask(question, db_path=None, run_fn=None, row_limit=None):
+def _failure_turn(question, message, n_calls, steps=None):
+    steps = list(steps or [])
+    steps.append({"kind": "error", "message": message})
+    return {
+        "question": question,
+        "steps": steps,
+        "narration": f"The chat could not complete: {message}",
+        "not_checked": None,
+        "cost_note": _cost_note(n_calls),
+    }
+
+
+def ask(question, db_path=None, run_fn=None, row_limit=None, evidence_row_limit=None):
     """Run one chat turn. Returns a dict:
     `question`, `steps` (ordered list of {"kind": ...} dicts - "sql",
-    "rows", "error" or "raw"), `narration`, `not_checked` (or None) and
-    `cost_note`. Never raises on a bad or unparseable LLM reply, and never
-    executes a query outside D05's read-only path.
+    "rows", "read", "error", "read_error" or "raw"), `narration`,
+    `not_checked` (or None) and `cost_note`. Never raises - on a bad or
+    unparseable LLM reply, a missing `claude` binary, a non-zero exit or an
+    oversized result - and never executes a query outside D05's read-only
+    path.
     """
     db_path = db_path or load.DB_PATH
+    evidence_row_limit = evidence_row_limit if evidence_row_limit is not None else EVIDENCE_ROW_LIMIT
     n_calls = 0
 
-    sql_stdout = _run_claude(_sql_prompt(question, _schema_text(db_path)), run_fn)
+    try:
+        sql_stdout = _run_claude(_sql_prompt(question, _schema_text(db_path)), run_fn)
+    except ClaudeCallError as exc:
+        return _failure_turn(question, str(exc), n_calls)
     n_calls += 1
     sql_data, sql_raw = _parse_reply(sql_stdout)
     query = sql_data.get("sql") if sql_data else None
@@ -165,13 +260,15 @@ def ask(question, db_path=None, run_fn=None, row_limit=None):
         return {
             "question": question,
             "steps": [{"kind": "raw", "text": sql_raw}],
-            "narration": sql_raw,
-            "not_checked": None,
+            "narration": _UNPARSEABLE_NARRATION,
+            "not_checked": _NOT_CHECKED_NO_QUERY,
             "cost_note": _cost_note(n_calls),
         }
 
     steps = []
     result = None
+    evidence_result = None
+    evidence_capped = False
     if has_query:
         steps.append({"kind": "sql", "sql": query})
         try:
@@ -182,10 +279,17 @@ def ask(question, db_path=None, run_fn=None, row_limit=None):
                 "question": question,
                 "steps": steps,
                 "narration": f"The query could not run: {exc}",
-                "not_checked": None,
+                "not_checked": _NOT_CHECKED_SQL_ERROR,
                 "cost_note": _cost_note(n_calls),
             }
-        steps.append({"kind": "rows", "result": result})
+        evidence_capped = len(result.rows) > evidence_row_limit
+        evidence_result = result._replace(rows=result.rows[:evidence_row_limit]) if evidence_capped else result
+        steps.append({
+            "kind": "rows",
+            "result": result,
+            "evidence_capped": evidence_capped,
+            "evidence_row_limit": evidence_row_limit,
+        })
 
     read_content = None
     if has_read:
@@ -196,18 +300,29 @@ def ask(question, db_path=None, run_fn=None, row_limit=None):
             steps.append({"kind": "read_error", "path": read_path, "message": str(exc)})
             read_content = None
 
-    narr_stdout = _run_claude(
-        _narration_prompt(question, query if has_query else None, result, read_path if has_read else None, read_content),
-        run_fn,
-    )
+    try:
+        narr_stdout = _run_claude(
+            _narration_prompt(
+                question,
+                query if has_query else None,
+                evidence_result,
+                evidence_capped,
+                read_path if has_read else None,
+                read_content,
+            ),
+            run_fn,
+        )
+    except ClaudeCallError as exc:
+        return _failure_turn(question, str(exc), n_calls, steps=steps)
     n_calls += 1
     narr_data, narr_raw = _parse_reply(narr_stdout)
     if narr_data and "narration" in narr_data:
         narration = str(narr_data["narration"])
         not_checked = narr_data.get("not_checked") or None
     else:
-        narration = narr_raw
-        not_checked = None
+        steps.append({"kind": "raw", "text": narr_raw})
+        narration = _UNPARSEABLE_NARRATION
+        not_checked = _NOT_CHECKED_UNPARSEABLE_NARRATION
 
     return {
         "question": question,
@@ -243,9 +358,15 @@ def render_transcript_html(turn):
             html_parts.append(f'<div class="step"><div class="t">Ran SQL</div><pre>{_e(step["sql"])}</pre></div>')
         elif kind == "rows":
             result = step["result"]
+            notes = []
+            if result.truncated:
+                notes.append(f"capped at {len(result.rows)} rows shown - the query matched more")
+            if step.get("evidence_capped"):
+                notes.append(f"only the first {step['evidence_row_limit']} rows were sent to the model as evidence")
+            notes_html = "".join(f'<div class="gloss">{_e(n)}</div>' for n in notes)
             html_parts.append(
                 f'<div class="step"><div class="t">Rows &mdash; {len(result.rows)} returned</div>'
-                f'{_rows_table_html(result)}</div>'
+                f'{notes_html}{_rows_table_html(result)}</div>'
             )
         elif kind == "error":
             html_parts.append(f'<div class="step"><div class="t">SQL error</div><pre>{_e(step["message"])}</pre></div>')
@@ -266,5 +387,6 @@ def render_transcript_html(turn):
     narration_html = _e(turn["narration"]).replace("\n", "<br>")
     if turn.get("not_checked"):
         narration_html += f'<br><br><b>What I did not check:</b> {_e(turn["not_checked"])}'
-    html_parts.append(f'<p class="narr">{narration_html}</p></div>')
+    html_parts.append(f'<p class="narr">{narration_html}</p>')
+    html_parts.append(f'<div class="gloss">{_e(turn["cost_note"])}</div></div>')
     return "".join(html_parts)

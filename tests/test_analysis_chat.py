@@ -100,10 +100,15 @@ def test_unparseable_reply_surfaces_raw_text_and_does_not_raise(db_path):
 
     assert len(calls) == 1  # no narration call - there was no SQL to run
     assert turn["steps"] == [{"kind": "raw", "text": unparseable}]
-    assert turn["narration"] == unparseable
+    # The raw prose is evidence, never promoted into the narration slot -
+    # that would render the identical string twice, once as evidence and
+    # once as if it were an authoritative answer.
+    assert turn["narration"] != unparseable
+    assert turn["not_checked"] is not None
 
     html = chat.render_transcript_html(turn)
     assert "not able to help with that request" in html
+    assert html.index("Unparseable reply") < html.index('class="narr"')
 
 
 def test_write_statement_fails_at_read_only_boundary_and_modifies_nothing(db_path):
@@ -231,6 +236,182 @@ def test_cost_note_reflects_number_of_model_calls(db_path):
     unparseable_run_fn, _calls2 = _fake_run([_envelope("nope")])
     turn2 = chat.ask("q2", db_path=db_path, run_fn=unparseable_run_fn)
     assert "0.08" in turn2["cost_note"]
+
+
+def test_prompt_travels_on_stdin_not_argv(db_path):
+    """D27: a 1000-row result serialised into an argv element measures past
+    Linux's ARG_MAX - the prompt must go in via `input=`, never argv."""
+    sql_reply = _envelope(json.dumps({"sql": "SELECT target_id FROM state LIMIT 1"}))
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    calls = []
+
+    def fn(argv, **kwargs):
+        calls.append((argv, kwargs))
+        idx = min(len(calls) - 1, 1)
+        return _FakeCompleted([sql_reply, narr_reply][idx])
+
+    chat.ask("q", db_path=db_path, run_fn=fn)
+
+    assert len(calls) == 2
+    for argv, kwargs in calls:
+        assert argv == ["claude", "-p", "-", "--model", "sonnet", "--output-format", "json"]
+        assert "input" in kwargs and isinstance(kwargs["input"], str) and len(kwargs["input"]) > 0
+
+
+def test_large_result_does_not_raise_and_evidence_is_reported_capped(db_path):
+    """D27 acceptance: 'A 1000-row result does not raise, and the transcript
+    says the evidence was capped.' A recursive CTE stands in for a big
+    result without needing a big fixture."""
+    big_query = (
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<1000) "
+        "SELECT x FROM cnt"
+    )
+    sql_reply = _envelope(json.dumps({"sql": big_query}))
+    narr_reply = _envelope(json.dumps({"narration": "1000 rows.", "not_checked": None}))
+    run_fn, calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("give me a lot of rows", db_path=db_path, run_fn=run_fn)
+
+    assert len(calls) == 2  # both calls completed - no OSError from an oversized argv
+    rows_step = next(s for s in turn["steps"] if s["kind"] == "rows")
+    assert rows_step["evidence_capped"] is True
+    assert len(rows_step["result"].rows) == 1000  # shown to the reader, uncapped up to ROW_LIMIT
+
+    html = chat.render_transcript_html(turn)
+    assert "sent to the model as evidence" in html
+
+
+def test_evidence_row_limit_is_independent_of_the_display_row_limit(db_path):
+    sql_reply = _envelope(json.dumps({"sql": "SELECT target_id FROM state"}))
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    run_fn, calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("show all targets", db_path=db_path, run_fn=run_fn, evidence_row_limit=2)
+
+    rows_step = next(s for s in turn["steps"] if s["kind"] == "rows")
+    assert rows_step["evidence_capped"] is True
+    assert len(rows_step["result"].rows) == 12  # the reader still sees every row
+    narr_call_kwargs = calls[1]
+    assert narr_call_kwargs  # sanity: a second call happened
+
+
+def test_truncated_display_rows_are_reported_to_the_reader(db_path):
+    sql_reply = _envelope(json.dumps({"sql": "SELECT target_id FROM state"}))
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    run_fn, _calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("show targets", db_path=db_path, run_fn=run_fn, row_limit=2)
+
+    rows_step = next(s for s in turn["steps"] if s["kind"] == "rows")
+    assert rows_step["result"].truncated is True
+    html = chat.render_transcript_html(turn)
+    assert "the query matched more" in html
+
+
+def test_missing_claude_binary_renders_a_named_failure_without_raising(db_path):
+    def fn(argv, **kwargs):
+        raise FileNotFoundError("no such file: claude")
+
+    turn = chat.ask("anything", db_path=db_path, run_fn=fn)
+
+    assert turn["steps"][-1]["kind"] == "error"
+    assert "claude" in turn["steps"][-1]["message"].lower()
+    assert "could not" in turn["narration"].lower() or "not found" in turn["narration"].lower() or "claude" in turn["narration"].lower()
+
+
+def test_non_zero_returncode_renders_a_named_failure_without_raising(db_path):
+    class _Failed:
+        stdout = ""
+        stderr = "rate limited"
+        returncode = 1
+
+    def fn(argv, **kwargs):
+        return _Failed()
+
+    turn = chat.ask("anything", db_path=db_path, run_fn=fn)
+
+    assert turn["steps"][-1]["kind"] == "error"
+    assert "rate limited" in turn["steps"][-1]["message"]
+
+
+def test_none_stdout_renders_a_named_failure_without_raising(db_path):
+    def fn(argv, **kwargs):
+        return _FakeCompleted(None)
+
+    turn = chat.ask("anything", db_path=db_path, run_fn=fn)
+
+    assert turn["steps"][-1]["kind"] == "error"
+
+
+def test_a_sql_fence_followed_by_a_json_fence_parses_the_second(db_path):
+    """D27 acceptance: 'the most likely Sonnet shape, a ```sql fence
+    followed by a ```json fence, parses to nothing' today - only the first
+    fence is ever considered."""
+    reply = (
+        "```sql\nSELECT 1\n```\n"
+        "```json\n" + json.dumps({"sql": "SELECT target_id FROM state LIMIT 1"}) + "\n```"
+    )
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    run_fn, _calls = _fake_run([_envelope(reply), narr_reply])
+
+    turn = chat.ask("q", db_path=db_path, run_fn=run_fn)
+
+    assert turn["steps"][0]["kind"] == "sql"
+    assert turn["steps"][0]["sql"] == "SELECT target_id FROM state LIMIT 1"
+
+
+def test_a_stray_brace_in_a_trailing_postamble_does_not_defeat_the_parse(db_path):
+    reply = (
+        json.dumps({"sql": "SELECT target_id FROM state LIMIT 1"})
+        + "\n\nLet me know if you have any {questions}!"
+    )
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    run_fn, _calls = _fake_run([_envelope(reply), narr_reply])
+
+    turn = chat.ask("q", db_path=db_path, run_fn=run_fn)
+
+    assert turn["steps"][0]["kind"] == "sql"
+    assert turn["steps"][0]["sql"] == "SELECT target_id FROM state LIMIT 1"
+
+
+def test_unparseable_narration_reply_shows_raw_text_not_promoted_to_narration(db_path):
+    sql_reply = _envelope(json.dumps({"sql": "SELECT target_id FROM state LIMIT 1"}))
+    unparseable_narr = "Sorry, I can't summarise that."
+    run_fn, _calls = _fake_run([sql_reply, _envelope(unparseable_narr)])
+
+    turn = chat.ask("q", db_path=db_path, run_fn=run_fn)
+
+    assert turn["narration"] != unparseable_narr
+    assert turn["not_checked"] is not None
+    raw_steps = [s for s in turn["steps"] if s["kind"] == "raw"]
+    assert raw_steps and raw_steps[0]["text"] == unparseable_narr
+
+    html = chat.render_transcript_html(turn)
+    assert "summarise that" in html
+
+
+def test_not_checked_is_never_silently_none_when_the_rows_settle_nothing(db_path):
+    # Path 1: nothing parseable at all.
+    run_fn, _ = _fake_run([_envelope("garbage")])
+    turn = chat.ask("q", db_path=db_path, run_fn=run_fn)
+    assert turn["not_checked"] is not None
+
+    # Path 2: the query failed.
+    write_reply = _envelope(json.dumps({"sql": "INSERT INTO state (target_id) VALUES ('x:1')"}))
+    run_fn2, _ = _fake_run([write_reply])
+    turn2 = chat.ask("q", db_path=db_path, run_fn=run_fn2)
+    assert turn2["not_checked"] is not None
+
+
+def test_cost_note_is_rendered_in_the_transcript(db_path):
+    sql_reply = _envelope(json.dumps({"sql": "SELECT target_id FROM state LIMIT 1"}))
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    run_fn, _calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("q", db_path=db_path, run_fn=run_fn)
+    html = chat.render_transcript_html(turn)
+
+    assert turn["cost_note"] in html
 
 
 def test_no_test_spawns_the_claude_binary():

@@ -1,5 +1,6 @@
 import html
 import http.client
+import json
 import os
 import re
 import shutil
@@ -24,10 +25,10 @@ def _db_with(tmp_path, *snapshot_dirs):
     return db_path
 
 
-def _running_server(db_path, snapshots_root="/nonexistent/snapshots-root-for-tests"):
+def _running_server(db_path, snapshots_root="/nonexistent/snapshots-root-for-tests", run_fn=None):
     # Never fall through to the real `snapshots/` (a symlink to machine-local,
     # gitignored data) - tests must be offline and pin their own root.
-    srv = server.make_server(port=0, db_path=db_path, snapshots_root=snapshots_root)
+    srv = server.make_server(port=0, db_path=db_path, snapshots_root=snapshots_root, run_fn=run_fn)
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     return srv
@@ -41,6 +42,40 @@ def _get(srv, path):
         return resp.status, resp.read().decode("utf-8")
     finally:
         conn.close()
+
+
+def _post(srv, path, fields):
+    conn = http.client.HTTPConnection(*srv.server_address)
+    try:
+        body = urlencode(fields)
+        conn.request("POST", path, body=body, headers={"Content-Type": "application/x-www-form-urlencoded"})
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode("utf-8")
+    finally:
+        conn.close()
+
+
+class _FakeCompleted:
+    def __init__(self, stdout):
+        self.stdout = stdout
+
+
+def _envelope(result_text):
+    return json.dumps({"result": result_text})
+
+
+def _fake_llm(replies):
+    """A run_fn for chat.py's subprocess seam, entirely in-process - no test
+    in this file spawns the real `claude` binary (test_no_test_spawns_the_claude_binary
+    guards it via AST, same mechanism as test_analysis_chat.py)."""
+    calls = []
+
+    def fn(argv, **kwargs):
+        calls.append(argv)
+        idx = min(len(calls) - 1, len(replies) - 1)
+        return _FakeCompleted(replies[idx])
+
+    return fn, calls
 
 
 def test_index_returns_200_against_fixture_db(tmp_path):
@@ -387,3 +422,163 @@ def test_no_colour_token_is_declared_only_inside_a_media_or_theme_block(tmp_path
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# D27 - the chat did not run: no POST handler, a form with no method, a
+# permanently empty log. These tests drive a real POST against a real
+# route, with an injected fake LLM - never the real `claude` binary.
+
+def _sql_and_narration_replies(sql, narration, not_checked=None):
+    sql_reply = _envelope(json.dumps({"sql": sql}))
+    narr_reply = _envelope(json.dumps({"narration": narration, "not_checked": not_checked}))
+    return _fake_llm([sql_reply, narr_reply])
+
+
+def test_post_to_drill_renders_sql_rows_and_narration_into_chat_log(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    run_fn, calls = _sql_and_narration_replies(
+        "SELECT target_id FROM state ORDER BY target_id LIMIT 2", "Two targets, as asked.",
+    )
+    srv = _running_server(db_path, run_fn=run_fn)
+    try:
+        status, body = _post(srv, "/drill", {"q": "show me two targets"})
+        assert status == 200
+        assert len(calls) == 2  # both the sql-writing and narration calls landed
+        log_section = body.split('id="chat-log"', 1)[1]
+        assert "Ran SQL" in log_section
+        assert "Rows" in log_section
+        assert "Two targets, as asked." in log_section
+        assert log_section.index("Ran SQL") < log_section.index("Rows") < log_section.index("Two targets, as asked.")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_post_to_drill_form_has_method_post(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill")
+        assert 'method="post"' in body
+        assert 'action="/drill"' in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_head_note_and_body_wrapper_match_the_mockups_chat_shape(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill")
+        assert '<div class="chat">' in body
+        assert 'class="head"' in body
+        assert "rows shown before" in body
+        assert "read this repo" in body
+        assert 'class="body" id="chat-log"' in body
+        assert 'class="note"' in body
+        assert "may not issue a verdict on dark-state" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_a_1000_row_result_over_http_does_not_hang_or_500_and_reports_the_cap(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    big_query = (
+        "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<1000) "
+        "SELECT x FROM cnt"
+    )
+    run_fn, calls = _sql_and_narration_replies(big_query, "A thousand rows.")
+    srv = _running_server(db_path, run_fn=run_fn)
+    try:
+        status, body = _post(srv, "/drill", {"q": "give me lots of rows"})
+        assert status == 200
+        assert len(calls) == 2
+        assert "sent to the model as evidence" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_missing_claude_binary_over_http_renders_a_named_failure_not_a_500(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+
+    def fn(argv, **kwargs):
+        raise FileNotFoundError("claude: command not found")
+
+    srv = _running_server(db_path, run_fn=fn)
+    try:
+        status, body = _post(srv, "/drill", {"q": "anything"})
+        assert status == 200
+        assert "claude" in body.lower()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_unparseable_reply_over_http_does_not_promote_prose_to_narration(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    run_fn, _calls = _fake_llm([_envelope("I refuse to answer that.")])
+    srv = _running_server(db_path, run_fn=run_fn)
+    try:
+        status, body = _post(srv, "/drill", {"q": "anything"})
+        assert status == 200
+        log_section = body.split('id="chat-log"', 1)[1]
+        assert "I refuse to answer that." in log_section
+        assert log_section.index("Unparseable reply") < log_section.index('class="narr"')
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_following_a_followup_link_and_posting_keeps_sql_context_and_snapshot(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+    run_fn, _calls = _sql_and_narration_replies("SELECT 1", "ok")
+    srv = _running_server(db_path, run_fn=run_fn)
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        snapshots = sorted(r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM seed"))
+        conn.close()
+        older_snapshot = snapshots[0]
+
+        question = "Why are PaaS tenants so common here?"
+        sql_context = "SELECT domain_class, count(*) FROM inventory GROUP BY domain_class"
+        query = urlencode({"q": question, "sql": sql_context, "snapshot": older_snapshot})
+        _, drill_body = _get(srv, f"/drill?{query}")
+
+        # The hidden sql/snapshot inputs must be INSIDE the <form> to be
+        # submitted at all - assert containment, not just presence anywhere
+        # on the page.
+        form_start = drill_body.index('<form class="ask"')
+        form_end = drill_body.index("</form>", form_start)
+        form_html = drill_body[form_start:form_end]
+        assert 'name="sql"' in form_html
+        assert 'name="snapshot"' in form_html
+        assert html.escape(older_snapshot) in form_html
+
+        status, post_body = _post(
+            srv, "/drill", {"q": question, "sql": sql_context, "snapshot": older_snapshot},
+        )
+        assert status == 200
+        assert f'>{html.escape(older_snapshot)} ' in post_body or older_snapshot in post_body.split("<h2>")[1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_no_test_spawns_the_claude_binary():
+    # Mirrors test_analysis_chat.py's own guard: every run_fn passed to a
+    # server test here is a plain in-process callable, never subprocess
+    # pointed at a real executable.
+    import ast
+    import pathlib
+
+    tree = ast.parse(pathlib.Path(__file__).read_text())
+    imported = {
+        alias.name.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+    assert "subprocess" not in imported

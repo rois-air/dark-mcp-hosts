@@ -6,7 +6,7 @@ page is full of real hostnames, so this must never be reachable off-box.
 
 stdlib only: http.server + sqlite3. No other outbound socket is opened here;
 the `claude` subprocess the chat (D15/D16) shells out to is this layer's one
-exception to "no network path", and it isn't wired up yet.
+exception to "no network path", wired up in do_POST (D27).
 """
 import html
 import http.server
@@ -14,7 +14,7 @@ import os
 import sqlite3
 from urllib.parse import parse_qsl, urlsplit
 
-from . import funnel, load, runs, targets
+from . import chat, funnel, load, runs, targets
 
 DEFAULT_PORT = 8765
 
@@ -280,29 +280,40 @@ _ROUTES = {
     "/drill": "drill",
 }
 
-# The chat turn-execution itself is D15/D16's, not yet wired to a live route
-# (no POST handler exists here). This is the form the drill route has
-# carried since the routing skeleton (D07), left beside D11's own drilldown
-# header/state table. D17 adds the one piece a static placeholder can't do:
-# a followup link (analysis/cards.py) points here with `?q=...&sql=...`, and
-# this renders that question already in the input box with the originating
-# card's SQL shown as context above it - "pre-seeded", not auto-asked.
-def _chat_form_html(question=None, sql_context=None):
+# D27: mockup.html's #drill `.chat` panel - `.head` line, `.body` holding
+# the transcript (empty until a turn has been asked), the `.ask` form, and
+# the `.note` boundary paragraph outside the panel. A followup link
+# (analysis/cards.py) points here with `?q=...&sql=...` and this renders
+# that question already in the input box with the originating card's SQL
+# shown as context above it - "pre-seeded", not auto-asked. The sql and
+# snapshot hidden inputs live INSIDE the form (a prior bug placed the sql
+# input outside it, where it belongs to no form and is never submitted) so
+# a POST carries both the follow-up SQL context and the selected run.
+def _chat_panel_html(question=None, sql_context=None, snapshot=None, transcript_html=""):
     context_html = ""
+    hidden_sql = ""
     if sql_context:
         context_html = (
             '<p class="ctx">Following up on:</p>'
             f'<pre class="ctx">{html.escape(sql_context)}</pre>'
-            f'<input type="hidden" name="sql" value="{html.escape(sql_context)}">'
         )
+        hidden_sql = f'<input type="hidden" name="sql" value="{html.escape(sql_context)}">'
+    hidden_snapshot = f'<input type="hidden" name="snapshot" value="{html.escape(snapshot)}">' if snapshot else ""
     q_attr = f' value="{html.escape(question)}"' if question else ""
     return (
-        '<p>The chat below queries this database.</p>'
-        f"{context_html}"
-        '<form class="ask" id="chat-form">'
+        '<div class="chat">'
+        '<div class="head">Chat &mdash; writes SQL, the server runs it read-only, rows shown before '
+        'any prose. Can also read this repo&#8217;s code and docs.</div>'
+        f'<div class="body" id="chat-log">{transcript_html}</div>'
+        f'{context_html}'
+        '<form class="ask" id="chat-form" method="post" action="/drill">'
         f'<input name="q" placeholder="Ask about this run&#8230;"{q_attr}>'
+        f'{hidden_sql}{hidden_snapshot}'
         '<button type="submit">Ask</button></form>'
-        '<div id="chat-log"></div>'
+        '</div>'
+        '<p class="note">Every claim above is pinned to a query and any file read shown with it. The '
+        'chat may not assert anything absent from the rows displayed, and may not issue a verdict on '
+        'dark-state, resolution, RDAP or takeover &mdash; those stay deterministic and auditable.</p>'
     )
 
 
@@ -345,12 +356,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conn = load_readonly_connection(self.server.db_path)
             try:
                 snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
-                chat_html = _chat_form_html(question=params.get("q"), sql_context=params.get("sql"))
+                chat_html = _chat_panel_html(
+                    question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
+                )
                 extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
                 body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
             finally:
                 conn.close()
         page = render_page(tab, render_banner(data), body)
+        self._send(200, page)
+
+    def do_POST(self):
+        split = urlsplit(self.path)
+        if _ROUTES.get(split.path) != "drill":
+            self._send(404, "not found")
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        raw_body = self.rfile.read(length) if length else b""
+        params = dict(parse_qsl(raw_body.decode("utf-8")))
+        question = (params.get("q") or "").strip()
+        sql_context = params.get("sql") or None
+
+        data = banner_data(self.server.db_path, self.server.snapshots_root)
+        conn = load_readonly_connection(self.server.db_path)
+        try:
+            snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+            transcript_html = ""
+            if question:
+                turn = chat.ask(question, db_path=self.server.db_path, run_fn=self.server.run_fn)
+                transcript_html = chat.render_transcript_html(turn)
+            chat_html = _chat_panel_html(
+                sql_context=sql_context, snapshot=snapshot, transcript_html=transcript_html,
+            )
+            extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
+            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
+        finally:
+            conn.close()
+        page = render_page("drill", render_banner(data), body)
         self._send(200, page)
 
     def _send(self, status, body):
@@ -367,9 +409,11 @@ class DashboardServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = False
 
 
-def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None):
+def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, run_fn=None):
     """Build (but do not start) the server. Binds 127.0.0.1 ONLY - there is
-    no parameter to change the host, on purpose."""
+    no parameter to change the host, on purpose. `run_fn`, if given,
+    replaces chat.py's `subprocess.run` - the test seam that lets a test
+    drive a real POST /drill without spawning the `claude` binary."""
     db_path = db_path or load.DB_PATH
     if not os.path.exists(db_path):
         raise MissingDatabaseError(db_path)
@@ -379,14 +423,15 @@ def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=
     server.db_path = db_path
     server.snapshots_root = snapshots_root
     server.watch_dir = watch_dir
+    server.run_fn = run_fn
     return server
 
 
-def serve(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, ready=None):
+def serve(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, ready=None, run_fn=None):
     """Blocking call: build the server and serve forever. `ready`, if given,
     is called with the bound server once it is listening - the test seam
     that lets a test hit a real ephemeral port without a race."""
-    server = make_server(port, db_path, snapshots_root, watch_dir)
+    server = make_server(port, db_path, snapshots_root, watch_dir, run_fn=run_fn)
     if ready is not None:
         ready(server)
     try:
