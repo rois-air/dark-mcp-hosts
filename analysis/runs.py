@@ -59,15 +59,42 @@ def _e(value):
 
 # --- data ---------------------------------------------------------------------
 
-RUN_LIST_SQL = "SELECT snapshot, arm, count(*) FROM seed GROUP BY snapshot, arm ORDER BY snapshot"
+RUN_LIST_SQL = "SELECT snapshot, arm, count(*) FROM state GROUP BY snapshot, arm ORDER BY snapshot"
 CODE_COMMIT_SQL = "SELECT snapshot, value FROM provenance WHERE kind='manifest' AND key='code_commit'"
 SOURCE_COUNT_SQL = "SELECT snapshot, key, value FROM provenance WHERE kind='source_count'"
 
+# D23: `state` carries every target this run actually probed, including a
+# redirect's final host/path discovered mid-probe with no seed record of its
+# own - `seed` never carries a row `state` lacks (checked at load time by
+# every fixture and by the real census), so this is a one-directional gap,
+# never a mismatch in the other direction.
+SEEDLESS_STATE_SQL = (
+    "SELECT st.snapshot, count(*) FROM state st "
+    "LEFT JOIN seed s ON s.target_id = st.target_id AND s.snapshot = st.snapshot "
+    "WHERE s.target_id IS NULL GROUP BY st.snapshot"
+)
+
+
+def seedless_state_rows(conn):
+    """({snapshot: count}, total) - targets in `state` with no matching
+    `seed` row, named here rather than silently absorbed into a bigger
+    number by choosing the `state` grain (D23's requirement 2)."""
+    counts = dict(conn.execute(SEEDLESS_STATE_SQL).fetchall())
+    return counts, sum(counts.values())
+
 
 def list_runs(conn):
-    """One row per loaded (snapshot, arm): its raw seed target count,
-    code_commit (None if the manifest never carried one), and per-source
-    counts from the manifest (absence -> an empty dict, never an error)."""
+    """One row per loaded (snapshot, arm): its target count AT THE `state`
+    GRAIN - every target this run actually probed, which is the same grain
+    every other per-run count on this screen uses (per_run_bands,
+    state_distribution, overlap_matrix) so a run's header can never disagree
+    with its own drilldown partition (D23). `state` is a superset of `seed`
+    for every run measured so far - some runs resolve a redirect to a final
+    host/path with no seed record of its own (see seedless_state_rows) - so
+    switching grains only ever grows a run's count, never shrinks it.
+    Also carries code_commit (None if the manifest never carried one), and
+    per-source counts from the manifest (absence -> an empty dict, never an
+    error)."""
     commits = dict(conn.execute(CODE_COMMIT_SQL).fetchall())
     source_counts = {}
     for snapshot, key, value in conn.execute(SOURCE_COUNT_SQL).fetchall():
@@ -82,12 +109,15 @@ def list_runs(conn):
     ]
 
 
-# target_id is `authority:port` and is the seed table's primary key together
+# target_id is `authority:port` and is the state table's primary key together
 # with snapshot, so within one snapshot it is unique - a self-join on it
 # therefore matches each row with itself exactly once on the diagonal
 # (a.snapshot == b.snapshot), and counts a true set intersection off it.
+# `state`, not `seed` (D23): the same grain as list_runs/per_run_bands/
+# state_distribution, so this matrix's diagonal always equals the run's own
+# header count instead of contradicting it.
 OVERLAP_SQL = (
-    "SELECT a.snapshot, b.snapshot, count(*) FROM seed a JOIN seed b "
+    "SELECT a.snapshot, b.snapshot, count(*) FROM state a JOIN state b "
     "ON a.target_id = b.target_id WHERE a.snapshot <= b.snapshot "
     "GROUP BY a.snapshot, b.snapshot"
 )
@@ -95,9 +125,10 @@ OVERLAP_SQL = (
 
 def overlap_matrix(conn):
     """(snapshots, {snapshot: {snapshot: shared_target_count}}) - symmetric;
-    the diagonal is that run's own raw target count, the off-diagonal is the
-    count of target_id strings shared by both runs' seed tables."""
-    snapshots = sorted(r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM seed"))
+    the diagonal is that run's own target count at the `state` grain, the
+    off-diagonal is the count of target_id strings shared by both runs'
+    state tables."""
+    snapshots = sorted(r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM state"))
     matrix = {a: {b: 0 for b in snapshots} for a in snapshots}
     for a, b, n in conn.execute(OVERLAP_SQL).fetchall():
         matrix[a][b] = n
@@ -106,10 +137,10 @@ def overlap_matrix(conn):
 
 
 MULTI_RUN_TARGETS_SQL = (
-    "SELECT count(*) FROM (SELECT target_id FROM seed GROUP BY target_id "
+    "SELECT count(*) FROM (SELECT target_id FROM state GROUP BY target_id "
     "HAVING count(DISTINCT snapshot) > 1)"
 )
-DISTINCT_TARGETS_SQL = "SELECT count(DISTINCT target_id) FROM seed"
+DISTINCT_TARGETS_SQL = "SELECT count(DISTINCT target_id) FROM state"
 
 
 def multi_run_share(conn):
@@ -162,8 +193,24 @@ _ARM_CAVEAT = (
     "No trend line is drawn across these, and none should be. Two snapshots "
     "sharing an <em>arm label</em> can still be incomparable samples: two "
     "<code>censys_web</code> runs can be selected to exclude each other's "
-    "names entirely, by construction."
+    "names entirely, by construction - a low or even zero shared-target cell "
+    "between them is the expected outcome of that selection, not a gap this "
+    "census failed to measure."
 )
+
+
+def _seedless_caveat_html(conn):
+    counts, total = seedless_state_rows(conn)
+    if total == 0:
+        return ""
+    breakdown = "; ".join(f"{_e(s)}: {n}" for s, n in sorted(counts.items()))
+    return (
+        '<div class="caveat">'
+        f"Counted at the <code>state</code> grain - every target a run actually "
+        f"probed. {total} of these targets have no matching <code>seed</code> "
+        "row (a redirect's final host/path, discovered mid-probe, that the "
+        f"seed export never listed): {breakdown}.</div>"
+    )
 
 
 def _overlap_card_html(conn):
@@ -189,10 +236,13 @@ def _overlap_card_html(conn):
         f"<h3>Only {multi} of {total} targets ({pct}%) appear in more than one run</h3>"
         '<p class="means">Two snapshots overlapping heavily would mean one is '
         "mostly re-measuring the other; these mostly don't, because each run's "
-        "seed rule selects a different slice of the internet.</p>"
+        "seed rule selects a different slice of the internet. Every count on "
+        "this screen - this matrix, each run's funnel, the drilldown partition "
+        "- is the same <code>state</code>-grain count.</p>"
         f'<table class="mx"><thead><tr><th></th>{header_cells}</tr></thead>'
         f"<tbody>{''.join(body_rows)}</tbody></table>"
         f'<div class="caveat">{_ARM_CAVEAT}</div>'
+        f"{_seedless_caveat_html(conn)}"
         "<details><summary>show the query</summary><pre>"
         f"{_e(OVERLAP_SQL)}</pre></details>"
     )
@@ -264,27 +314,37 @@ def render_runs_body(conn, watch_dir=None):
 _DRILL_STATE_HEADERS = ["State", "Targets", "% of run"]
 
 
-def _drill_state_card_html(conn, snapshot):
+def _drill_state_card_html(conn, snapshot, run_total):
     """The mockup's #drill state partition, rewritten (D21) to name the
     FINDING with its number - the axis-only heading ("The state partition
     for <snapshot>") this replaces is exactly what render_card's own
-    no-number guard raises on."""
+    no-number guard raises on.
+
+    `run_total` is the SAME `state`-grain count the drilldown header prints
+    (list_runs' `targets` field), passed in rather than re-derived from this
+    card's own rows (D23): a card whose partition target is its own row sum
+    can never disagree with itself, which is exactly how a header count and
+    a partition total drifted apart silently before this story. Checking
+    against the header's own number means a future drift raises
+    `cards.PartitionMismatch` instead of rendering two different totals on
+    one page.
+    """
     card = derivations.drill_state_distribution(conn, snapshot, top_n=DRILL_TOP_N)
-    total = sum(row[1] for row in card.rows)
     top_state, top_count, top_pct = card.rows[0]
     heading = (
         f"{_e(top_state)} is the largest state in {_e(snapshot)} - "
-        f"{top_count} of {total} targets ({top_pct})"
+        f"{top_count} of {run_total} targets ({top_pct})"
     )
     return cards.render_card(
         heading,
         "Percentages are shown here because this is a single run, where the "
-        "denominator means something.",
+        "denominator means something. Counted at the state grain, the same "
+        "total the run header above prints.",
         card,
         headers=_DRILL_STATE_HEADERS,
         numeric_columns={"targets", "pct"},
         gloss={"state": _STATE_GLOSS},
-        partition=cards.PartitionSpec(column="targets", expected_total=total, label="Total"),
+        partition=cards.PartitionSpec(column="targets", expected_total=run_total, label="Total"),
         followups=[f"Why does {top_state} dominate {snapshot}?"],
         anchor=f"drill-state-{snapshot}",
     )
@@ -305,7 +365,7 @@ def render_drilldown_body(conn, snapshot, extra_html=""):
         )
     commit = run["code_commit"] or "ABSENT"
     subtitle = f'arm: {run["arm"]} &middot; {run["targets"]} targets &middot; code_commit {_e(commit)}'
-    card_html = _drill_state_card_html(conn, snapshot)
+    card_html = _drill_state_card_html(conn, snapshot, run["targets"])
     return (
         f'<section id="drill"><h2>{_e(snapshot)} <span class="n">{subtitle}</span></h2>'
         f"{card_html}{extra_html}</section>"

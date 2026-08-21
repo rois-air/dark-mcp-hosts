@@ -107,7 +107,19 @@ Measured across the four loaded snapshots:
 
 The runs are **near-disjoint populations, not repeated measurements**:
 `08-16-censys-web` ∩ `08-17-web-delta` is **2 targets**, by construction — the
-delta arm is precisely the names 08-16 did not have.
+delta arm is precisely the names 08-16 did not have. That figure, and every
+other per-run count on the Runs screen (the header, this overlap matrix, each
+run's own funnel, the drilldown partition), is counted at the **`state`
+grain** — every target a run actually probed — decided by D23, because `state`
+is a strict superset of `seed` on every run measured: 19 `state` rows across
+three runs (7 / 10 / 2) have no matching `seed` row at all, a redirect's final
+host discovered mid-probe that the seed export never listed. Before D23 the
+Runs screen's header printed the `seed` count while the drilldown partition
+below it summed the `state` count, so three of four runs showed a header that
+contradicted its own partition total (18,085 vs 18,092, 27,228 vs 27,238,
+12,740 vs 12,742) — correct individually, contradictory together. One grain,
+used everywhere, closes that gap; the 19 seed-less rows are now named on the
+Runs screen rather than silently absorbed.
 
 **Consequence, and it is the founding rule of this layer: a union is honest as an
 inventory and dishonest as a rate.** `MCP_OPEN` is 32% of the 08-13 host arm and

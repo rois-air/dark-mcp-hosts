@@ -1,0 +1,22 @@
+{
+  "code_commit": "d23d23d23d23d23d23d23d23d23d23d23d23d23d",
+  "code_commit_subject": "fixture: D23 seed-less state row",
+  "seed": {
+    "source_counts": {
+      "shodan:d23": 2
+    },
+    "sources": [
+      "shodan:d23"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d23_orphan",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-18",
+  "why": "D23 fixture: a `state` row with no matching `seed` row, exactly the real census's redirect-discovered-final shape - scrubbed by construction (.example hostnames)."
+}

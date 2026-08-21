@@ -17,6 +17,7 @@ HERE = os.path.dirname(__file__)
 FIXTURE_A = os.path.join(HERE, "fixtures", "analysis_snapshot")
 FIXTURE_B = os.path.join(HERE, "fixtures", "analysis_snapshot_2")
 FIXTURE_LEGACY = os.path.join(HERE, "fixtures", "analysis_snapshot_d11_legacy")
+FIXTURE_ORPHAN = os.path.join(HERE, "fixtures", "analysis_snapshot_d23_orphan")
 
 
 @pytest.fixture
@@ -30,6 +31,21 @@ def db_path(tmp_path):
 @pytest.fixture
 def conn(db_path):
     c = sqlite3.connect(db_path)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def orphan_db_path(tmp_path):
+    path = str(tmp_path / "census_orphan.sqlite")
+    for fixture in (FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY, FIXTURE_ORPHAN):
+        load.load_snapshot(fixture, path)
+    return path
+
+
+@pytest.fixture
+def orphan_conn(orphan_db_path):
+    c = sqlite3.connect(orphan_db_path)
     yield c
     c.close()
 
@@ -83,20 +99,21 @@ def test_overlap_matrix_off_diagonal_matches_intersection_for_an_overlapping_pai
     # Inject a target_id shared between two snapshots directly, bypassing
     # the fixtures (which are disjoint by construction), so the "matches a
     # directly computed intersection" criterion is checked against a
-    # genuinely non-zero case too.
+    # genuinely non-zero case too. Inserted into `state` (D23's chosen
+    # grain for this matrix), not `seed`.
     conn.execute(
-        "INSERT INTO seed (target_id, authority, port, kind, arm, snapshot) "
-        "VALUES ('shared.example:443','shared.example',443,'name','shodan','analysis_snapshot')"
+        "INSERT INTO state (target_id, host, port, arm, snapshot) "
+        "VALUES ('shared.example:443','shared.example',443,'shodan','analysis_snapshot')"
     )
     conn.execute(
-        "INSERT INTO seed (target_id, authority, port, kind, arm, snapshot) "
-        "VALUES ('shared.example:443','shared.example',443,'name','registry','analysis_snapshot_2')"
+        "INSERT INTO state (target_id, host, port, arm, snapshot) "
+        "VALUES ('shared.example:443','shared.example',443,'registry','analysis_snapshot_2')"
     )
     ids_a = {r[0] for r in conn.execute(
-        "SELECT target_id FROM seed WHERE snapshot='analysis_snapshot'"
+        "SELECT target_id FROM state WHERE snapshot='analysis_snapshot'"
     )}
     ids_b = {r[0] for r in conn.execute(
-        "SELECT target_id FROM seed WHERE snapshot='analysis_snapshot_2'"
+        "SELECT target_id FROM state WHERE snapshot='analysis_snapshot_2'"
     )}
     directly_computed = len(ids_a & ids_b)
     assert directly_computed == 1
@@ -248,3 +265,51 @@ def test_drill_route_honors_an_explicit_snapshot_query_param(db_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D23: one grain per run - header, matrix, funnel and drill partition agree ---
+
+def test_header_count_and_drill_partition_total_agree_for_every_loaded_run(conn):
+    # The defect this story fixes: three of four real runs printed a header
+    # count that contradicted the partition total directly beneath it
+    # (18085 vs 18092, ...). Assert equality for every run this test DB
+    # loads, not just the one that happened to agree before the fix.
+    for run in runs.list_runs(conn):
+        top, rest_count, _, drill_total = runs.state_distribution(conn, run["snapshot"])
+        assert run["targets"] == drill_total, run["snapshot"]
+        # And the rendered drilldown never raises PartitionMismatch doing
+        # the same check through cards.render_card.
+        runs.render_drilldown_body(conn, run["snapshot"])
+
+
+def test_seedless_state_rows_named_with_their_count_in_rendered_output(orphan_conn):
+    counts, total = runs.seedless_state_rows(orphan_conn)
+    assert counts == {"analysis_snapshot_d23_orphan": 1}
+    assert total == 1
+
+    body = runs.render_runs_body(orphan_conn)
+    assert "1 of these targets have no matching" in body or "1 of these" in body
+    assert "analysis_snapshot_d23_orphan: 1" in body
+
+
+def test_header_targets_for_orphan_run_includes_the_seedless_row(orphan_conn):
+    rows = {r["snapshot"]: r for r in runs.list_runs(orphan_conn)}
+    # 2 seed rows + 1 seed-less state row = 3, at the state grain.
+    assert rows["analysis_snapshot_d23_orphan"]["targets"] == 3
+    body = runs.render_drilldown_body(orphan_conn, "analysis_snapshot_d23_orphan")
+    assert "3 targets" in body
+
+
+def test_overlap_caveat_names_a_low_or_zero_shared_cell_as_by_construction(conn):
+    body = runs.render_runs_body(conn)
+    assert "by construction" in body
+    assert "not a gap this census failed to measure" in body
+
+
+def test_injected_header_partition_mismatch_fails_the_render(conn):
+    # A future drift between the header's own count and the drill card's
+    # rows must raise, naming the offending card, instead of silently
+    # rendering two different totals on one page.
+    from analysis import cards
+    with pytest.raises(cards.PartitionMismatch):
+        runs._drill_state_card_html(conn, "analysis_snapshot", run_total=999999)

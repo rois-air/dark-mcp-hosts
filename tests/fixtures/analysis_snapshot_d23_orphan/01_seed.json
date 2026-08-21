@@ -1,0 +1,40 @@
+[
+  {
+    "aliases": [],
+    "authority": "d23a.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "fixture",
+        "observed_at": null,
+        "query": null,
+        "source": "shodan:d23"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d23a.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "d23b.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "fixture",
+        "observed_at": null,
+        "query": null,
+        "source": "shodan:d23"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d23b.example:443"
+  }
+]
