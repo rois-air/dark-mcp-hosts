@@ -89,7 +89,7 @@ base AS (
         st.resolution_status AS resolution_status, st.liveness AS liveness,
         st.mcp_state AS mcp_state, st.framework AS framework,
         st.cors_scope AS cors_scope, st.evidence AS evidence,
-        st.dark_hosts AS dark_hosts,
+        st.dark_hosts AS dark_hosts, st.protocol_version AS protocol_version,
         v.rdap_status AS rdap_status,
         v.verdict_takeoverable AS verdict_takeoverable,
         v.verdict_method AS verdict_method,
@@ -132,7 +132,7 @@ snapshots_agg AS (
 SELECT
     r.target_id, r.host, r.port, r.authority, r.kind, r.arm, r.snapshot,
     r.resolution_status, r.liveness, r.mcp_state, r.framework, r.cors_scope,
-    r.evidence, r.dark_hosts, r.rdap_status, r.verdict_takeoverable,
+    r.evidence, r.dark_hosts, r.protocol_version, r.rdap_status, r.verdict_takeoverable,
     r.verdict_method, r.verdict_platform, r.verdict_confidence,
     r.verdict_review, r.provenance, r.checked_at, r.probe_at, sa.sources,
     na.snapshots_seen

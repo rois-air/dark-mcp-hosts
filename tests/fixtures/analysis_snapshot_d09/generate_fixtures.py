@@ -59,7 +59,7 @@ def _seed_row(target_id, authority, port, kind, connect_ips, sources, meta=None)
 
 
 def _state_row(target_id, host, port, resolution_status, liveness, mcp_state,
-                dark_hosts=None):
+                dark_hosts=None, protocol_version=None):
     return {
         "target_id": target_id, "host": host, "port": port,
         "resolution_status": resolution_status,
@@ -68,7 +68,7 @@ def _state_row(target_id, host, port, resolution_status, liveness, mcp_state,
         "framework": None, "cors_scope": None,
         "oauth_resource_metadata": None, "oauth_implied_host": None,
         "oauth_implied_path": None, "modern_supported_versions": None,
-        "protocol_version": None, "protocol_version_source": None,
+        "protocol_version": protocol_version, "protocol_version_source": None,
         "protocol_version_offered": "2025-11-25",
     }
 
@@ -87,10 +87,10 @@ def _verdict_row(target_id, host, resolution_status, rdap_status, judged_host,
     }
 
 
-def _capture(target_id, ip, port, host, http_status, tier, observed_at):
+def _capture(target_id, ip, port, host, http_status, tier, observed_at, path="/mcp"):
     return {
-        "target_id": target_id, "ip": ip, "port": port, "host": host, "path": "/mcp",
-        "final_host": host, "final_path": "/mcp", "method": "MODERN",
+        "target_id": target_id, "ip": ip, "port": port, "host": host, "path": path,
+        "final_host": host, "final_path": path, "method": "MODERN",
         "layer_reached": "http",
         "dns": {"status": "OK", "a": [ip] if ip else [], "aaaa": [], "cname_chain": []},
         "http_status": http_status, "tier": tier, "error": None, "cert_valid": True,
@@ -127,7 +127,7 @@ def build_seed():
 def build_state():
     return [
         _state_row("multi.example:443", "multi.example", 443, "ALIVE_MCP",
-                   "HTTP_OK", "MCP_OPEN"),
+                   "HTTP_OK", "MCP_OPEN", protocol_version="2025-11-25"),
         _state_row("multi.example:8080", "multi.example", 8080, "ALIVE_NOT_MCP",
                    "HTTP_OK", "NOT_MCP_UNVERIFIED"),
         _state_row("gated.example:443", "gated.example", 443, "ALIVE_MCP",
@@ -167,7 +167,7 @@ def build_captures():
         _capture("multi.example:443", "203.0.113.10", 443, "multi.example",
                   406, "high", "2026-08-15T00:00:00+00:00"),
         _capture("multi.example:8080", "203.0.113.10", 8080, "multi.example",
-                  404, None, "2026-08-15T00:05:00+00:00"),
+                  404, None, "2026-08-15T00:05:00+00:00", path="/status"),
         _capture("gated.example:443", "203.0.113.11", 443, "gated.example",
                   401, None, "2026-08-16T00:00:00+00:00"),
         _capture("203.0.113.9:443", "203.0.113.9", 443, "203.0.113.9",

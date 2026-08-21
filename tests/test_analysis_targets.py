@@ -134,6 +134,90 @@ def test_paging_limits_rows_returned_without_changing_the_total(conn):
     assert {r["host"] for r in rows}.isdisjoint({r["host"] for r in rows_page2})
 
 
+# --- D31: a pager -------------------------------------------------------------
+
+def test_parse_page_size_accepts_a_valid_value_silently():
+    assert targets._parse_page_size("25", targets.DEFAULT_PAGE_SIZE) == (25, None)
+
+
+def test_parse_page_size_falls_back_to_default_on_a_non_numeric_value():
+    size, note = targets._parse_page_size("abc", targets.DEFAULT_PAGE_SIZE)
+    assert size == targets.DEFAULT_PAGE_SIZE
+    assert "abc" in note
+
+
+def test_parse_page_size_clamps_above_the_max():
+    size, note = targets._parse_page_size("999999", targets.DEFAULT_PAGE_SIZE)
+    assert size == targets.MAX_PAGE_SIZE
+    assert note is not None
+
+
+def test_parse_page_size_clamps_below_the_min():
+    size, note = targets._parse_page_size("0", targets.DEFAULT_PAGE_SIZE)
+    assert size == targets.MIN_PAGE_SIZE
+    assert note is not None
+
+
+def test_render_body_pager_shows_prev_next_and_a_showing_line(conn):
+    body = targets.render_body(conn, "page=2&page_size=3", now=NOW)
+    assert "showing 4-6 of 8" in body
+    assert 'class="pager"' in body
+    assert "page=1" in body  # prev target
+    assert "page=3" in body  # next target
+    assert "&laquo; prev" in body or "prev" in body
+
+
+def test_render_body_pager_carries_the_active_filter_into_prev_and_next(conn):
+    body = targets.render_body(conn, "kind=name&page=1&page_size=3", now=NOW)
+    # every nav link must still carry kind=name, or paging silently drops the filter
+    assert re.search(r'href="\?[^"]*kind=name[^"]*"', body)
+
+
+def test_render_body_pager_disables_prev_on_the_first_page(conn):
+    body = targets.render_body(conn, "page=1&page_size=3", now=NOW)
+    assert '<span class="disabled">&laquo; prev</span>' in body
+
+
+def test_render_body_pager_disables_next_on_the_last_page(conn):
+    body = targets.render_body(conn, "page=3&page_size=3", now=NOW)  # 8 rows, 3 pages
+    assert "showing 7-8 of 8" in body
+    assert '<span class="disabled">next &raquo;</span>' in body
+
+
+def test_render_body_page_size_query_param_changes_the_row_count(conn):
+    body = targets.render_body(conn, "page_size=3", now=NOW)
+    assert "showing 1-3 of 8" in body
+
+
+def test_render_body_page_size_out_of_range_clamps_and_says_so(conn):
+    body = targets.render_body(conn, "page_size=999999", now=NOW)
+    assert "showing 1-8 of 8" in body  # clamped to MAX_PAGE_SIZE, still >= the fixture's 8 rows
+    assert "out of range" in body
+
+
+# --- D31: a host substring filter ----------------------------------------------
+
+def test_host_filter_narrows_to_matching_hosts(conn):
+    rows, total = targets.query_targets(conn, {"host": "multi"}, now=NOW)
+    assert total == 1
+    assert rows[0]["host"] == "multi.example"
+
+
+def test_host_filter_is_a_substring_match_not_an_exact_match(conn):
+    rows, total = targets.query_targets(conn, {"host": ".example"}, now=NOW)
+    assert total == 7  # every *.example host, not the bare IP row
+
+
+def test_host_filter_value_with_a_quote_returns_zero_rows_not_an_error(conn):
+    rows, total = targets.query_targets(conn, {"host": "o' OR '1'='1"}, now=NOW)
+    assert (rows, total) == ([], 0)
+
+
+def test_rendered_body_has_a_host_search_input_in_the_filter_bar(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    assert 'name="host"' in body
+
+
 def test_combining_filters_narrows_further_than_either_alone(conn):
     _, confirmed_total = targets.query_targets(conn, {"mcp_confidence": "CONFIRMED"}, now=NOW)
     _, combined_total = targets.query_targets(
@@ -249,6 +333,28 @@ def test_rendered_body_shows_port_rows_only_for_the_expanded_host(conn):
     assert body.count('class="sub"') == 2
 
 
+# --- D31: per-port evidence, not a repeated enum -------------------------------
+
+def test_port_rows_carry_protocol_version_and_endpoint_path(conn):
+    rows = targets.port_rows(conn, "multi.example")
+    port_443, port_8080 = rows
+    assert port_443["protocol_version"] == "2025-11-25"
+    assert port_443["endpoint_path"] == "/mcp"
+    assert port_8080["protocol_version"] is None
+    assert port_8080["endpoint_path"] == "/status"
+
+
+def test_expanded_multi_port_host_shows_a_distinguishable_detail_per_port(conn):
+    body = targets.render_body(conn, "expand=multi.example", now=NOW)
+    assert "protocol 2025-11-25" in body
+    assert "<code>/mcp</code>" in body
+    assert "<code>/status</code>" in body
+    # the two sub-rows must not be identical strings - that is the defect
+    sub_rows = re.findall(r'<tr class="sub">.*?</tr>', body)
+    assert len(sub_rows) == 2
+    assert sub_rows[0] != sub_rows[1]
+
+
 # --- URL state round-trips exactly --------------------------------------------
 
 def test_filter_state_round_trips_through_a_url_query_string():
@@ -358,6 +464,36 @@ def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
         assert "203.0.113.9" in body
         assert "gated.example" not in body
         assert "n/a - kind=ip" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# --- D31: pager + host search + per-port evidence, over the live route --------
+
+def test_targets_route_host_search_and_pager_end_to_end(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets?host=multi")
+        assert status == 200
+        assert "multi.example" in body
+        assert "gated.example" not in body
+        assert "showing 1-1 of 1" in body
+
+        status, body = _get(srv, "/targets?page_size=3&page=2")
+        assert status == 200
+        assert "showing 4-6 of 8" in body
+
+        status, body = _get(srv, "/targets?host=%27+OR+%271%27%3D%271")
+        assert status == 200
+        assert "showing 0-0 of 0" in body
+
+        status, body = _get(srv, "/targets?expand=multi.example")
+        assert status == 200
+        assert "<code>/mcp</code>" in body
+        assert "<code>/status</code>" in body
     finally:
         srv.shutdown()
         srv.server_close()

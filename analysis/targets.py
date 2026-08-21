@@ -29,6 +29,8 @@ from urllib.parse import parse_qsl, urlencode
 from . import cards, derivations, inventory
 
 DEFAULT_PAGE_SIZE = 50
+MIN_PAGE_SIZE = 1
+MAX_PAGE_SIZE = 200
 
 TAKEOVER_LABELS = {
     "takeoverable": "takeoverable",
@@ -99,7 +101,7 @@ def ip_keyed_summary(conn):
 FILTER_KEYS = (
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
     "takeover", "provenance", "arm", "snapshot", "domain_class", "paas_zone",
-    "kind",
+    "kind", "host",
 )
 
 
@@ -151,6 +153,11 @@ def _apply_filters(filters, now):
         if value:
             where.append(f"{key} = ?")
             params.append(value)
+
+    host_substring = filters.get("host")
+    if host_substring:
+        where.append("host LIKE ?")
+        params.append(f"%{host_substring}%")
 
     domain_class = filters.get("domain_class")
     if domain_class:
@@ -214,16 +221,38 @@ def query_targets(conn, filters=None, page=1, page_size=DEFAULT_PAGE_SIZE, now=N
     return rows, total
 
 
+def _latest_capture_path(conn, target_id, snapshot):
+    """The endpoint path of the most recently observed capture for this exact
+    (target_id, snapshot) - the same tie-break inventory.py's own dedup uses
+    (latest observed_at wins) - so a 22-port host that reduces to 22
+    identical mcp_state/resolution_status enum pairs still shows a real,
+    per-port distinguishing detail instead of the same two words 22 times."""
+    row = conn.execute(
+        "SELECT final_path FROM captures WHERE target_id = ? AND snapshot = ? "
+        "ORDER BY observed_at DESC LIMIT 1",
+        (target_id, snapshot),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def port_rows(conn, host):
     """One row per port for a single host, from the port grain
-    (`inventory_derived`) - what a row expands to."""
+    (`inventory_derived`) - what a row expands to. Each row carries the
+    outcome (`resolution_status`), the protocol version negotiated
+    (`protocol_version`) and the endpoint path actually probed
+    (`endpoint_path`, from `captures`) - the three fields that vary port to
+    port even when `mcp_state` does not (D31)."""
     cur = conn.execute(
-        "SELECT port, mcp_state, resolution_status "
+        "SELECT port, mcp_state, resolution_status, protocol_version, "
+        "target_id, snapshot "
         "FROM inventory_derived WHERE host = ? ORDER BY port",
         (host,),
     )
     columns = [d[0] for d in cur.description]
-    return [dict(zip(columns, r)) for r in cur.fetchall()]
+    rows = [dict(zip(columns, r)) for r in cur.fetchall()]
+    for row in rows:
+        row["endpoint_path"] = _latest_capture_path(conn, row["target_id"], row["snapshot"])
+    return rows
 
 
 def takeover_cell(takeover_code):
@@ -328,9 +357,38 @@ def _parse_page(raw):
     return page, None
 
 
+def _parse_page_size(raw, default):
+    """Coerce the `page_size` query param defensively, the same way
+    `_parse_page` does - anything non-numeric falls back to `default`, and
+    anything outside [MIN_PAGE_SIZE, MAX_PAGE_SIZE] clamps to the nearer
+    bound rather than letting a page_size=100000 ship the whole table."""
+    if raw is None:
+        return default, None
+    try:
+        size = int(raw)
+    except ValueError:
+        return default, f"page_size {raw!r} isn't a number - showing {default}."
+    clamped = max(MIN_PAGE_SIZE, min(MAX_PAGE_SIZE, size))
+    if clamped != size:
+        return clamped, (
+            f"page_size {size} is out of range ({MIN_PAGE_SIZE}-{MAX_PAGE_SIZE}) "
+            f"- showing {clamped}."
+        )
+    return size, None
+
+
+def _nav_query_string(persisted, page_size, page):
+    """A prev/next/toggle link's query string - every active filter, the
+    current page_size, and the target page. Always explicit about
+    page_size (never omitted) so a link built while viewing page_size=100
+    doesn't silently reset the next page back to the 50-row default."""
+    return filters_to_query_string({**persisted, "page": str(page), "page_size": str(page_size)})
+
+
 def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     params = parse_query_string(query_string)
     page, page_note = _parse_page(params.get("page"))
+    page_size, size_note = _parse_page_size(params.get("page_size"), page_size)
     expanded = {h for h in (params.get("expand") or "").split(",") if h}
     filters = {k: params.get(k, "") for k in FILTER_KEYS}
 
@@ -358,6 +416,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         _select_field("domain_class", _opt_pairs(domain_class_values), filters["domain_class"], "Domain class"),
         _select_field("kind", _opt_pairs(_KIND_OPTIONS), filters["kind"], "Kind"),
         f'<label>Zone<input name="paas_zone" value="{_e(filters["paas_zone"])}" placeholder="e.g. workers.dev"></label>',
+        f'<label>Host contains<input name="host" value="{_e(filters["host"])}" placeholder="e.g. herenow"></label>',
+        '<label>Rows per page<input type="number" name="page_size" '
+        f'min="{MIN_PAGE_SIZE}" max="{MAX_PAGE_SIZE}" value="{page_size}"></label>',
         '<button type="submit">Apply</button>',
     ])
 
@@ -371,7 +432,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             arrow, exp_val = "▾", ",".join(sorted(still_expanded))
         else:
             arrow, exp_val = "▸", ",".join(sorted(expanded | {host}))
-        toggle_qs = filters_to_query_string({**persisted, "expand": exp_val, "page": str(page)})
+        toggle_qs = filters_to_query_string(
+            {**persisted, "expand": exp_val, "page": str(page), "page_size": str(page_size)}
+        )
         body_rows.append(
             f'<tr><td class="exp"><a href="?{toggle_qs}">{arrow}</a></td>'
             f'<td class="mono">{_e(host)}</td><td class="n">{row["port_count"]}</td>'
@@ -384,17 +447,22 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         )
         if host in expanded:
             for port_row in port_rows(conn, host):
+                detail = (
+                    f'{_e(port_row["resolution_status"])} · protocol '
+                    f'{_e(port_row["protocol_version"]) or "—"} · '
+                    f'<code>{_e(port_row["endpoint_path"]) or "—"}</code>'
+                )
                 body_rows.append(
                     f'<tr class="sub"><td></td>'
                     f'<td class="mono">:{port_row["port"]} → {_e(port_row["mcp_state"])}</td>'
-                    f'<td colspan="8">{_e(port_row["resolution_status"])}</td></tr>'
+                    f'<td colspan="8">{detail}</td></tr>'
                 )
 
     if not rows and total > 0:
         # A valid page number past the last one - the row set is legitimately
         # empty, but an empty <tbody> under a count claiming `total` rows
         # reads as a bug, not a boundary. Say so and link back to page 1.
-        back_qs = filters_to_query_string(persisted)
+        back_qs = _nav_query_string(persisted, page_size, 1)
         table_html = (
             '<div class="tblwrap"><p class="null">No rows on this page '
             f'(page {page} of {total} row{"s" if total != 1 else ""} under the active filter). '
@@ -422,7 +490,28 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
     )
 
-    page_note_html = f'<p class="null">{_e(page_note)}</p>' if page_note else ""
+    notes = [n for n in (page_note, size_note) if n]
+    page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
+
+    if rows:
+        showing_start = (page - 1) * page_size + 1
+        showing_end = showing_start + len(rows) - 1
+    else:
+        showing_start = showing_end = 0
+    prev_page, next_page = page - 1, page + 1
+    prev_link = (
+        f'<a href="?{_nav_query_string(persisted, page_size, prev_page)}">&laquo; prev</a>'
+        if page > 1 else '<span class="disabled">&laquo; prev</span>'
+    )
+    next_link = (
+        f'<a href="?{_nav_query_string(persisted, page_size, next_page)}">next &raquo;</a>'
+        if showing_end < total else '<span class="disabled">next &raquo;</span>'
+    )
+    pager_html = (
+        '<div class="pager">' + prev_link
+        + f'<span class="showing">showing {showing_start}-{showing_end} of {total}</span>'
+        + next_link + "</div>"
+    )
 
     return (
         '<section id="targets"><h2>Every probed target '
@@ -431,6 +520,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f'<div class="count">{total} host row{"s" if total != 1 else ""} under the active filter</div>'
         "</form>"
         f"{page_note_html}"
+        f"{pager_html}"
         f"{table_html}"
         f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
         "</section>"

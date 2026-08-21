@@ -131,6 +131,11 @@ tr.sub td{background:var(--bg);font-size:12.5px;color:var(--mut)}
 .tblwrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:9px}
 .tblwrap table{min-width:820px}
 .tblwrap th,.tblwrap td{white-space:nowrap}
+.pager{display:flex;align-items:center;gap:14px;margin:8px 2px;font-size:12.5px;color:var(--mut)}
+.pager a{color:var(--accent);text-decoration:none}
+.pager a:hover{text-decoration:underline}
+.pager .disabled{color:var(--line)}
+.pager .showing{font-variant-numeric:tabular-nums}
 /* matrix */
 .mx td.d{background:var(--accent-soft);font-weight:600}
 .mx td.z{color:var(--bad);font-weight:600}

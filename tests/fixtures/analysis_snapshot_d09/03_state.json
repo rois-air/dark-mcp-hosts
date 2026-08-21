@@ -14,7 +14,7 @@
     "oauth_implied_path": null,
     "oauth_resource_metadata": null,
     "port": 443,
-    "protocol_version": null,
+    "protocol_version": "2025-11-25",
     "protocol_version_offered": "2025-11-25",
     "protocol_version_source": null,
     "resolution_status": "ALIVE_MCP",
