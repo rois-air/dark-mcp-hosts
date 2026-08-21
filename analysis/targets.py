@@ -26,7 +26,7 @@ import datetime
 import html as html_lib
 from urllib.parse import parse_qsl, urlencode
 
-from . import cards, derivations, inventory
+from . import cards, classify, derivations, inventory
 
 DEFAULT_PAGE_SIZE = 50
 MIN_PAGE_SIZE = 1
@@ -325,6 +325,17 @@ def _last_seen_live_options(freeze_date):
     )
 
 
+# D32: name-grain (`inventory_host_derived`) UNION ALL IP-grain
+# (`inventory_ip_host_derived`) restricted to the three plain columns a
+# filter dropdown needs - cheap (no CASE re-evaluation, unlike `_select_sql()`)
+# and, unlike the name-only default below, visible to a value that occurs
+# only among IP-keyed rows.
+_FILTER_UNION_SOURCE = (
+    "(SELECT provenance, arm, snapshot FROM inventory_host_derived "
+    "UNION ALL SELECT provenance, arm, snapshot FROM inventory_ip_host_derived)"
+)
+
+
 def _distinct(conn, expr, source="inventory_host_derived"):
     rows = conn.execute(
         f"SELECT DISTINCT {expr} FROM {source} WHERE {expr} IS NOT NULL ORDER BY {expr}"
@@ -395,11 +406,14 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     resolved_now = _parse_now(now) if now is not None else census_now(conn)
     rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
 
-    provenance_values = _distinct(conn, "provenance") + ["ABSENT"]
-    arm_values = _distinct(conn, "arm")
-    snapshot_values = _distinct(conn, "snapshot")
-    domain_class_values = _distinct(conn, "domain_class",
-                                     source=f"({_select_sql()})")
+    provenance_values = _distinct(conn, "provenance", source=_FILTER_UNION_SOURCE) + ["ABSENT"]
+    arm_values = _distinct(conn, "arm", source=_FILTER_UNION_SOURCE)
+    snapshot_values = _distinct(conn, "snapshot", source=_FILTER_UNION_SOURCE)
+    # D32: was `SELECT DISTINCT domain_class FROM ({_select_sql()})` - 9.7s of
+    # a 9.81s render, re-evaluating the classify.domain_class CASE per row to
+    # rediscover five values that are statically fixed. classify.DOMAIN_CLASSES
+    # is that same fixed set, in the same branch order.
+    domain_class_values = classify.DOMAIN_CLASSES
 
     def _opt_pairs(values):
         return [(v, v) for v in values]

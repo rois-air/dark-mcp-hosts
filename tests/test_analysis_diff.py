@@ -116,3 +116,62 @@ def test_render_runs_body_includes_the_diff_card(conn):
     body = runs.render_runs_body(conn)
     assert "targets changed state" in body
     assert "candidate for real change" in body
+
+
+# --- D32: the per-snapshot path lookup is memoised across one render --------
+
+class _CountingConnection(sqlite3.Connection):
+    def execute(self, sql, params=()):
+        if sql == diff.HTTP_PATHS_SQL:
+            self.http_paths_calls.append(params)
+        return super().execute(sql, params)
+
+
+def _build_three_way_conn():
+    """Three snapshots (A, B, C) that all pairwise-share one state-differing,
+    HTTP-comparable target - so render_diff_cards_html diffs all 3 pairs and,
+    ungated, would re-scan `captures` twice per pair (6 scans). Built with
+    raw DDL rather than load.load_snapshot: diff.py only ever touches
+    `state`/`captures`/`seed`/`provenance`, so this is the minimal schema
+    that exercises the caching fix without a full snapshot fixture."""
+    conn = sqlite3.connect(":memory:", factory=_CountingConnection)
+    conn.http_paths_calls = []
+    conn.execute(
+        "CREATE TABLE state (target_id TEXT, host TEXT, port INTEGER, "
+        "snapshot TEXT, mcp_state TEXT, liveness TEXT)"
+    )
+    conn.execute("CREATE TABLE captures (target_id TEXT, path TEXT, snapshot TEXT, layer_reached TEXT)")
+    conn.execute("CREATE TABLE seed (target_id TEXT, snapshot TEXT)")
+    conn.execute("CREATE TABLE provenance (snapshot TEXT, kind TEXT, key TEXT, value TEXT)")
+    states = {"s1": "MCP_OPEN", "s2": "MCP_AUTH_PROTECTED", "s3": "NOT_MCP_UNVERIFIED"}
+    for snapshot, mcp_state in states.items():
+        conn.execute(
+            "INSERT INTO state VALUES ('t1:443', 't1.example', 443, ?, ?, 'HTTP_OK')",
+            (snapshot, mcp_state),
+        )
+        conn.execute(
+            "INSERT INTO captures VALUES ('t1:443', '/mcp', ?, 'http')", (snapshot,)
+        )
+        conn.execute("INSERT INTO seed VALUES ('t1:443', ?)", (snapshot,))
+    conn.commit()
+    return conn
+
+
+def test_render_diff_cards_html_calls_the_path_lookup_once_per_snapshot():
+    conn = _build_three_way_conn()
+    try:
+        html_out = diff.render_diff_cards_html(conn)
+    finally:
+        conn.close()
+    assert html_out.count("targets changed state") == 3  # all 3 pairs are comparable/changed
+    snapshots_queried = [p[0] for p in conn.http_paths_calls]
+    assert len(conn.http_paths_calls) == 3  # once per snapshot, not once per pair (would be 6)
+    assert sorted(snapshots_queried) == ["s1", "s2", "s3"]
+
+
+def test_state_diff_called_directly_still_defaults_to_its_own_fresh_cache(conn):
+    # A caller diffing a single pair on its own (no shared path_cache) must
+    # see identical behaviour to before this story - the cache is additive.
+    result_1 = diff.state_diff(conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b")
+    result_2 = diff.state_diff(conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b")
+    assert result_1 == result_2

@@ -56,6 +56,13 @@ DYNAMIC_DNS_SUFFIXES = (
 )
 
 
+# The five domain_class values, in the exact order domain_class() below
+# tests them - D32: the Targets filter dropdown ships this constant tuple
+# instead of a `SELECT DISTINCT domain_class` scan over the full union (the
+# CASE expression re-evaluated per row is what made that scan cost 9.7s).
+DOMAIN_CLASSES = ("IP_LITERAL", "DYNAMIC_DNS", "PAAS_TENANT", "PROVIDER_RDNS", "CUSTOM_DOMAIN")
+
+
 def domain_class(authority):
     """CUSTOM_DOMAIN / IP_LITERAL / PROVIDER_RDNS / DYNAMIC_DNS / PAAS_TENANT
     from the authority string alone - needs nothing a web-arm row lacks."""

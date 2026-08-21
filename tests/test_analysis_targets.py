@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from analysis import derive, inventory, load, server, targets
+from analysis import classify, derive, inventory, load, server, targets
 
 HERE = os.path.dirname(__file__)
 FIXTURE = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
@@ -540,6 +540,66 @@ def test_render_body_with_out_of_range_page_says_so_and_links_back(conn):
 def test_render_body_with_malformed_filter_value_returns_zero_rows_not_an_exception(conn):
     body = targets.render_body(conn, "mcp_confidence=not-a-real-tier", now=NOW)
     assert "0 host rows under the active filter" in body
+
+
+# --- D32: the domain_class filter list is a constant, not a full-union scan --
+
+class _RecordingConnection(sqlite3.Connection):
+    def execute(self, sql, *args):
+        self.queries.append(sql)
+        return super().execute(sql, *args)
+
+
+def _recording_conn(db_path):
+    c = sqlite3.connect(db_path, factory=_RecordingConnection)
+    c.queries = []
+    return c
+
+
+def test_domain_class_options_are_classifys_constant_tuple_in_branch_order():
+    assert targets._select_sql  # sanity: still used by query_targets itself
+    assert classify.DOMAIN_CLASSES == (
+        "IP_LITERAL", "DYNAMIC_DNS", "PAAS_TENANT", "PROVIDER_RDNS", "CUSTOM_DOMAIN",
+    )
+
+
+def test_render_body_issues_no_distinct_scan_over_the_full_union(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    conn = _recording_conn(db_path)
+    inventory.ensure_views(conn)
+    derive.ensure_view(conn)
+    conn.queries.clear()
+    try:
+        body = targets.render_body(conn, "", now=NOW)
+    finally:
+        conn.close()
+    # every domain_class value must still reach the page ...
+    for value in classify.DOMAIN_CLASSES:
+        assert f'value="{value}"' in body
+    # ... without ever asking sqlite to DISTINCT it out of the union.
+    assert not any("DISTINCT domain_class" in q for q in conn.queries)
+    assert not any("DISTINCT" in q and "targets AS" in q for q in conn.queries)
+
+
+# --- D32: the other filter lists see values that occur only on IP rows ------
+
+def test_filter_union_source_surfaces_a_value_seen_only_on_an_ip_keyed_row():
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE inventory_host_derived (provenance TEXT, arm TEXT, snapshot TEXT)")
+    conn.execute("CREATE TABLE inventory_ip_host_derived (provenance TEXT, arm TEXT, snapshot TEXT)")
+    conn.execute("INSERT INTO inventory_host_derived VALUES ('PUBLISHED_LISTING', 'censys_web', 's1')")
+    conn.execute("INSERT INTO inventory_ip_host_derived VALUES ('SCANNER_PTR_LABEL', 'shodan_host', 's0')")
+    conn.commit()
+    try:
+        provenance_values = targets._distinct(conn, "provenance", source=targets._FILTER_UNION_SOURCE)
+        arm_values = targets._distinct(conn, "arm", source=targets._FILTER_UNION_SOURCE)
+        snapshot_values = targets._distinct(conn, "snapshot", source=targets._FILTER_UNION_SOURCE)
+    finally:
+        conn.close()
+    assert "SCANNER_PTR_LABEL" in provenance_values
+    assert "shodan_host" in arm_values
+    assert "s0" in snapshot_values
 
 
 def test_targets_route_survives_a_non_numeric_page_end_to_end(tmp_path):

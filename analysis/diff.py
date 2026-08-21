@@ -51,21 +51,33 @@ HTTP_PATHS_SQL = (
 )
 
 
-def _http_paths_by_target(conn, snapshot):
+def _http_paths_by_target(conn, snapshot, cache):
+    """`cache` (a plain dict, keyed by snapshot id) is shared across every
+    pair a single render diffs - D32: ungated, a snapshot appearing in N
+    pairs re-scanned `captures` N times (measured: 5 pairs -> 10 full scans,
+    9.75s). A snapshot is immutable for the lifetime of one render, so this
+    is a correctness-preserving cache, not an approximation."""
+    if snapshot in cache:
+        return cache[snapshot]
     paths = {}
     for target_id, path in conn.execute(HTTP_PATHS_SQL, (snapshot,)).fetchall():
         paths.setdefault(target_id, set()).add(path)
+    cache[snapshot] = paths
     return paths
 
 
-def state_diff(conn, snap_a, snap_b):
+def state_diff(conn, snap_a, snap_b, path_cache=None):
     """{"changed": [...], "not_comparable": [...]} for every target_id whose
     `mcp_state` differs between `snap_a` and `snap_b` - each a dict with
     target_id/host/port/state_a/state_b (+`reason` on the not_comparable
     ones). The two lists' lengths always sum to the count of state-differing
-    targets present in both runs; nothing else is in scope for this card."""
-    paths_a = _http_paths_by_target(conn, snap_a)
-    paths_b = _http_paths_by_target(conn, snap_b)
+    targets present in both runs; nothing else is in scope for this card.
+    `path_cache` lets a caller diffing several pairs in one render share the
+    per-snapshot path lookup (see `_http_paths_by_target`); defaults to a
+    fresh, call-scoped cache when diffing a single pair on its own."""
+    cache = path_cache if path_cache is not None else {}
+    paths_a = _http_paths_by_target(conn, snap_a, cache)
+    paths_b = _http_paths_by_target(conn, snap_b, cache)
     changed, not_comparable = [], []
     for target_id, host, port, state_a, state_b, live_a, live_b in conn.execute(
         DIFF_TARGETS_SQL, (snap_a, snap_b)
@@ -102,8 +114,8 @@ CODE_COMMIT_SQL = "SELECT snapshot, value FROM provenance WHERE kind='manifest' 
 
 # --- rendering --------------------------------------------------------------
 
-def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None):
-    diff = state_diff(conn, snap_a, snap_b)
+def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None, path_cache=None):
+    diff = state_diff(conn, snap_a, snap_b, path_cache=path_cache)
     changed, not_comparable = diff["changed"], diff["not_comparable"]
     total = len(changed) + len(not_comparable)
     if total == 0:
@@ -153,9 +165,14 @@ def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None):
 def render_diff_cards_html(conn):
     """One diff card per pair of loaded snapshots that shares at least one
     target_id, in snapshot order. A pair whose diff comes up empty (no
-    state-differing shared target) renders no card at all."""
+    state-differing shared target) renders no card at all.
+
+    One `path_cache` shared across every pair in this render (D32): a
+    snapshot that appears in several pairs has its `captures` path lookup
+    run once, not once per pair."""
     commits = dict(conn.execute(CODE_COMMIT_SQL).fetchall())
+    path_cache = {}
     return "".join(
-        render_diff_card_html(conn, a, b, commits.get(a), commits.get(b))
+        render_diff_card_html(conn, a, b, commits.get(a), commits.get(b), path_cache=path_cache)
         for a, b in snapshot_pairs_with_shared_targets(conn)
     )
