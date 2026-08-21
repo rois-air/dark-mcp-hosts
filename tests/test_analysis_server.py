@@ -1,6 +1,7 @@
 import html
 import http.client
 import os
+import re
 import shutil
 import socket
 import sqlite3
@@ -265,3 +266,89 @@ def test_refuses_to_start_on_a_port_already_in_use(tmp_path):
             server.make_server(port=port, db_path=db_path)
     finally:
         occupied.close()
+
+
+# D20 - the stylesheet ported from mockup.html. Every assertion below reads
+# the <style> block out of the RENDERED bytes (curl-equivalent), never
+# server._STYLE directly - a D01-D19-style function-return check is exactly
+# the defect this story exists to close.
+
+_EXPECTED_SELECTORS = [
+    ".card{", ".card h3{", ".card .means{",
+    ".caveat{", ".caveat b{", ".danger{", ".danger b{",
+    ".gloss{",
+    ".stage{", ".stage .lab{", ".stage .val{", ".stage .big{",
+    ".strip{", ".strip i{",
+    ".legend{", ".legend span{", ".legend em{",
+    ".bands{", ".band{", ".band .k{", ".band .v{",
+    ".filters{", ".filters label{", ".filters select,.filters input{",
+    ".pill{", ".pill.g{", ".pill.r{", ".pill.m{",
+    ".count{", ".exp{",
+    "tr.sub td{",
+    ".null{",
+    ".tblwrap{", ".tblwrap table{", ".tblwrap th,.tblwrap td{",
+    ".mx td.d{", ".mx td.z{",
+    ".chat{", ".chat .head{", ".chat .body{",
+    ".msg{", ".msg .who{", ".msg.you .bub{",
+    ".step{", ".step .t{",
+    ".narr{",
+    ".ask{", ".ask input{", ".ask button{",
+    ".followups{", ".followups .lbl{", ".followups a{",
+    ".note{",
+    "table{", "th,td{", "tfoot td{", "details{", "summary{", "pre{",
+]
+
+
+def _style_block(body):
+    start = body.index("<style>") + len("<style>")
+    end = body.index("</style>")
+    return body[start:end]
+
+
+def _token_names(css_text):
+    return set(re.findall(r"--([a-zA-Z0-9_-]+)\s*:", css_text))
+
+
+def test_style_block_defines_every_component_selector(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        for path in ("/", "/funnel", "/targets", "/runs", "/drill"):
+            _, body = _get(srv, path)
+            style = _style_block(body)
+            for selector in _EXPECTED_SELECTORS:
+                assert selector in style, f"{path}: missing {selector!r}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_no_colour_token_is_declared_only_inside_a_media_or_theme_block(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/")
+        css = _style_block(body)
+
+        base_start = css.index(":root{")
+        base_end = css.index("}", base_start)
+        base_tokens = _token_names(css[base_start:base_end])
+
+        media_marker = css.index('@media (prefers-color-scheme:dark)')
+        media_open = css.index(":root:not(", media_marker)
+        media_open = css.index("{", media_open)
+        media_close = css.index("}}", media_open)
+        media_tokens = _token_names(css[media_open:media_close])
+
+        theme_marker = css.index(':root[data-theme="dark"]')
+        theme_open = css.index("{", theme_marker)
+        theme_close = css.index("}", theme_open)
+        theme_tokens = _token_names(css[theme_open:theme_close])
+
+        assert media_tokens, "no tokens found in the dark media-query block"
+        assert theme_tokens, "no tokens found in the [data-theme=dark] block"
+        assert media_tokens <= base_tokens, media_tokens - base_tokens
+        assert theme_tokens <= base_tokens, theme_tokens - base_tokens
+    finally:
+        srv.shutdown()
+        srv.server_close()
