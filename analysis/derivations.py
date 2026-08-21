@@ -76,33 +76,93 @@ def paas_zone_case_sql(authority_col="authority"):
     return f"CASE {branches} ELSE NULL END"
 
 
+#  Every seed evidence string is either "<tier>: <description>" (shodan,
+#  most censys entries) or a fixed description with NO tier prefix at all
+#  (crt.sh/censys_web/registry adapters - see darkhosts/adapters.py). A
+#  filter that only recognised the first shape (`WHERE tier_rank IS NOT
+#  NULL`) silently dropped every row of the second: on the live DB the two
+#  largest evidence classes in the whole census - the censys_web aggregate
+#  marker (12,627) and the registry-survey listing (9) - carry no tier
+#  prefix and were dropped entirely, understating the card's own population
+#  7.9x under a heading that claims to account for it. `_DESCRIPTION_CASE_SQL`
+#  is the single source of both the tier rank AND a human description, kept
+#  as one CASE ladder so a new marker pattern is added in one place; its
+#  final ELSE is a named catch-all bucket, never a silent drop.
+_DESCRIPTION_CASE_SQL = """CASE
+    WHEN lower(evidence) LIKE '%endpoint_type=mcp%'
+        THEN 'Censys typed the endpoint endpoint_type=MCP'
+    WHEN lower(evidence) LIKE '%response header%'
+        THEN 'An MCP-named response header was present, no endpoint located'
+    WHEN lower(evidence) LIKE '%cors%' AND lower(evidence) LIKE '%mcp-session-id%'
+        THEN 'CORS headers advertise mcp-session-id, no endpoint located'
+    WHEN lower(evidence) LIKE '%response body%'
+        THEN '"modelcontextprotocol" mentioned in the response body'
+    WHEN lower(evidence) LIKE '%banner session-id leak%'
+        THEN 'TLS banner leaked a session id'
+    WHEN lower(evidence) LIKE '%matched_services%'
+        THEN 'Censys matched_services, no header/body evidence returned'
+    WHEN lower(evidence) LIKE 'censys web property%'
+        THEN 'A Censys web-property aggregate flagged an MCP marker (no per-endpoint detail)'
+    WHEN lower(evidence) LIKE 'registry survey:%'
+        THEN 'Listed by a third-party registry survey'
+    WHEN lower(evidence) = 'mcp registry remote endpoint'
+        THEN 'Listed by the official MCP registry'
+    WHEN lower(evidence) LIKE 'certificate transparency%'
+        THEN 'A certificate-transparency name match'
+    ELSE 'Other evidence, no recognised marker pattern'
+END"""
+
+_TIER_RANK_CASE_SQL = """CASE
+    WHEN lower(evidence) LIKE 'high:%' THEN 3
+    WHEN lower(evidence) LIKE 'medium:%' THEN 2
+    WHEN lower(evidence) LIKE 'low:%' THEN 1
+    ELSE 0
+END"""
+
+
 def evidence_tier_by_target(conn):
-    """The "2,113 targets answered HTTP but showed no MCP" card
-    (mockup.html #funnel): highest evidence tier PER TARGET among
-    NOT_MCP_UNVERIFIED rows. A target with sources at more than one tier
-    (e.g. a low-tier body marker AND a high-tier Censys endpoint type) is
-    counted once, at its highest tier - counting per SOURCE instead was the
-    published defect (1,770/563/133 = 2,466 against 2,113 rows, an excess of
-    exactly the multi-source targets)."""
-    query = """
-WITH tiered AS (
-    SELECT i.target_id,
-           MAX(CASE
-                   WHEN lower(json_extract(s.value,'$.evidence')) LIKE 'high:%' THEN 3
-                   WHEN lower(json_extract(s.value,'$.evidence')) LIKE 'medium:%' THEN 2
-                   WHEN lower(json_extract(s.value,'$.evidence')) LIKE 'low:%' THEN 1
-                   ELSE NULL
-               END) AS tier_rank
+    """The "N targets answered HTTP but showed no MCP" card (mockup.html
+    #funnel): every NOT_MCP_UNVERIFIED target lands in exactly one row -
+    described by what the source actually saw, at its highest evidence
+    tier. A target with sources at more than one tier (e.g. a low-tier body
+    marker AND a high-tier Censys endpoint type) is counted once, at its
+    highest tier - counting per SOURCE instead was the published defect
+    (1,770/563/133 = 2,466 against 2,113 rows, an excess of exactly the
+    multi-source targets). Evidence with no tier prefix at all (the
+    censys_web aggregate marker, a registry-survey listing, ...) is its own
+    explicit bucket rather than being dropped by a filter that only
+    recognised the tiered shape - the published defect this replaces."""
+    query = f"""
+WITH raw_evidence AS (
+    SELECT i.target_id AS target_id,
+           json_extract(s.value,'$.evidence') AS evidence
     FROM inventory i, json_each(i.sources) s
     WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
-    GROUP BY i.target_id
+),
+classified AS (
+    SELECT target_id, evidence, {_TIER_RANK_CASE_SQL} AS tier_rank
+    FROM raw_evidence
+),
+winning_tier AS (
+    SELECT target_id, max(tier_rank) AS tier_rank FROM classified GROUP BY target_id
+),
+described AS (
+    SELECT c.target_id AS target_id, c.tier_rank AS tier_rank,
+           {_DESCRIPTION_CASE_SQL.replace('(evidence)', '(c.evidence)')} AS description,
+           row_number() OVER (
+               PARTITION BY c.target_id
+               ORDER BY {_DESCRIPTION_CASE_SQL.replace('(evidence)', '(c.evidence)')}
+           ) AS rn
+    FROM classified c
+    JOIN winning_tier w ON w.target_id = c.target_id AND c.tier_rank = w.tier_rank
 )
-SELECT CASE tier_rank WHEN 3 THEN 'high' WHEN 2 THEN 'medium' WHEN 1 THEN 'low' END AS tier,
+SELECT description,
+       CASE tier_rank WHEN 3 THEN 'high' WHEN 2 THEN 'medium' WHEN 1 THEN 'low' ELSE 'untiered' END AS tier,
        count(*) AS targets
-FROM tiered
-WHERE tier_rank IS NOT NULL
-GROUP BY tier_rank
-ORDER BY tier_rank DESC
+FROM described
+WHERE rn = 1
+GROUP BY description, tier_rank
+ORDER BY tier_rank DESC, targets DESC
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)

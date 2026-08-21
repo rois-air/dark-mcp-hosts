@@ -9,6 +9,7 @@ from analysis import classify, derivations, derive, inventory, load, sql
 HERE = os.path.dirname(__file__)
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
 FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
+FIXTURE_UNTIERED = os.path.join(HERE, "fixtures", "analysis_snapshot_d26_untiered")
 
 
 @pytest.fixture
@@ -43,18 +44,50 @@ def _assert_reproduces_via_d05(card, db_path):
 
 def test_evidence_tiers_sum_exactly_to_not_mcp_unverified_count(conn, db_path):
     card = derivations.evidence_tier_by_target(conn)
+    assert card.columns == ["description", "tier", "targets"]
     total_not_mcp_unverified = conn.execute(
         "SELECT count(*) FROM inventory WHERE mcp_state = 'NOT_MCP_UNVERIFIED'"
     ).fetchone()[0]
-    assert sum(targets for _, targets in card.rows) == total_not_mcp_unverified
+    assert sum(row[-1] for row in card.rows) == total_not_mcp_unverified
     _assert_reproduces_via_d05(card, db_path)
 
 
 def test_multi_source_target_counted_once_at_its_highest_tier(conn):
     # multisrc-notmcp.example.net carries a low-tier AND a high-tier source
     # on the same row - it must land in 'high' only, never inflate 'low' too.
-    by_tier = dict(derivations.evidence_tier_by_target(conn).rows)
+    by_tier = {}
+    for _description, tier, targets in derivations.evidence_tier_by_target(conn).rows:
+        by_tier[tier] = by_tier.get(tier, 0) + targets
     assert by_tier == {"low": 1, "medium": 1, "high": 1}
+
+
+def test_untiered_evidence_lands_in_a_named_bucket_not_dropped(db_path):
+    # A second, isolated snapshot carrying only evidence strings with NO
+    # tier prefix at all (the censys_web aggregate marker, a registry
+    # survey listing) - the exact shape that a `tier_rank IS NOT NULL`
+    # filter silently dropped (published defect: 13,897 of 15,911 rows on
+    # the live DB, understating the card's own population 7.9x).
+    load.load_snapshot(FIXTURE_UNTIERED, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn)
+        derive.ensure_view(conn)
+        conn.commit()
+        card = derivations.evidence_tier_by_target(conn)
+        total_not_mcp_unverified = conn.execute(
+            "SELECT count(*) FROM inventory WHERE mcp_state = 'NOT_MCP_UNVERIFIED'"
+        ).fetchone()[0]
+        assert sum(row[-1] for row in card.rows) == total_not_mcp_unverified
+        by_tier = {row[1] for row in card.rows}
+        assert "untiered" in by_tier
+        untiered_rows = [row for row in card.rows if row[1] == "untiered"]
+        assert sum(row[-1] for row in untiered_rows) == 2
+        descriptions = {row[0] for row in untiered_rows}
+        assert "A Censys web-property aggregate flagged an MCP marker (no per-endpoint detail)" in descriptions
+        assert "Listed by a third-party registry survey" in descriptions
+        _assert_reproduces_via_d05(card, db_path)
+    finally:
+        conn.close()
 
 
 # --- domain_shape -------------------------------------------------------------

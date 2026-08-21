@@ -1,0 +1,40 @@
+[
+  {
+    "target_id": "untiered-web.example.net:443",
+    "authority": "untiered-web.example.net",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [
+      {
+        "source": "censys_web",
+        "observed_at": null,
+        "evidence": "censys web property matched an MCP header or body marker",
+        "query": null
+      }
+    ],
+    "meta": {},
+    "ssl": null
+  },
+  {
+    "target_id": "untiered-registry.example.net:443",
+    "authority": "untiered-registry.example.net",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [
+      {
+        "source": "registry:survey",
+        "observed_at": null,
+        "evidence": "registry survey: untiered-registry.example.net",
+        "query": null
+      }
+    ],
+    "meta": {},
+    "ssl": null
+  }
+]

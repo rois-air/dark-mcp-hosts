@@ -177,7 +177,7 @@ def test_rendered_sql_reproduces_the_cards_rows_via_d05(conn, db_path):
 
 def test_partition_card_renders_a_visible_total_row_matching_the_sum(conn):
     card = derivations.evidence_tier_by_target(conn)
-    total = sum(targets for _, targets in card.rows)
+    total = sum(row[-1] for row in card.rows)
     rendered = cards.render_card(
         "2,113 targets answered HTTP but showed no MCP",
         "A scanner saw a marker, not a server.",
