@@ -102,14 +102,16 @@ _OVERSTATEMENT_CAVEAT = (
 )
 
 
-def render_takeoverable_stage(run, total_names, provenance=None):
+def render_takeoverable_stage(run, total_names, provenance=None, composition_html=""):
     """The mockup's #funnel 'Takeoverable' stage, plus a provenance-filtered
     drilldown table of every dark record (both takeoverable and judged-not).
 
     `provenance` narrows the table only - the headline `.big` number and the
     coverage caveat are always computed from the full, unfiltered run, per
     the acceptance rule that provenance is a filter beneath the count, never
-    a split of it.
+    a split of it. `composition_html` (D36) is funnel.py's per-run
+    composition strip, rendered on every stage - built and owned there since
+    this reader has no DB connection to compute it from.
     """
     takeoverable = run.get("takeoverable", [])
     dark_rows = all_dark_rows(run)
@@ -125,10 +127,11 @@ def render_takeoverable_stage(run, total_names, provenance=None):
         '<div class="lab"><div class="t">Takeoverable</div>'
         '<div class="s">read from the watcher</div></div>'
         '<div class="val">'
-        f'<div class="big">{len(takeoverable)} <small>of {dark} dark names judged · '
-        f'{watched} watched</small></div>'
+        f'<div class="big">{len(takeoverable):,} <small>of {dark:,} dark names judged · '
+        f'{watched:,} watched</small></div>'
+        f'{composition_html}'
         '<div class="caveat danger">'
-        f'<b>Coverage first: RDAP has run on {checked} of {total} names — {pct}%.</b> '
+        f'<b>Coverage first: RDAP has run on {checked:,} of {total:,} names — {pct}%.</b> '
         f'For {absent_pct}% of this inventory there is no registration data at all. '
         f'{_OVERSTATEMENT_CAVEAT}'
         '</div></div></div>'

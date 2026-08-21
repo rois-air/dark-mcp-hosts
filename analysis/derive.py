@@ -108,6 +108,47 @@ def access(mcp_state):
     return None
 
 
+# D36: human labels/glosses for the two axes' bare enum values, kept beside
+# the axis definitions above rather than re-derived per renderer - funnel.py's
+# stage bands, runs.py's per-run mini-bands and targets.py's table cells all
+# render one of these four confidence/access values and none of them may
+# stay a bare uppercase token (DASHBOARD.md's card-style rule: "enum values
+# get a human gloss on first use").
+CONFIDENCE_LABELS = {"CONFIRMED": "Confirmed", "PROBABLE": "Probable", "INDICATED": "Indicated", "NONE": "None"}
+ACCESS_LABELS = {"OPEN": "Open", "AUTH_GATED": "Auth gated", "UNREACHED": "Unreached", "DISABLED": "Disabled"}
+
+CONFIDENCE_GLOSS = {
+    "CONFIRMED": "protocol-level proof — a handshake, or an RFC 9728 challenge on a located endpoint",
+    "PROBABLE": "a signal seen, no completed proof",
+    "INDICATED": "seed evidence only — the probe never reached it",
+    "NONE": "no MCP evidence at all",
+}
+ACCESS_GLOSS = {
+    "OPEN": "reachable, no auth required",
+    "AUTH_GATED": "confirmed MCP, behind auth",
+    "UNREACHED": "evidence of MCP, endpoint never reached",
+    "DISABLED": "present but disabled by the operator",
+}
+
+# T12's 11-state taxonomy, glossed once here rather than per module -
+# `_STATE_GLOSS` used to live in runs.py alone; targets.py's port-expand rows
+# render a bare mcp_state too (e.g. MCP_PRESENT_DISABLED) and need the same
+# meaning attached on first use.
+STATE_GLOSS = {
+    "MCP_OPEN": "handshake completed — callable with no auth",
+    "MCP_OPEN_UNCONFIRMED": "mcp-session-id on a 2xx, no handshake",
+    "MCP_AUTH_PROTECTED": "confirmed MCP, behind auth",
+    "MCP_PRESENT_DISABLED": "MCP present but disabled by the operator",
+    "MCP_ENDPOINT_PROBE_FAILED": "endpoint located, probe could not complete",
+    "MCP_PRESENT_UNREACHED": "seed evidence of MCP, probe never reached it",
+    "NOT_MCP_UNVERIFIED": "answered, no MCP evidence",
+    "INDETERMINATE_REDIRECT": "redirected off-scope, could not follow",
+    "INDETERMINATE_WAF": "blocked by a WAF/bot check",
+    "INDETERMINATE_TLS": "TLS handshake failed",
+    "UNREACHABLE": "no connection at any layer",
+}
+
+
 def source_family(source):
     return (source or "").split(":", 1)[0]
 

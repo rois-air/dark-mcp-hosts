@@ -26,7 +26,7 @@ import datetime
 import html as html_lib
 from urllib.parse import parse_qsl, urlencode
 
-from . import cards, classify, derivations, inventory
+from . import cards, classify, derivations, derive, inventory
 
 DEFAULT_PAGE_SIZE = 50
 MIN_PAGE_SIZE = 1
@@ -37,7 +37,10 @@ TAKEOVER_LABELS = {
     "not_takeoverable": "judged, not takeoverable",
     "never_checked": "never checked",
     "not_dark": "not dark",
-    "ip_na": "n/a - kind=ip",
+    # D36: punctuated the same way `last_seen_cell`'s "never — <reason>"
+    # is - the two "a reason stands in for a value" cells on this table must
+    # read consistently rather than one using an ASCII hyphen.
+    "ip_na": "n/a — kind=ip",
 }
 
 # D35: a live host was never in scope for a takeover verdict at all - stage 4
@@ -371,9 +374,9 @@ def _parse_page(raw):
     try:
         page = int(raw)
     except ValueError:
-        return 1, f"page {raw!r} isn't a number - showing page 1."
+        return 1, f"page {raw!r} isn't a number — showing page 1."
     if page < 1:
-        return 1, f"page {page} is out of range - showing page 1."
+        return 1, f"page {page} is out of range — showing page 1."
     return page, None
 
 
@@ -387,12 +390,12 @@ def _parse_page_size(raw, default):
     try:
         size = int(raw)
     except ValueError:
-        return default, f"page_size {raw!r} isn't a number - showing {default}."
+        return default, f"page_size {raw!r} isn't a number — showing {default}."
     clamped = max(MIN_PAGE_SIZE, min(MAX_PAGE_SIZE, size))
     if clamped != size:
         return clamped, (
             f"page_size {size} is out of range ({MIN_PAGE_SIZE}-{MAX_PAGE_SIZE}) "
-            f"- showing {clamped}."
+            f"— showing {clamped}."
         )
     return size, None
 
@@ -438,7 +441,11 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         _select_field("snapshot", _opt_pairs(snapshot_values), filters["snapshot"], "Snapshot"),
         _select_field("domain_class", _opt_pairs(domain_class_values), filters["domain_class"], "Domain class"),
         _select_field("kind", _opt_pairs(_KIND_OPTIONS), filters["kind"], "Kind"),
-        f'<label>Zone<input name="paas_zone" value="{_e(filters["paas_zone"])}" placeholder="e.g. workers.dev"></label>',
+        # D36: a free-text zone box returned a silent zero on any typo/case
+        # mismatch ("Workers.dev") - against this page's own rule that a zero
+        # means the census never looked. A select over the fixed watchlist
+        # can't be typed wrong.
+        _select_field("paas_zone", _opt_pairs(sorted(classify.PAAS_ZONES)), filters["paas_zone"], "Zone"),
         f'<label>Host contains<input name="host" value="{_e(filters["host"])}" placeholder="e.g. herenow"></label>',
         '<label>Rows per page<input type="number" name="page_size" '
         f'min="{MIN_PAGE_SIZE}" max="{MAX_PAGE_SIZE}" value="{page_size}"></label>',
@@ -446,6 +453,11 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     ])
 
     persisted = {k: v for k, v in params.items() if k in FILTER_KEYS and v}
+
+    # D36: "enum values get a human gloss on first use" (DASHBOARD.md's card
+    # style rule) - one seen-set per axis, scoped to this single render, so
+    # the gloss appears once per axis rather than once per row.
+    seen_confidence, seen_access, seen_state = set(), set(), set()
 
     body_rows = []
     for row in rows:
@@ -458,10 +470,15 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         toggle_qs = filters_to_query_string(
             {**persisted, "expand": exp_val, "page": str(page), "page_size": str(page_size)}
         )
+        confidence_cell = cards.first_use_gloss(row["mcp_confidence"], derive.CONFIDENCE_GLOSS, seen_confidence)
+        access_cell = (
+            cards.first_use_gloss(row["access"], derive.ACCESS_GLOSS, seen_access)
+            if row["access"] else "—"
+        )
         body_rows.append(
             f'<tr><td class="exp"><a href="?{toggle_qs}">{arrow}</a></td>'
-            f'<td class="mono">{_e(host)}</td><td class="n">{row["port_count"]}</td>'
-            f'<td>{_e(row["mcp_confidence"])}</td><td>{_e(row["access"]) or "—"}</td>'
+            f'<td class="mono">{_e(host)}</td><td class="n">{row["port_count"]:,}</td>'
+            f'<td>{confidence_cell}</td><td>{access_cell}</td>'
             f'<td>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'
             f'<td>{_e(row["last_seen_source"]) or "—"}</td>'
             f'<td>{_e(takeover_cell(row["takeover_code"]))}</td>'
@@ -470,6 +487,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         )
         if host in expanded:
             for port_row in port_rows(conn, host):
+                state_cell = cards.first_use_gloss(port_row["mcp_state"], derive.STATE_GLOSS, seen_state)
                 detail = (
                     f'{_e(port_row["resolution_status"])} · protocol '
                     f'{_e(port_row["protocol_version"]) or "—"} · '
@@ -477,7 +495,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
                 )
                 body_rows.append(
                     f'<tr class="sub"><td></td>'
-                    f'<td class="mono">:{port_row["port"]} → {_e(port_row["mcp_state"])}</td>'
+                    f'<td class="mono">:{port_row["port"]} → {state_cell}</td>'
                     f'<td colspan="8">{detail}</td></tr>'
                 )
 
@@ -488,7 +506,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         back_qs = _nav_query_string(persisted, page_size, 1)
         table_html = (
             '<div class="tblwrap"><p class="null">No rows on this page '
-            f'(page {page} of {total} row{"s" if total != 1 else ""} under the active filter). '
+            f'(page {page} of {total:,} row{"s" if total != 1 else ""} under the active filter). '
             f'<a href="?{back_qs}">Back to page 1</a>.</p></div>'
         )
     else:
@@ -503,9 +521,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     ip_summary = ip_keyed_summary(conn)
     empty_date_caveat = _EMPTY_DATE_CAVEAT.format(
-        ip_total=ip_summary["total"],
-        ip_mcp_positive=ip_summary["mcp_positive"],
-        ip_open=ip_summary["open_count"],
+        ip_total=f'{ip_summary["total"]:,}',
+        ip_mcp_positive=f'{ip_summary["mcp_positive"]:,}',
+        ip_open=f'{ip_summary["open_count"]:,}',
         reason=inventory.IP_EXCLUSION_REASON,
     )
     ip_summary_details = (
@@ -532,7 +550,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     )
     pager_html = (
         '<div class="pager">' + prev_link
-        + f'<span class="showing">showing {showing_start}-{showing_end} of {total}</span>'
+        + f'<span class="showing">showing {showing_start:,}-{showing_end:,} of {total:,}</span>'
         + next_link + "</div>"
     )
 
@@ -540,7 +558,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         '<section id="targets"><h2>Every probed target '
         '<span class="n">host grain · expand a row for its ports</span></h2>'
         f'<form class="filters" method="get">{filter_html}'
-        f'<div class="count">{total} host row{"s" if total != 1 else ""} under the active filter</div>'
+        f'<div class="count">{total:,} host row{"s" if total != 1 else ""} under the active filter</div>'
         "</form>"
         f"{page_note_html}"
         f"{pager_html}"

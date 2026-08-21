@@ -724,8 +724,11 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
         status, funnel_body = _get(srv, "/funnel")
         assert status == 200
         assert _counts(funnel_body) == {
+            # D36: a per-run composition strip now renders under every one of
+            # the five funnel stages (seed/confidence/access/dark/takeoverable),
+            # not just the first.
             "h2": 2, "h3": 2, "table": 2, "tfoot": 1, "followups": 2,
-            "followup_links": 2, "strips": 1, "cards": 3,
+            "followup_links": 2, "strips": 5, "cards": 3,
         }
         # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
         assert _get(srv, "/")[1] == funnel_body

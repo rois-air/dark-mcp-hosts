@@ -198,7 +198,11 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     body = funnel.render_body(conn, watch_dir=None)
     stage_card = body.split('id="funnel-findings"')[0]
     assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
-    assert stage_card.count("%") == 2
+    # D36: the per-run composition strip's own inline CSS bar widths
+    # ("width:27.5%") repeat under every stage - a rendering detail of the
+    # bars, never a data rate, so they're excluded before counting.
+    data_only = re.sub(r"width:[\d.]+%", "", stage_card)
+    assert data_only.count("%") == 2
 
 
 def test_no_pooled_percentage_even_with_the_percent_emitting_stage_present(conn):
@@ -212,7 +216,8 @@ def test_no_pooled_percentage_even_with_the_percent_emitting_stage_present(conn)
     assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
     assert "RDAP has run on 2 of 21 names — 9.5%" in stage_card
     assert "For 90.5% of this inventory" in stage_card
-    assert stage_card.count("%") == 4
+    data_only = re.sub(r"width:[\d.]+%", "", stage_card)
+    assert data_only.count("%") == 4
 
 
 def test_pooled_percentage_guard_raises_on_a_rogue_pooled_rate():

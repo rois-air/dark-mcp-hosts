@@ -96,8 +96,11 @@ def test_render_diff_card_names_both_buckets_and_reasons(conn):
     assert "only 1 of them are comparable" in html
     assert "PROBE_DID_NOT_LAND" in html
     assert "NO_SHARED_PATH" in html
-    assert "1111111111111111111111111111111111111111" in html
-    assert "2222222222222222222222222222222222222222" in html
+    # D36: a full 40-char commit is unreadable next to the mockup's 7-char form.
+    assert "1111111" in html
+    assert "1111111111111111111111111111111111111111" not in html
+    assert "2222222" in html
+    assert "2222222222222222222222222222222222222222" not in html
 
 
 def test_heading_never_asserts_that_all_state_differing_targets_changed(conn):

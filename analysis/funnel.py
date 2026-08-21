@@ -41,7 +41,7 @@ import html as html_lib
 import os
 import re
 
-from . import cards, derivations, inventory, watch_reader
+from . import cards, derivations, derive, inventory, load, watch_reader
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
@@ -65,6 +65,13 @@ class FunnelPartitionError(Exception):
 
 def _e(value):
     return html_lib.escape(str(value)) if value is not None else ""
+
+
+def _n(value):
+    """Thousands-separated for a plain int/float count; escaped as-is
+    otherwise - D36: every count on this screen must carry a separator, not
+    just the ones already routed through cards.render_card's table cells."""
+    return f"{value:,}" if isinstance(value, (int, float)) and not isinstance(value, bool) else _e(value)
 
 
 def _assert_sum(stage_name, actual, expected):
@@ -262,6 +269,9 @@ _ALLOWED_PCT_PATTERNS = (
     re.compile(r"[\d.]+% of the [^<]+? arm"),
     re.compile(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%"),
     re.compile(r"For [\d.]+% of this inventory"),
+    # The composition strip's own inline CSS bar widths (D36) - a rendering
+    # detail of the visualisation, never a rate over this census's data.
+    re.compile(r"width:[\d.]+%"),
 )
 
 
@@ -339,17 +349,37 @@ def _band_html(label, band):
     return (
         '<div class="band"><div class="k">{label}</div>'
         '<div class="v">{h} hosts <small>/ {t} probe targets</small></div></div>'
-    ).format(label=_e(label), h=host_rows, t=targets)
+    ).format(label=_e(label), h=_n(host_rows), t=_n(targets))
 
 
-def _composition_html(rows):
+# D36: mockup.html's four fixed swatch tokens (--b1..--b4), cycled if a
+# census ever loads more than four runs at once.
+_STRIP_COLORS = ("b1", "b2", "b3", "b4")
+
+
+def _composition_strip_html(rows):
+    """The mockup's `.strip` colour bars + `.legend` swatches (mockup.html
+    lines 166-175), keyed to the SAME per-run seed composition on every
+    funnel stage (D08/D36: 'a per-run composition strip under EACH stage') -
+    a constant reminder of which runs are behind the numbers on this page,
+    not a re-partition of each stage's own (differently-scoped) total."""
     if not rows:
         return ""
-    legend = "".join(
-        f'<span>{_e(r["snapshot"])} ({_e(r["arm"])}) - {r["targets"]}</span>'
-        for r in rows
+    total = sum(r["targets"] for r in rows) or 1
+    bars = "".join(
+        f'<i style="width:{100 * r["targets"] / total:.1f}%;'
+        f'background:var(--{_STRIP_COLORS[i % len(_STRIP_COLORS)]})"></i>'
+        for i, r in enumerate(rows)
     )
-    return f'<div class="legend">{legend}</div>'
+    legend = "".join(
+        '<span><em style="background:var(--{color})"></em>{label} {n}</span>'.format(
+            color=_STRIP_COLORS[i % len(_STRIP_COLORS)],
+            label=_e(load.short_run_label(r["snapshot"])),
+            n=_n(r["targets"]),
+        )
+        for i, r in enumerate(rows)
+    )
+    return f'<div class="strip">{bars}</div><div class="legend">{legend}</div>'
 
 
 def _stage_html(title, subtitle, val_html):
@@ -368,29 +398,30 @@ def _watch_absence_reason(watch_dir):
     written a run into it" - those are different facts about the world."""
     if not watch_dir:
         return (
-            "<b>Not configured</b> - no <code>--watch-dir</code> was given, so the "
+            "<b>Not configured</b> — no <code>--watch-dir</code> was given, so the "
             "peer watcher (watch.py) has not been wired up to this deployment at all."
         )
     if not os.path.isdir(watch_dir):
         return (
-            f"<b>Directory absent</b> - {_e(watch_dir)} does not exist on disk. The "
+            f"<b>Directory absent</b> — {_e(watch_dir)} does not exist on disk. The "
             "peer watcher has not written a run at this path yet."
         )
     if not watch_reader.discover_dates(watch_dir):
         return (
-            f"<b>Configured but empty</b> - {_e(watch_dir)} exists and carries no "
+            f"<b>Configured but empty</b> — {_e(watch_dir)} exists and carries no "
             "watch/&lt;date&gt;.json run yet."
         )
     return None
 
 
-def _takeoverable_stage_html(conn, watch_dir, provenance):
+def _takeoverable_stage_html(conn, watch_dir, provenance, composition_html):
     reason = _watch_absence_reason(watch_dir)
     if reason:
         return (
             '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
             '<div class="s">read from the watcher</div></div><div class="val">'
             '<div class="big">Coverage: UNKNOWN</div>'
+            f'{composition_html}'
             f'<div class="caveat">{reason} A reader must not read the other four '
             "funnel rungs as measured and this one as simply blank: RDAP coverage "
             "of the takeover question is unmeasured here, not zero."
@@ -398,7 +429,9 @@ def _takeoverable_stage_html(conn, watch_dir, provenance):
         )
     run = watch_reader.load_run(watch_dir)
     total_names = header_counts(conn)["names"]
-    return watch_reader.render_takeoverable_stage(run, total_names, provenance=provenance)
+    return watch_reader.render_takeoverable_stage(
+        run, total_names, provenance=provenance, composition_html=composition_html,
+    )
 
 
 def render_body(conn, watch_dir=None, provenance=None):
@@ -429,32 +462,43 @@ def render_body(conn, watch_dir=None, provenance=None):
     disagreement_gap = disagreement.get("disagreement", _empty_band)
     disagreement_impossible = disagreement.get("impossible_handshake_marked_dark", _empty_band)
 
+    composition_html = _composition_strip_html(composition(conn))
+
     seed_val = (
-        f'<div class="big">{names} names <small>&middot; {ip_hosts} IP-keyed hosts '
-        f'&middot; {probe_targets} probe targets</small></div>'
-        f'{_composition_html(composition(conn))}'
-        f'<p class="gloss">{_IP_EXCLUSION_GLOSS.format(names=names, ip_hosts=ip_hosts, reason=inventory.IP_EXCLUSION_REASON)}</p>'
+        f'<div class="big">{_n(names)} names <small>&middot; {_n(ip_hosts)} IP-keyed hosts '
+        f'&middot; {_n(probe_targets)} probe targets</small></div>'
+        f'{composition_html}'
+        f'<p class="gloss">{_IP_EXCLUSION_GLOSS.format(names=_n(names), ip_hosts=_n(ip_hosts), reason=inventory.IP_EXCLUSION_REASON)}</p>'
         f'<p class="gloss">{_TARGETS_GLOSS}</p>'
     )
 
     conf_val = (
         '<div class="bands">'
-        + "".join(_band_html(band, conf_bands[band]) for band in _CONFIDENCE_ORDER if band in conf_bands)
+        + "".join(
+            _band_html(derive.CONFIDENCE_LABELS[band], conf_bands[band])
+            for band in _CONFIDENCE_ORDER if band in conf_bands
+        )
         + "</div>"
-        + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=host_rows, targets=probe_targets)}</p>'
+        + composition_html
+        + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=_n(host_rows), targets=_n(probe_targets))}</p>'
     )
 
     access_val = (
         '<div class="bands">'
-        + "".join(_band_html(band, acc_bands[band]) for band in _ACCESS_ORDER if band in acc_bands)
+        + "".join(
+            _band_html(derive.ACCESS_LABELS[band], acc_bands[band])
+            for band in _ACCESS_ORDER if band in acc_bands
+        )
         + "</div>"
+        + composition_html
     )
 
     dark_val = (
-        f'<div class="big">{narrow["hostnames"]} hostnames dark <small>&middot; '
-        f'{narrow["probe_targets"]} probe targets</small></div>'
-        f'<p class="gloss">{_DARK_WIDE_GLOSS.format(wide_hostnames=wide["hostnames"], wide_targets=wide["probe_targets"])}</p>'
-        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=disagreement_status["hostnames"], field_hostnames=disagreement_field["hostnames"], disagree_hostnames=disagreement_gap["hostnames"], impossible_hostnames=disagreement_impossible["hostnames"])}</div>'
+        f'<div class="big">{_n(narrow["hostnames"])} hostnames dark <small>&middot; '
+        f'{_n(narrow["probe_targets"])} probe targets</small></div>'
+        f'{composition_html}'
+        f'<p class="gloss">{_DARK_WIDE_GLOSS.format(wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]))}</p>'
+        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]))}</div>'
     )
 
     query_details = (
@@ -473,7 +517,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
         + _stage_html("Access", "a separate axis, not a rung", access_val)
         + _stage_html("Live / dark", "narrow definition", dark_val)
-        + _takeoverable_stage_html(conn, watch_dir, provenance)
+        + _takeoverable_stage_html(conn, watch_dir, provenance, composition_html)
         + query_details
     )
     _assert_no_pooled_percentage(body)
@@ -488,7 +532,7 @@ def render_body(conn, watch_dir=None, provenance=None):
 
 
 _PAAS_ZONE_MEANING = (
-    "Open MCP servers concentrate in the PaaS zones this census watches for - a zero "
+    "Open MCP servers concentrate in the PaaS zones this census watches for — a zero "
     "row means this census never looked there, never that the zone is empty."
 )
 _PAAS_ZONE_CAVEAT = (
@@ -499,7 +543,7 @@ _PAAS_ZONE_CAVEAT = (
 _PAAS_ZONE_HEADERS = ["Zone", "Probed", "MCP present", "Open", "Seen by"]
 
 _EVIDENCE_MEANING = (
-    "These are not failures - a seed source flagged a marker that describes a mention "
+    "These are not failures — a seed source flagged a marker that describes a mention "
     "of MCP, not a running endpoint."
 )
 _EVIDENCE_HEADERS = ["What the source actually saw", "Tier", "Targets"]
@@ -541,7 +585,7 @@ def _evidence_tier_card_html(conn):
     if high_targets:
         caveat = (
             f"<b>The residue is the finding.</b> {high_targets:,} targets carry the "
-            "strongest possible seed evidence and still show no MCP - alive, located "
+            "strongest possible seed evidence and still show no MCP — alive, located "
             "by a scanner, nothing found."
         )
         followups.append(

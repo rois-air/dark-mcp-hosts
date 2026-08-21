@@ -123,6 +123,25 @@ def discover_snapshot_ids(root=None):
     )
 
 
+# D36: the mockup's matrix/legend labels ("08-13 host", "08-17 delta") never
+# spell out a ~30-char snapshot id - a nickname is picked from a few known
+# run-shape keywords the id's own words contain, defaulting to 'host' (the
+# IP/host-keyed shape) when none match. Never a per-snapshot hardcoded
+# lookup, so a newly frozen run still gets a sensible label with no code
+# change.
+_RUN_NICKNAME_KEYWORDS = ("delta", "registry", "web")
+
+
+def short_run_label(snapshot):
+    """'2026-08-13-shodan-censys-18085' -> '08-13 host' - the compact label
+    every matrix axis / composition legend uses instead of the full
+    snapshot id."""
+    date = snapshot[5:10]
+    words = snapshot.lower().split("-")
+    nickname = next((kw for kw in _RUN_NICKNAME_KEYWORDS if kw in words), "host")
+    return f"{date} {nickname}"
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:

@@ -195,7 +195,10 @@ def test_state_distribution_with_fewer_states_than_top_n_has_no_rest(conn):
 
 def test_drilldown_body_renders_code_commit_and_a_percentage_column(conn):
     body = runs.render_drilldown_body(conn, "analysis_snapshot")
-    assert "0" * 40 in body
+    # D36: a full 40-char commit is unreadable next to the mockup's 7-char
+    # form (its own drill header prints `code_commit c683ac8`).
+    assert "0" * 7 in body
+    assert "0" * 40 not in body
     assert "% of run" in body
     assert "41.7%" in body  # 5 of 12 NOT_MCP_UNVERIFIED
 

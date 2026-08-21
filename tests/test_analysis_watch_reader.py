@@ -75,7 +75,7 @@ def test_render_states_coverage_as_a_first_class_number():
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
     body = watch_reader.render_takeoverable_stage(run, total_names=1000)
     # 2 of the 3 dark rows carry an rdap_status; the third has none.
-    assert "RDAP has run on 2 of 1000 names" in body
+    assert "RDAP has run on 2 of 1,000 names" in body
 
 
 def test_overstatement_caveat_is_present_adjacent_to_the_count():

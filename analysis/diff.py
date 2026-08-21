@@ -38,6 +38,20 @@ def _e(value):
     return html_lib.escape(str(value)) if value is not None else ""
 
 
+def _n(value):
+    """Thousands-separated for a plain int/float count; escaped as-is
+    otherwise - see funnel._n."""
+    return f"{value:,}" if isinstance(value, (int, float)) and not isinstance(value, bool) else _e(value)
+
+
+# D36: a full 40-char commit is unreadable next to the mockup's 7-char form.
+_SHORT_COMMIT_LEN = 7
+
+
+def _short_commit(commit):
+    return commit[:_SHORT_COMMIT_LEN] if commit else "ABSENT"
+
+
 # --- data -----------------------------------------------------------------
 
 DIFF_TARGETS_SQL = (
@@ -126,29 +140,29 @@ def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None, pa
         by_reason[row["reason"]] = by_reason.get(row["reason"], 0) + 1
 
     rows_html = [
-        f'<tr><td><b>Changed</b> — comparable</td><td class="n">{len(changed)}</td>'
+        f'<tr><td><b>Changed</b> — comparable</td><td class="n">{_n(len(changed))}</td>'
         '<td class="gloss">probe reached HTTP in both runs, &ge;1 shared path</td></tr>'
     ]
     for reason in (PROBE_DID_NOT_LAND, NO_SHARED_PATH):
         n = by_reason.get(reason, 0)
         rows_html.append(
             f'<tr><td>Not comparable — <code>{_e(reason)}</code></td>'
-            f'<td class="n">{n}</td><td class="gloss">{_REASON_GLOSS[reason]}</td></tr>'
+            f'<td class="n">{_n(n)}</td><td class="gloss">{_REASON_GLOSS[reason]}</td></tr>'
         )
 
-    commit_a_txt = _e(commit_a) if commit_a else "ABSENT"
-    commit_b_txt = _e(commit_b) if commit_b else "ABSENT"
+    commit_a_txt = _e(_short_commit(commit_a))
+    commit_b_txt = _e(_short_commit(commit_b))
 
     return cards.render_raw_card(
-        f"<h3>{total} targets show a different mcp_state between {_e(snap_a)} and {_e(snap_b)} "
-        f"— but only {len(changed)} of them are comparable at all</h3>"
+        f"<h3>{_n(total)} targets show a different mcp_state between {_e(snap_a)} and {_e(snap_b)} "
+        f"— but only {_n(len(changed))} of them are comparable at all</h3>"
         '<p class="means">A difference between two runs has at least three causes and '
         "the record distinguishes none of them, so a target enters the changed table "
         "only if the probe landed in both runs and at least one probed path was common "
         "to both.</p>"
         f'<table><thead><tr><th>Bucket</th><th class="n">Targets</th><th>Why</th></tr></thead>'
         f"<tbody>{''.join(rows_html)}</tbody>"
-        f'<tfoot><tr><td>Seen in both runs, state differs</td><td class="n">{total}</td><td></td></tr></tfoot>'
+        f'<tfoot><tr><td>Seen in both runs, state differs</td><td class="n">{_n(total)}</td><td></td></tr></tfoot>'
         "</table>"
         '<div class="caveat"><b>A state difference here is a candidate for real change, '
         "not a finding of one.</b> The classifier (<code>s3_classify.py</code>) is "

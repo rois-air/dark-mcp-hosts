@@ -258,7 +258,7 @@ def test_every_takeover_cell_is_one_of_the_five_named_states(conn):
 
 def test_ip_keyed_row_reads_na_kind_ip_regardless_of_verdict_state(conn):
     rows, _ = targets.query_targets(conn, {"kind": "ip"}, now=NOW)
-    assert targets.takeover_cell(rows[0]["takeover_code"]) == "n/a - kind=ip"
+    assert targets.takeover_cell(rows[0]["takeover_code"]) == "n/a — kind=ip"
 
 
 def test_dark_takeoverable_row_reads_takeoverable(conn):
@@ -367,7 +367,10 @@ def test_expanding_a_multi_port_host_reveals_one_row_per_port(conn):
 
 def test_rendered_body_shows_port_rows_only_for_the_expanded_host(conn):
     body = targets.render_body(conn, "expand=multi.example", now=NOW)
-    assert ":443 &rarr; MCP_OPEN" in body or ":443 → MCP_OPEN" in body
+    # D36: mcp_state is now routed through cards.first_use_gloss, so the raw
+    # enum is wrapped in <code> rather than sitting bare after the arrow.
+    assert (":443 &rarr; <code>MCP_OPEN</code>" in body
+            or ":443 → <code>MCP_OPEN</code>" in body)
     assert ":8080" in body
     # a non-expanded host's ports must not appear as sub-rows
     assert body.count('class="sub"') == 2
@@ -503,7 +506,7 @@ def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
         assert status == 200
         assert "203.0.113.9" in body
         assert "gated.example" not in body
-        assert "n/a - kind=ip" in body
+        assert "n/a — kind=ip" in body
     finally:
         srv.shutdown()
         srv.server_close()

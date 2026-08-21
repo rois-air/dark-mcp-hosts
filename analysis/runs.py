@@ -31,30 +31,31 @@ D01's loader already populates from MANIFEST.json, never a fresh file read.
 """
 import html as html_lib
 
-from . import cards, derivations, derive, diff, retractions
+from . import cards, derivations, derive, diff, load, retractions
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
 
-_STATE_GLOSS = {
-    "MCP_OPEN": "handshake completed - callable with no auth",
-    "MCP_OPEN_UNCONFIRMED": "mcp-session-id on a 2xx, no handshake",
-    "MCP_AUTH_PROTECTED": "confirmed MCP, behind auth",
-    "MCP_PRESENT_DISABLED": "MCP present but disabled by the operator",
-    "MCP_ENDPOINT_PROBE_FAILED": "endpoint located, probe could not complete",
-    "MCP_PRESENT_UNREACHED": "seed evidence of MCP, probe never reached it",
-    "NOT_MCP_UNVERIFIED": "answered, no MCP evidence",
-    "INDETERMINATE_REDIRECT": "redirected off-scope, could not follow",
-    "INDETERMINATE_WAF": "blocked by a WAF/bot check",
-    "INDETERMINATE_TLS": "TLS handshake failed",
-    "UNREACHABLE": "no connection at any layer",
-}
-
 DRILL_TOP_N = 4
+
+# D36: a full 40-char commit is unreadable next to the mockup's 7-char form
+# (its own drill header prints `code_commit c683ac8`) - `git`'s own default
+# abbreviation length, and unambiguous at this repo's commit count.
+_SHORT_COMMIT_LEN = 7
 
 
 def _e(value):
     return html_lib.escape(str(value)) if value is not None else ""
+
+
+def _n(value):
+    """Thousands-separated for a plain int/float count; escaped as-is
+    otherwise - see funnel._n."""
+    return f"{value:,}" if isinstance(value, (int, float)) and not isinstance(value, bool) else _e(value)
+
+
+def _short_commit(commit):
+    return commit[:_SHORT_COMMIT_LEN] if commit else "ABSENT"
 
 
 # --- data ---------------------------------------------------------------------
@@ -193,7 +194,7 @@ _ARM_CAVEAT = (
     "No trend line is drawn across these, and none should be. Two snapshots "
     "sharing an <em>arm label</em> can still be incomparable samples: two "
     "<code>censys_web</code> runs can be selected to exclude each other's "
-    "names entirely, by construction - a low or even zero shared-target cell "
+    "names entirely, by construction — a low or even zero shared-target cell "
     "between them is the expected outcome of that selection, not a gap this "
     "census failed to measure."
 )
@@ -203,11 +204,11 @@ def _seedless_caveat_html(conn):
     counts, total = seedless_state_rows(conn)
     if total == 0:
         return ""
-    breakdown = "; ".join(f"{_e(s)}: {n}" for s, n in sorted(counts.items()))
+    breakdown = "; ".join(f"{_e(s)}: {_n(n)}" for s, n in sorted(counts.items()))
     return (
         '<div class="caveat">'
-        f"Counted at the <code>state</code> grain - every target a run actually "
-        f"probed. {total} of these targets have no matching <code>seed</code> "
+        f"Counted at the <code>state</code> grain — every target a run actually "
+        f"probed. {_n(total)} of these targets have no matching <code>seed</code> "
         "row (a redirect's final host/path, discovered mid-probe, that the "
         f"seed export never listed): {breakdown}.</div>"
     )
@@ -221,24 +222,25 @@ def _overlap_card_html(conn):
     if not snapshots:
         return cards.render_raw_card(
             "<h3>0 runs loaded</h3>"
-            '<p class="means">No snapshot is loaded yet - nothing to compare.</p>'
+            '<p class="means">No snapshot is loaded yet — nothing to compare.</p>'
         )
 
-    header_cells = "".join(f"<th>{_e(s)}</th>" for s in snapshots)
+    labels = {s: load.short_run_label(s) for s in snapshots}
+    header_cells = "".join(f"<th>{_e(labels[s])}</th>" for s in snapshots)
     body_rows = []
     for a in snapshots:
         cells = "".join(
-            f'<td class="n{" d" if a == b else ""}">{matrix[a][b]}</td>' for b in snapshots
+            f'<td class="n{" d" if a == b else ""}">{_n(matrix[a][b])}</td>' for b in snapshots
         )
-        body_rows.append(f"<tr><th>{_e(a)}</th>{cells}</tr>")
+        body_rows.append(f"<tr><th>{_e(labels[a])}</th>{cells}</tr>")
 
     return cards.render_raw_card(
-        f"<h3>Only {multi} of {total} targets ({pct}%) appear in more than one run</h3>"
+        f"<h3>Only {_n(multi)} of {_n(total)} targets ({pct}%) appear in more than one run</h3>"
         '<p class="means">Two snapshots overlapping heavily would mean one is '
         "mostly re-measuring the other; these mostly don't, because each run's "
         "seed rule selects a different slice of the internet. Every count on "
-        "this screen - this matrix, each run's funnel, the drilldown partition "
-        "- is the same <code>state</code>-grain count.</p>"
+        "this screen — this matrix, each run's funnel, the drilldown partition "
+        "— is the same <code>state</code>-grain count.</p>"
         f'<table class="mx"><thead><tr><th></th>{header_cells}</tr></thead>'
         f"<tbody>{''.join(body_rows)}</tbody></table>"
         f'<div class="caveat">{_ARM_CAVEAT}</div>'
@@ -248,9 +250,13 @@ def _overlap_card_html(conn):
     )
 
 
+_BAND_LABELS = {**derive.CONFIDENCE_LABELS, **derive.ACCESS_LABELS}
+
+
 def _mini_bands_html(bands, order):
     return "".join(
-        f'<div class="band"><div class="k">{_e(band)}</div><div class="v">{bands[band]}</div></div>'
+        f'<div class="band"><div class="k">{_e(_BAND_LABELS.get(band, band))}</div>'
+        f'<div class="v">{_n(bands[band])}</div></div>'
         for band in order
         if band in bands
     )
@@ -268,18 +274,18 @@ def _per_run_funnel_html(conn, run):
         # targets). Printing the sum beside the total is what keeps a reader
         # from reading this list as a partition.
         parts = " &middot; ".join(
-            f"{_e(k)}: {v}" for k, v in sorted(run["source_counts"].items())
+            f"{_e(k)}: {_n(v)}" for k, v in sorted(run["source_counts"].items())
         )
         sources_sum = sum(run["source_counts"].values())
         sources = (
             f"Sources (not a partition — a target may be listed by more than "
-            f"one): {parts}, summing to {sources_sum} against {total} targets"
+            f"one): {parts}, summing to {_n(sources_sum)} against {_n(total)} targets"
         )
     else:
         sources = "no per-source breakdown recorded on this manifest"
     return (
         '<div class="run-funnel">'
-        f'<h4>{_e(snapshot)} <span class="n">{_e(run["arm"])} &middot; {total} targets</span></h4>'
+        f'<h4>{_e(snapshot)} <span class="n">{_e(run["arm"])} &middot; {_n(total)} targets</span></h4>'
         f'<p class="gloss">{sources}</p>'
         f'<div class="bands">{_mini_bands_html(confidence, _CONFIDENCE_ORDER)}</div>'
         f'<div class="bands">{_mini_bands_html(access, _ACCESS_ORDER)}</div>'
@@ -292,14 +298,14 @@ def _funnels_card_html(conn):
     if not runs:
         return ""
     heading = (
-        f"{len(runs)} runs, funneled separately - never summed into one trend"
+        f"{len(runs)} runs, funneled separately — never summed into one trend"
         if len(runs) != 1 else "1 run loaded, funneled on its own"
     )
     funnels = "".join(_per_run_funnel_html(conn, r) for r in runs)
     return cards.render_raw_card(
         f"<h3>{heading}</h3>"
         '<p class="means">Each run\'s own mcp_confidence/access split, computed '
-        "from that run's raw probe results alone - never merged with any other "
+        "from that run's raw probe results alone — never merged with any other "
         "run, and never added together into a combined number.</p>"
         f'<div class="run-funnels">{funnels}</div>'
     )
@@ -344,8 +350,8 @@ def _drill_state_card_html(conn, snapshot, run_total):
     card = derivations.drill_state_distribution(conn, snapshot, top_n=DRILL_TOP_N)
     top_state, top_count, top_pct = card.rows[0]
     heading = (
-        f"{_e(top_state)} is the largest state in {_e(snapshot)} - "
-        f"{top_count} of {run_total} targets ({top_pct})"
+        f"{_e(top_state)} is the largest state in {_e(snapshot)} — "
+        f"{_n(top_count)} of {_n(run_total)} targets ({top_pct})"
     )
     return cards.render_card(
         heading,
@@ -355,7 +361,7 @@ def _drill_state_card_html(conn, snapshot, run_total):
         card,
         headers=_DRILL_STATE_HEADERS,
         numeric_columns={"targets", "pct"},
-        gloss={"state": _STATE_GLOSS},
+        gloss={"state": derive.STATE_GLOSS},
         partition=cards.PartitionSpec(column="targets", expected_total=run_total, label="Total"),
         followups=[f"Why does {top_state} dominate {snapshot}?"],
         anchor=f"drill-state-{snapshot}",
@@ -375,8 +381,8 @@ def render_drilldown_body(conn, snapshot, extra_html=""):
             '<section id="drill"><h2>No run selected</h2>'
             f"<p>Pick a run below to drill into.</p>{extra_html}</section>"
         )
-    commit = run["code_commit"] or "ABSENT"
-    subtitle = f'arm: {run["arm"]} &middot; {run["targets"]} targets &middot; code_commit {_e(commit)}'
+    commit = _short_commit(run["code_commit"])
+    subtitle = f'arm: {run["arm"]} &middot; {_n(run["targets"])} targets &middot; code_commit {_e(commit)}'
     card_html = _drill_state_card_html(conn, snapshot, run["targets"])
     return (
         f'<section id="drill"><h2>{_e(snapshot)} <span class="n">{subtitle}</span></h2>'

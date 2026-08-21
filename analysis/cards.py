@@ -87,19 +87,43 @@ def _check_visible_text(heading, meaning, caveat=None, followups=None,
     _reject_topic_codes(*texts)
 
 
+def first_use_gloss(value, gloss_dict, seen):
+    """<code>value</code>, with a '— description' <span class="gloss"> appended
+    the first time `value` is found in `seen` (a plain set the caller owns
+    and reuses across one render) and bare on every later occurrence - D36's
+    'route every enum through cards' gloss mechanism on first use', exposed
+    here so a renderer that isn't building a `render_card` table (a funnel
+    stage, a targets-table cell) can still glue a bare enum to its meaning
+    the same way `_render_table` does below."""
+    text = _e(value)
+    desc = gloss_dict.get(value) if gloss_dict else None
+    if desc is None:
+        return f"<code>{text}</code>"
+    rendered = f"<code>{text}</code>"
+    if value not in seen:
+        seen.add(value)
+        rendered += f' <span class="gloss">— {_e(desc)}</span>'
+    return rendered
+
+
+def _fmt_numeric(value):
+    """Thousands-separated for a plain int cell (never a bool, never a
+    pre-formatted string like SQL's own '42.7%') - D36: five-digit counts
+    must never render as a bare, hard-to-scan digit run."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return f"{value:,}"
+    return _e(value)
+
+
 def _render_table(card, headers, numeric_columns, gloss, partition):
     seen_gloss = collections.defaultdict(set)
 
     def cell(col_name, value):
         cls = ' class="n"' if col_name in numeric_columns else ""
-        text = _e(value)
         col_gloss = gloss.get(col_name) if gloss else None
         if col_gloss and value in col_gloss:
-            rendered = f"<code>{text}</code>"
-            if value not in seen_gloss[col_name]:
-                seen_gloss[col_name].add(value)
-                rendered += f' <span class="gloss">— {_e(col_gloss[value])}</span>'
-            return f"<td{cls}>{rendered}</td>"
+            return f"<td{cls}>{first_use_gloss(value, col_gloss, seen_gloss[col_name])}</td>"
+        text = _fmt_numeric(value) if col_name in numeric_columns else _e(value)
         return f"<td{cls}>{text}</td>"
 
     thead = "<tr>" + "".join(f"<th>{_e(h)}</th>" for h in headers) + "</tr>"
@@ -121,7 +145,7 @@ def _render_table(card, headers, numeric_columns, gloss, partition):
         tfoot = (
             "<tfoot><tr>"
             f'<td colspan="{colspan}">{_e(partition.label)}</td>'
-            f'<td class="n">{actual}</td>'
+            f'<td class="n">{actual:,}</td>'
             "</tr></tfoot>"
         )
 
