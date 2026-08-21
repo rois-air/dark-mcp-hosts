@@ -1,0 +1,72 @@
+[
+  {
+    "target_id": "retracted.example:443",
+    "host": "retracted.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "UNREGISTERED",
+    "judged_host": "retracted.example",
+    "verdict": {
+      "takeoverable": true,
+      "method": "RDAP_UNREGISTERED",
+      "platform": null,
+      "confidence": "high",
+      "review": false
+    }
+  },
+  {
+    "target_id": "unchanged-verdict.example:443",
+    "host": "unchanged-verdict.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "REGISTERED",
+    "judged_host": "unchanged-verdict.example",
+    "verdict": {
+      "takeoverable": false,
+      "method": "NONE",
+      "platform": null,
+      "confidence": "low",
+      "review": true
+    }
+  },
+  {
+    "target_id": "only-in-a.example:443",
+    "host": "only-in-a.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "UNREGISTERED",
+    "judged_host": "only-in-a.example",
+    "verdict": {
+      "takeoverable": true,
+      "method": "RDAP_UNREGISTERED",
+      "platform": null,
+      "confidence": "medium",
+      "review": false
+    }
+  },
+  {
+    "target_id": "disagree.example:443",
+    "host": "disagree.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "UNREGISTERED",
+    "judged_host": "disagree.example",
+    "verdict": {
+      "takeoverable": false,
+      "method": "NONE",
+      "platform": null,
+      "confidence": "low",
+      "review": true
+    }
+  },
+  {
+    "target_id": "disagree.example:80",
+    "host": "disagree.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "REGISTERED",
+    "judged_host": "disagree.example",
+    "verdict": {
+      "takeoverable": false,
+      "method": "NONE",
+      "platform": null,
+      "confidence": "low",
+      "review": true
+    }
+  }
+]

@@ -1,0 +1,71 @@
+[
+  {
+    "target_id": "retracted.example:443",
+    "host": "retracted.example",
+    "port": 443,
+    "resolution_status": "NO_DNS",
+    "evidence": {
+      "reason": "NXDOMAIN on all candidate hosts"
+    },
+    "dark_hosts": [
+      "retracted.example"
+    ],
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "framework": null,
+    "cors_scope": null,
+    "oauth_resource_metadata": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "modern_supported_versions": null,
+    "protocol_version": null,
+    "protocol_version_source": null,
+    "protocol_version_offered": null
+  },
+  {
+    "target_id": "unchanged-verdict.example:443",
+    "host": "unchanged-verdict.example",
+    "port": 443,
+    "resolution_status": "NO_DNS",
+    "evidence": {
+      "reason": "NXDOMAIN on all candidate hosts"
+    },
+    "dark_hosts": [
+      "unchanged-verdict.example"
+    ],
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "framework": null,
+    "cors_scope": null,
+    "oauth_resource_metadata": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "modern_supported_versions": null,
+    "protocol_version": null,
+    "protocol_version_source": null,
+    "protocol_version_offered": null
+  },
+  {
+    "target_id": "disagree.example:443",
+    "host": "disagree.example",
+    "port": 443,
+    "resolution_status": "NO_DNS",
+    "evidence": {
+      "reason": "NXDOMAIN on all candidate hosts"
+    },
+    "dark_hosts": [
+      "disagree.example"
+    ],
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "framework": null,
+    "cors_scope": null,
+    "oauth_resource_metadata": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "modern_supported_versions": null,
+    "protocol_version": null,
+    "protocol_version_source": null,
+    "protocol_version_offered": null
+  }
+]

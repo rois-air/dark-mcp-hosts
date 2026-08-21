@@ -101,6 +101,25 @@ def test_bind_address_is_127_0_0_1_only(tmp_path):
     assert "host" not in inspect.signature(server.make_server).parameters
 
 
+def test_serve_watch_dir_defaults_to_the_repos_own_watch_directory():
+    # D33: default --watch-dir to the repo's watch/ rather than None, so a
+    # deployment that never passes the flag lands in the "directory absent"
+    # case (this repo has no watch/ yet) rather than "not configured" -
+    # distinct absence causes funnel.py's takeoverable rung must tell apart.
+    from analysis import __main__ as cli
+
+    args = cli._build_parser().parse_args(["serve"])
+    assert args.watch_dir == str(cli.REPO_ROOT / "watch")
+    assert args.watch_dir is not None
+
+
+def test_serve_watch_dir_can_be_explicitly_unset(tmp_path):
+    from analysis import __main__ as cli
+
+    args = cli._build_parser().parse_args(["serve", "--watch-dir", ""])
+    assert args.watch_dir == ""
+
+
 def test_missing_database_prints_loader_instruction_and_exits_nonzero(capsys, tmp_path):
     from analysis import __main__ as cli
 

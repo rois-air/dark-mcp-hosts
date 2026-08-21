@@ -1,0 +1,44 @@
+[
+  {
+    "target_id": "retracted.example:443",
+    "host": "retracted.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "INCONCLUSIVE",
+    "judged_host": "retracted.example",
+    "verdict": {
+      "takeoverable": false,
+      "method": "NONE",
+      "platform": null,
+      "confidence": "low",
+      "review": true
+    }
+  },
+  {
+    "target_id": "unchanged-verdict.example:443",
+    "host": "unchanged-verdict.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "REGISTERED",
+    "judged_host": "unchanged-verdict.example",
+    "verdict": {
+      "takeoverable": false,
+      "method": "NONE",
+      "platform": null,
+      "confidence": "low",
+      "review": true
+    }
+  },
+  {
+    "target_id": "disagree.example:443",
+    "host": "disagree.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "INCONCLUSIVE",
+    "judged_host": "disagree.example",
+    "verdict": {
+      "takeoverable": false,
+      "method": "NONE",
+      "platform": null,
+      "confidence": "low",
+      "review": true
+    }
+  }
+]

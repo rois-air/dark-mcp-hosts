@@ -6,13 +6,22 @@ Omit snapshot-id to discover and load every snapshot under snapshots/.
 """
 import argparse
 import os
+import pathlib
 import sqlite3
 import sys
 
 from . import load, server, sql
 
+# D33: default the watcher to the repo's own watch/ - this dir does not
+# exist yet in a fresh checkout, which is exactly the "directory absent"
+# case funnel.py's _watch_absence_reason names distinctly from "not
+# configured" (an explicit --watch-dir "") and "configured but empty" (the
+# dir exists with zero runs in it).
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+DEFAULT_WATCH_DIR = str(REPO_ROOT / "watch")
 
-def main(argv=None):
+
+def _build_parser():
     parser = argparse.ArgumentParser(prog="python -m analysis")
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -27,8 +36,16 @@ def main(argv=None):
     serve_p.add_argument("--port", type=int, default=server.DEFAULT_PORT)
     serve_p.add_argument("--db", default=None)
     serve_p.add_argument("--snapshots-root", default=None)
-    serve_p.add_argument("--watch-dir", default=None, help="directory of watch/<date>.json runs (default: none loaded)")
+    serve_p.add_argument(
+        "--watch-dir", default=DEFAULT_WATCH_DIR,
+        help=f"directory of watch/<date>.json runs (default: {DEFAULT_WATCH_DIR}; "
+        "pass '' for explicitly not configured)",
+    )
+    return parser
 
+
+def main(argv=None):
+    parser = _build_parser()
     args = parser.parse_args(argv)
 
     if args.command == "load":

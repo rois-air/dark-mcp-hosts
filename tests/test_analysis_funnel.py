@@ -243,17 +243,50 @@ def test_takeoverable_rung_reads_from_watch_reader(conn):
     assert "RDAP has run on" in body
 
 
-def test_missing_watch_dir_renders_absence_honestly_not_a_measured_zero(conn):
+def test_takeoverable_denominator_is_the_name_count_not_the_ip_contaminated_one(conn):
+    # D33 acceptance: the coverage denominator is the true `names` count (21
+    # in this fixture DB - see test_seed_stage_shows_both_grains), never the
+    # IP-contaminated host_rows figure (23), and the label says "names".
+    body = funnel.render_body(conn, watch_dir=WATCH_DIR)
+    assert "RDAP has run on 2 of 21 names" in body
+    assert "of 23 names" not in body
+
+
+# --- D33: the takeoverable rung must never go silent - it distinguishes
+# three absence causes and always states coverage is unknown rather than a
+# measured zero or a shrug -----------------------------------------------
+
+def test_not_configured_renders_coverage_unknown_and_names_the_cause(conn):
     body = funnel.render_body(conn, watch_dir=None)
-    assert "No watch directory configured" in body
+    assert "Coverage: UNKNOWN" in body
+    assert "Not configured" in body
     assert "of 0 dark names judged" not in body
 
 
-def test_watch_dir_with_no_runs_renders_absence_honestly(conn, tmp_path):
+def test_watch_dir_absent_from_disk_renders_a_distinct_cause(conn, tmp_path):
+    absent_dir = str(tmp_path / "never-created")
+    body = funnel.render_body(conn, watch_dir=absent_dir)
+    assert "Coverage: UNKNOWN" in body
+    assert "Directory absent" in body
+    assert absent_dir in html.unescape(body)
+
+
+def test_watch_dir_configured_but_empty_renders_a_distinct_cause(conn, tmp_path):
     empty_dir = str(tmp_path / "empty-watch")
     os.makedirs(empty_dir)
     body = funnel.render_body(conn, watch_dir=empty_dir)
-    assert "No watch/&lt;date&gt;.json run found" in body
+    assert "Coverage: UNKNOWN" in body
+    assert "Configured but empty" in body
+
+
+def test_the_three_absence_causes_render_different_text(conn, tmp_path):
+    absent_dir = str(tmp_path / "never-created")
+    empty_dir = str(tmp_path / "empty-watch")
+    os.makedirs(empty_dir)
+    not_configured = funnel.render_body(conn, watch_dir=None)
+    directory_absent = funnel.render_body(conn, watch_dir=absent_dir)
+    configured_empty = funnel.render_body(conn, watch_dir=empty_dir)
+    assert len({not_configured, directory_absent, configured_empty}) == 3
 
 
 def test_render_has_no_external_http_reference(conn):

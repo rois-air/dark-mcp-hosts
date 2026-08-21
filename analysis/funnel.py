@@ -27,9 +27,12 @@ The takeoverable rung is read from D14 (watch_reader) and computes no
 verdict of its own; a watch directory with no runs yet renders that absence
 honestly rather than as a measured zero.
 
-stdlib only: html. No file I/O beyond the connection given, no network.
+stdlib only: html + os (os.path.isdir, to tell "directory absent" from
+"configured but empty" without a network call). No file I/O beyond the
+connection given, no network.
 """
 import html as html_lib
+import os
 
 from . import cards, derivations, inventory, watch_reader
 
@@ -283,25 +286,44 @@ def _stage_html(title, subtitle, val_html):
     ).format(title=_e(title), subtitle=_e(subtitle), val=val_html)
 
 
-def _takeoverable_stage_html(conn, watch_dir, provenance):
+def _watch_absence_reason(watch_dir):
+    """None if `watch_dir` has at least one discoverable watch run;
+    otherwise a caveat sentence naming exactly one of three distinguishable
+    absence causes. A reader must never see the same "no data" shrug for
+    "nobody pointed this deployment at a watch dir", "the path given
+    doesn't exist yet", and "the directory exists but the watcher hasn't
+    written a run into it" - those are different facts about the world."""
     if not watch_dir:
         return (
-            '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
-            '<div class="s">read from the watcher</div></div><div class="val">'
-            '<div class="caveat">No watch directory configured - the peer '
-            "watcher (watch.py) has not been wired up to this deployment yet."
-            "</div></div></div>"
+            "<b>Not configured</b> - no <code>--watch-dir</code> was given, so the "
+            "peer watcher (watch.py) has not been wired up to this deployment at all."
         )
-    try:
-        run = watch_reader.load_run(watch_dir)
-    except FileNotFoundError:
+    if not os.path.isdir(watch_dir):
+        return (
+            f"<b>Directory absent</b> - {_e(watch_dir)} does not exist on disk. The "
+            "peer watcher has not written a run at this path yet."
+        )
+    if not watch_reader.discover_dates(watch_dir):
+        return (
+            f"<b>Configured but empty</b> - {_e(watch_dir)} exists and carries no "
+            "watch/&lt;date&gt;.json run yet."
+        )
+    return None
+
+
+def _takeoverable_stage_html(conn, watch_dir, provenance):
+    reason = _watch_absence_reason(watch_dir)
+    if reason:
         return (
             '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
             '<div class="s">read from the watcher</div></div><div class="val">'
-            f'<div class="caveat">No watch/&lt;date&gt;.json run found under '
-            f'{_e(watch_dir)} - the peer watcher has not produced one yet.'
+            '<div class="big">Coverage: UNKNOWN</div>'
+            f'<div class="caveat">{reason} A reader must not read the other four '
+            "funnel rungs as measured and this one as simply blank: RDAP coverage "
+            "of the takeover question is unmeasured here, not zero."
             "</div></div></div>"
         )
+    run = watch_reader.load_run(watch_dir)
     total_names = header_counts(conn)["names"]
     return watch_reader.render_takeoverable_stage(run, total_names, provenance=provenance)
 

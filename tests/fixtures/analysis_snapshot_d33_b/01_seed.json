@@ -1,0 +1,59 @@
+[
+  {
+    "target_id": "retracted.example:443",
+    "authority": "retracted.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [
+      {
+        "source": "shodan",
+        "observed_at": "2026-07-01T00:00:00Z",
+        "evidence": "medium: banner session-id leak",
+        "query": "port:443 mcp-session-id"
+      }
+    ],
+    "meta": {},
+    "ssl": null
+  },
+  {
+    "target_id": "unchanged-verdict.example:443",
+    "authority": "unchanged-verdict.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [
+      {
+        "source": "shodan",
+        "observed_at": "2026-07-01T00:00:00Z",
+        "evidence": "medium: banner session-id leak",
+        "query": "port:443 mcp-session-id"
+      }
+    ],
+    "meta": {},
+    "ssl": null
+  },
+  {
+    "target_id": "disagree.example:443",
+    "authority": "disagree.example",
+    "port": 443,
+    "kind": "name",
+    "connect_ips": [],
+    "paths": [],
+    "aliases": [],
+    "sources": [
+      {
+        "source": "shodan",
+        "observed_at": "2026-07-01T00:00:00Z",
+        "evidence": "medium: banner session-id leak",
+        "query": "port:443 mcp-session-id"
+      }
+    ],
+    "meta": {},
+    "ssl": null
+  }
+]

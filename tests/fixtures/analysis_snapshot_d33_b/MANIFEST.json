@@ -1,0 +1,13 @@
+{
+  "snapshot": "analysis_snapshot_d33_b",
+  "taken_at": "2026-08-17",
+  "why": "Synthetic fixture for D33's DB-based retraction detection - run B.",
+  "code_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "code_commit_subject": "fixture: analysis retraction run B",
+  "stages_run": [1, 2, 3, 4],
+  "seed": {
+    "sources": ["shodan"],
+    "targets": 3,
+    "source_counts": {"shodan": 3}
+  }
+}

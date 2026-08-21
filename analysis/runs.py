@@ -293,15 +293,15 @@ def _funnels_card_html(conn):
     )
 
 
-def render_runs_body(conn, watch_dir=None):
+def render_runs_body(conn):
     """The full `<section id="runs">` body: the overlap matrix card (mockup's
     first #runs card), D12's comparability-gated diff card(s) (mockup's
-    second #runs card), D13's retracted-verdict card(s) (mockup's third
-    #runs card, read from watch/<date>.json - never the `state` table), and
-    the per-run funnels card the story requires."""
+    second #runs card), D13/D33's retracted-verdict card(s) (mockup's third
+    #runs card, read from the census DB's `verdicts` table - never the
+    `state` table), and the per-run funnels card the story requires."""
     body = (
         _overlap_card_html(conn) + diff.render_diff_cards_html(conn)
-        + retractions.render_retracted_cards_html(watch_dir) + _funnels_card_html(conn)
+        + retractions.render_retracted_cards_html(conn) + _funnels_card_html(conn)
     )
     return (
         '<section id="runs"><h2>How the runs relate '
