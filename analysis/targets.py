@@ -380,6 +380,22 @@ def _parse_page(raw):
     return page, None
 
 
+def _parse_paas_zone(raw):
+    """Coerce the `paas_zone` query param defensively, the same way
+    `_parse_page`/`_parse_page_size` do. The filter control is now a
+    `<select>` over `classify.PAAS_ZONES` (D36), so the UI itself can't
+    produce a typo - but a stale bookmark or a hand-edited URL still can,
+    and this table's own rule is that a zero means the census never
+    looked there. A value outside the fixed watchlist must say so and drop
+    the filter, never apply it and render a silent zero for a reason that
+    is actually a typo."""
+    if not raw:
+        return "", None
+    if raw in classify.PAAS_ZONES:
+        return raw, None
+    return "", f"{raw!r} isn't a known PaaS zone — showing all zones."
+
+
 def _parse_page_size(raw, default):
     """Coerce the `page_size` query param defensively, the same way
     `_parse_page` does - anything non-numeric falls back to `default`, and
@@ -414,6 +430,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     page_size, size_note = _parse_page_size(params.get("page_size"), page_size)
     expanded = {h for h in (params.get("expand") or "").split(",") if h}
     filters = {k: params.get(k, "") for k in FILTER_KEYS}
+    filters["paas_zone"], zone_note = _parse_paas_zone(filters["paas_zone"])
 
     resolved_now = _parse_now(now) if now is not None else census_now(conn)
     rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
@@ -452,7 +469,10 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         '<button type="submit">Apply</button>',
     ])
 
-    persisted = {k: v for k, v in params.items() if k in FILTER_KEYS and v}
+    # From the VALIDATED `filters` (not raw `params`) - a rejected paas_zone
+    # value must not survive into the pager/expand links, or a reader
+    # paging forward would silently re-apply the very typo just flagged.
+    persisted = {k: v for k, v in filters.items() if k in FILTER_KEYS and v}
 
     # D36: "enum values get a human gloss on first use" (DASHBOARD.md's card
     # style rule) - one seen-set per axis, scoped to this single render, so
@@ -531,7 +551,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
     )
 
-    notes = [n for n in (page_note, size_note) if n]
+    notes = [n for n in (page_note, size_note, zone_note) if n]
     page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
 
     if rows:

@@ -291,7 +291,7 @@ def _assert_no_pooled_percentage(stage_html):
 _TOP_CAVEAT = (
     "<b>Read as counts, never as rates.</b> These runs are near-disjoint "
     "populations selected by different rules, not repeated measurements of "
-    "one population - a pooled percentage would be a weighted average of "
+    "one population — a pooled percentage would be a weighted average of "
     "the selection rules that moves every time the next arm freezes.{example} "
     "And a probe target is not a server: some arms are IP-keyed while others "
     "are hostname-keyed, so one physical machine can be counted under two "
@@ -300,7 +300,7 @@ _TOP_CAVEAT = (
 
 _CONFIDENCE_GLOSS = (
     'Partitions exactly: {host_rows} hosts (names and IP-keyed together), '
-    '{targets} probe targets. <b>Confirmed</b> means protocol-level proof - '
+    '{targets} probe targets. <b>Confirmed</b> means protocol-level proof — '
     'a handshake, or an RFC 9728 challenge on a located endpoint. It does '
     '<em>not</em> mean reachable; that is the next axis.'
 )
@@ -321,7 +321,7 @@ _DARK_WIDE_GLOSS = (
 _DARK_FIELD_DISAGREEMENT_CAVEAT = (
     '<b>Two fields disagree on which names are dark, and this rung reports '
     'that rather than pick a winner.</b> <code>resolution_status</code> '
-    'marks <b>{status_hostnames} hostnames</b> dark - kept as this rung\'s '
+    'marks <b>{status_hostnames} hostnames</b> dark — kept as this rung\'s '
     'headline because it is the conservative reading, not because it has '
     'been verified correct. A second field, <code>dark_hosts</code> (the '
     'per-alias <code>host_dark_reason</code> s3_classify.py writes), marks '

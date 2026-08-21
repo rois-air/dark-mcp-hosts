@@ -187,12 +187,27 @@ def _materialised_tables_are_current(db_path):
         conn.close()
 
 
+def _listed_checksum_count(snapshots_root, snapshot):
+    """Lines in that snapshot's own SHA256SUMS file, or None if it has none
+    to read - D36: the loader only ever verifies `load._CORE_STAGE_FILES`
+    (5 files), while a real manifest can list 9-10 (extra artefacts this
+    layer has no reason to hash), so 'N verified' alone overstates coverage.
+    Read straight from disk (never re-hashed here) - a missing/unreadable
+    file simply yields no note, never an error."""
+    path = os.path.join(snapshots_root or load.SNAPSHOTS_ROOT, snapshot, "SHA256SUMS")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return sum(1 for line in f if line.strip())
+
+
 def banner_data(db_path, snapshots_root=None):
     """Which snapshots the live DB has loaded, which the snapshot root on
     disk has but the DB doesn't (split into "excluded for a known, recorded
     reason" - D19 - versus genuinely unexplained), and each loaded
     snapshot's SHA256SUMS status - never a single green tick, always the
-    not-verifiable ones named."""
+    not-verifiable and mismatched ones named, and the coverage caveat when a
+    manifest lists more files than the 5 this loader ever checks."""
     conn = load_readonly_connection(db_path)
     try:
         loaded = sorted(r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM seed"))
@@ -212,8 +227,22 @@ def banner_data(db_path, snapshots_root=None):
     not_loaded = [s for s in on_disk if s not in loaded and s not in excluded]
     total = len(set(on_disk) | set(loaded)) if on_disk else len(loaded)
 
+    # D36: a status SET of {"verified", "mismatch"} matched neither list
+    # below and vanished from the banner entirely - `mismatch` is now its
+    # own bucket, checked first so a snapshot carrying any mismatch is never
+    # also counted as "not verifiable".
+    mismatch = [s for s in loaded if "mismatch" in statuses.get(s, set())]
     verified = [s for s in loaded if statuses.get(s) == {"verified"}]
-    not_verifiable = [s for s in loaded if "not_verifiable" in statuses.get(s, set())]
+    not_verifiable = [
+        s for s in loaded if s not in mismatch and "not_verifiable" in statuses.get(s, set())
+    ]
+
+    core_file_count = len(load._CORE_STAGE_FILES)
+    partial_checksum_coverage = {}
+    for snapshot in loaded:
+        listed = _listed_checksum_count(snapshots_root, snapshot)
+        if listed is not None and listed > core_file_count:
+            partial_checksum_coverage[snapshot] = (core_file_count, listed)
 
     return {
         "loaded": loaded,
@@ -222,6 +251,8 @@ def banner_data(db_path, snapshots_root=None):
         "excluded": excluded,
         "verified": verified,
         "not_verifiable": not_verifiable,
+        "mismatch": mismatch,
+        "partial_checksum_coverage": partial_checksum_coverage,
     }
 
 
@@ -244,22 +275,42 @@ def render_banner(data):
         reasons = "; ".join(
             f"{html.escape(s)} &mdash; {html.escape(r)}" for s, r in sorted(data["excluded"].items())
         )
-        parts.append(f" <b>Excluded:</b> {reasons}.")
+        # D36: this branch shadowed the only place the "N of M" consequence
+        # sentence was written - if every missing snapshot happens to be
+        # excluded (rather than merely unexplained), `not_loaded` is empty
+        # and the reader never saw the sentence at all.
+        parts.append(
+            f" <b>Excluded:</b> {reasons}, so every denominator here means "
+            f"{len(loaded)} of {total}."
+        )
+    if data.get("mismatch"):
+        names = ", ".join(html.escape(s) for s in data["mismatch"])
+        parts.append(f" <b>Checksum mismatch:</b> {names}.")
     nv = data["not_verifiable"]
     if nv:
         names = ", ".join(html.escape(s) for s in nv)
+        verb = "carries" if len(nv) == 1 else "carry"
         parts.append(
             f" SHA256SUMS: {len(data['verified'])} verified, {len(nv)} not "
-            f"verifiable ({names} carry no sums file)."
+            f"verifiable ({names} {verb} no sums file)."
         )
     elif loaded:
         parts.append(f" SHA256SUMS: {len(data['verified'])} verified.")
+    partial = data.get("partial_checksum_coverage") or {}
+    if partial:
+        detail = "; ".join(
+            f"{html.escape(s)}: {n} of {listed}" for s, (n, listed) in sorted(partial.items())
+        )
+        parts.append(
+            " Only the loader's 5 core stage files are ever checked against "
+            f"SHA256SUMS, not every line it lists &mdash; {detail}."
+        )
     return "<div class=\"banner\">" + "".join(parts) + "</div>"
 
 
 def render_page(active, banner_html, body_html):
     nav_html = "".join(
-        f'<a href="/{key}" aria-selected="{"true" if key == active else "false"}">{label}</a>'
+        f'<a href="/{key}" role="tab" aria-selected="{"true" if key == active else "false"}">{label}</a>'
         for key, label in NAV
     )
     return f"""<!doctype html>

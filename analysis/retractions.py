@@ -206,7 +206,7 @@ def _zero_retraction_card_html(conn):
     return cards.render_raw_card(
         "<h3>0 verdicts retracted across the loaded snapshots</h3>"
         '<p class="means">A retraction is a change in judgement under identical '
-        "evidence between two loaded snapshots - not a probe landing differently, "
+        "evidence between two loaded snapshots — not a probe landing differently, "
         "which the state diff above already covers.</p>"
         + caveat
     )
@@ -226,7 +226,7 @@ def _disagreement_card_html(disagreements):
     return cards.render_raw_card(
         f"<h3>{n} {plural} carry disagreeing verdicts within a single snapshot</h3>"
         '<p class="means">Different ports of the same name were judged differently '
-        "in the same run - a naive per-host reduction would silently pick one and "
+        "in the same run — a naive per-host reduction would silently pick one and "
         "could misreport it as a retraction between two runs. Excluded from the "
         "retraction table above; shown here instead.</p>"
         '<table><thead><tr><th>Name</th><th>Snapshot</th>'
