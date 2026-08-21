@@ -58,6 +58,113 @@ def test_winning_row_sources_contain_both_snapshots(conn):
     assert set(snapshots_seen) == {"analysis_snapshot_3", "analysis_snapshot_4"}
 
 
+# --- D25: snapshots_seen must not fan out with the sources json_each join --
+
+def test_snapshots_seen_is_not_multiplied_by_source_count(conn):
+    """A target seeded by three sources in ONE snapshot must carry exactly
+    one entry in snapshots_seen and three in sources - the pre-fix SQL
+    joined `base` against `json_each(b.sources)` and grouped only by
+    host/port, so a snapshot with N sources emitted its own id N times."""
+    three_sources = json.dumps([
+        {"evidence": "a", "observed_at": None, "query": "q", "source": "shodan"},
+        {"evidence": "b", "observed_at": None, "query": "q", "source": "censys"},
+        {"evidence": "c", "observed_at": None, "query": "q", "source": "registry"},
+    ])
+    conn.execute(
+        "UPDATE seed SET sources=? WHERE target_id='duo.example:443' AND snapshot='analysis_snapshot_3'",
+        (three_sources,),
+    )
+    conn.commit()
+    inventory.ensure_views(conn)
+
+    row = _row(conn, "SELECT sources, snapshots_seen FROM inventory WHERE host='duo.example' AND port=443")
+    sources = json.loads(row["sources"])
+    snapshots_seen = json.loads(row["snapshots_seen"])
+    assert len(sources) == 3
+    assert snapshots_seen == ["analysis_snapshot_3"]
+
+
+def test_snapshots_seen_length_matches_distinct_snapshot_count_everywhere(conn):
+    """The direct GROUP BY over seed - the ground truth for 'how many
+    snapshots saw this target' - must agree with snapshots_seen for every
+    row, not just the hand-picked one above."""
+    truth = dict(_rows(conn, "SELECT st.host || ':' || s.port, COUNT(DISTINCT s.snapshot) "
+                              "FROM seed s JOIN state st ON st.target_id = s.target_id "
+                              "AND st.snapshot = s.snapshot GROUP BY st.host, s.port"))
+    for row in _rows(conn, "SELECT host, port, snapshots_seen FROM inventory"):
+        key = f"{row['host']}:{row['port']}"
+        seen = json.loads(row["snapshots_seen"])
+        assert len(seen) == len(set(seen)) == truth[key]
+
+
+def test_assert_snapshots_seen_fails_loudly_on_an_injected_duplicate(conn):
+    conn.execute(
+        "UPDATE inventory SET snapshots_seen=? WHERE host='duo.example' AND port=443",
+        (json.dumps(["analysis_snapshot_3", "analysis_snapshot_3"]),),
+    )
+    conn.commit()
+    with pytest.raises(AssertionError, match="fan-out bug"):
+        inventory.assert_snapshots_seen(conn)
+
+
+def test_ensure_views_runs_the_assertion_and_raises_on_a_reintroduced_fan_out(conn):
+    """The assertion is wired into ensure_views itself (a load-time check,
+    per D25's requirement) - reconstruct the ORIGINAL buggy single-CTE shape
+    (snapshot collected inside the same json_each(sources) fan-out as
+    sources itself) and confirm ensure_views refuses to build it silently."""
+    from unittest import mock
+
+    three_sources = json.dumps([
+        {"evidence": "a", "observed_at": None, "query": "q", "source": "shodan"},
+        {"evidence": "b", "observed_at": None, "query": "q", "source": "censys"},
+        {"evidence": "c", "observed_at": None, "query": "q", "source": "registry"},
+    ])
+    conn.execute(
+        "UPDATE seed SET sources=? WHERE target_id='duo.example:443' AND snapshot='analysis_snapshot_3'",
+        (three_sources,),
+    )
+    conn.commit()
+
+    old_buggy_sql = inventory.INVENTORY_VIEW_SQL.replace(
+        """sources_agg AS (
+    SELECT
+        b.host AS host, b.port AS port,
+        json_group_array(json(je.value)) AS sources
+    FROM base b, json_each(b.sources) je
+    GROUP BY b.host, b.port
+),
+snapshot_list AS (
+    -- DISTINCT here, not inside sources_agg's json_each fan-out: a snapshot
+    -- whose seed row lists N sources must appear ONCE in snapshots_seen, not
+    -- N times (D25 - the previous single CTE emitted the snapshot once per
+    -- source, so a target seeded by 9 sources carried its snapshot 9 times).
+    SELECT DISTINCT host, port, snapshot FROM base
+),
+snapshots_agg AS (
+    SELECT host, port, json_group_array(snapshot) AS snapshots_seen
+    FROM snapshot_list
+    GROUP BY host, port
+)""",
+        """sources_agg AS (
+    SELECT
+        b.host AS host, b.port AS port,
+        json_group_array(json(je.value)) AS sources,
+        json_group_array(b.snapshot) AS snapshots_seen
+    FROM base b, json_each(b.sources) je
+    GROUP BY b.host, b.port
+),
+snapshots_agg AS (
+    SELECT host, port, sources, snapshots_seen FROM sources_agg
+)""",
+    )
+    assert old_buggy_sql != inventory.INVENTORY_VIEW_SQL
+    assert "json_group_array(b.snapshot)" in old_buggy_sql
+
+    with mock.patch.object(inventory, "INVENTORY_VIEW_SQL", old_buggy_sql):
+        with pytest.raises(AssertionError, match="fan-out bug"):
+            inventory.ensure_views(conn)
+
+
 def test_ip_literal_row_present_and_excluded_from_host_rollup_with_reason(conn):
     ip_row = _row(conn, "SELECT * FROM inventory WHERE kind='ip'")
     assert ip_row is not None

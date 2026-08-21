@@ -110,23 +110,35 @@ ranked AS (
     ) AS rn
     FROM base
 ),
-unioned AS (
+sources_agg AS (
     SELECT
         b.host AS host, b.port AS port,
-        json_group_array(json(je.value)) AS sources,
-        json_group_array(b.snapshot) AS snapshots_seen
+        json_group_array(json(je.value)) AS sources
     FROM base b, json_each(b.sources) je
     GROUP BY b.host, b.port
+),
+snapshot_list AS (
+    -- DISTINCT here, not inside sources_agg's json_each fan-out: a snapshot
+    -- whose seed row lists N sources must appear ONCE in snapshots_seen, not
+    -- N times (D25 - the previous single CTE emitted the snapshot once per
+    -- source, so a target seeded by 9 sources carried its snapshot 9 times).
+    SELECT DISTINCT host, port, snapshot FROM base
+),
+snapshots_agg AS (
+    SELECT host, port, json_group_array(snapshot) AS snapshots_seen
+    FROM snapshot_list
+    GROUP BY host, port
 )
 SELECT
     r.target_id, r.host, r.port, r.authority, r.kind, r.arm, r.snapshot,
     r.resolution_status, r.liveness, r.mcp_state, r.framework, r.cors_scope,
     r.evidence, r.dark_hosts, r.rdap_status, r.verdict_takeoverable,
     r.verdict_method, r.verdict_platform, r.verdict_confidence,
-    r.verdict_review, r.provenance, r.checked_at, r.probe_at, u.sources,
-    u.snapshots_seen
+    r.verdict_review, r.provenance, r.checked_at, r.probe_at, sa.sources,
+    na.snapshots_seen
 FROM ranked r
-JOIN unioned u ON u.host = r.host AND u.port = r.port
+JOIN sources_agg sa ON sa.host = r.host AND sa.port = r.port
+JOIN snapshots_agg na ON na.host = r.host AND na.port = r.port
 WHERE r.rn = 1
 """
 
@@ -223,3 +235,26 @@ def ensure_views(conn):
     conn.execute(f"DROP VIEW {_INVENTORY_IP_HOST_RECURSIVE_VIEW}")
 
     conn.execute(INVENTORY_EXCLUDED_IP_VIEW_SQL)
+    assert_snapshots_seen(conn)
+
+
+def assert_snapshots_seen(conn):
+    """Raise loudly, naming the rows, if `snapshots_seen` disagrees with the
+    distinct snapshot count for any `inventory` row - the exact fan-out bug
+    D25 fixed (a snapshot listed once per contributing source) reintroducing
+    itself. Called at the end of `ensure_views`, so a regression fails the
+    load rather than shipping a DB the chat can misread. Returns the row
+    count on success."""
+    rows = conn.execute(
+        "SELECT host, port, snapshots_seen, "
+        "json_array_length(snapshots_seen) AS n, "
+        "(SELECT COUNT(DISTINCT value) FROM json_each(inventory.snapshots_seen)) AS distinct_n "
+        "FROM inventory"
+    ).fetchall()
+    bad = [(host, port, seen, n, distinct_n) for host, port, seen, n, distinct_n in rows if n != distinct_n]
+    if bad:
+        raise AssertionError(
+            f"{len(bad)} inventory row(s) have snapshots_seen longer than the distinct "
+            f"snapshot count (fan-out bug): {bad[:5]}"
+        )
+    return len(rows)
