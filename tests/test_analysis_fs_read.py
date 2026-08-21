@@ -139,6 +139,25 @@ def test_traversal_denial_message_never_leaks_a_resolved_path_outside_root(root)
         assert str(root.parent) not in str(exc)
 
 
+def test_absolute_outside_path_denial_message_never_leaks_it(root, caplog):
+    # D28 verifier finding: an *already-absolute* outside-root path passed
+    # in directly was echoed back verbatim by _deny, in both the exception
+    # message and the "deny" log line - the caller-supplied `path` string
+    # was never sanitised, only the resolved path was considered.
+    outside = root.parent / "outside_secret.txt"
+    with caplog.at_level(logging.WARNING, logger="analysis.fs_read"):
+        try:
+            fs_read.read_file(str(outside), root=root)
+            assert False, "expected AccessDenied"
+        except fs_read.AccessDenied as exc:
+            assert str(outside) not in str(exc)
+            assert str(root.parent) not in str(exc)
+    deny_lines = [r for r in caplog.records if "deny" in r.message]
+    assert len(deny_lines) == 1
+    assert str(outside) not in deny_lines[0].message
+    assert str(root.parent) not in deny_lines[0].message
+
+
 def test_large_file_read_is_bounded_by_the_cap(root, monkeypatch):
     big = root / "big.bin"
     big.write_bytes(b"a" * (fs_read.READ_CAP + 1000))
