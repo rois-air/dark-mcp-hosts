@@ -454,6 +454,61 @@ Neither blocks this branch; both improve it when they land.
 
 ---
 
+## D35 — five spec conflicts, decided
+
+D21 shipped five places where the prd, the mockup and the rendered code disagreed and an
+implementer had silently picked one side. Each is a decision now, not a guess:
+
+1. **The counts-not-rates caveat's own worked example.** D08 requires the caveat to cite
+   "MCP_OPEN is 32% of the host arm against 43% of the registry arm"; the acceptance
+   criterion separately requires no percentage anywhere in the funnel. Those are not
+   actually in tension — 32%/43% are per-arm rates, never pooled across arms — but the
+   implementation resolved the tension by banning every `%` outright, which satisfied the
+   letter of the ban and deleted the evidence the caveat exists to carry. Fixed: the caveat
+   now renders a **computed** per-arm `MCP_OPEN` rate (`funnel.mcp_open_rate_by_arm`, over
+   `inventory_derived` — never the raw `state` table, which D18's own guard forbids
+   `render_body` from scanning directly), picking the highest- and lowest-rate loaded arms
+   so the sentence reads differently on a different snapshot set, exactly as the real
+   32/43 pair does. The guard (`funnel._assert_no_pooled_percentage`) was narrowed from "no
+   `%` anywhere" to "no `%` outside the named per-arm/per-run patterns" — it still raises on
+   an actual pooled rate.
+2. **The fifth takeover state.** The mockup renders `not dark` for three live-host rows;
+   D09's own prose enumerated four states and the code matched the prd, so every live host
+   with no stage-4 verdict read `never checked` — telling the reader the pipeline had
+   skipped it, when it was correctly never in scope (38,619 rows on the real census). Fixed:
+   `not_dark` is a fifth `takeover_code`, gated on the **wide** dark definition
+   (`NO_DNS`/`DANGLING_CNAME`/`DEAD_A_RECORD` — the same list `retractions.py` reads
+   `verdicts.resolution_status` against, because that is the actual subset stage 4 ever
+   judges), not the funnel's narrow one — a host that is wide-dark but not narrow-dark
+   (`DEAD_A_RECORD`) still carries its real verdict rather than being swallowed into
+   `not_dark`. D09's requirement text is amended to name five states.
+3. **The diff card's heading.** The mockup's own sketch reads "N targets changed state ...
+   but only M of them are comparable at all" — asserting, for the full N, exactly the claim
+   the comparability gate exists to withhold. The tfoot label ("Seen in both runs, state
+   differs") was already honest; the heading was not. Fixed: the heading now says N targets
+   **show a different `mcp_state`**, and only M of them are comparable — a factual claim
+   (states differ) is never conflated with a judged one (states changed). D12's requirement
+   text is amended: match the mockup's structure and column set, not its heading's literal
+   wording.
+4. **The per-source breakdown.** `runs.py`'s per-run funnel prints each source's target
+   count joined by `·`, which reads as a partition of that run's total — it isn't one: a
+   name listed by more than one source counts once per source, and on the real census the
+   registry arm's sources sum to 13,953 against a stated 9,764 targets. Fixed: the line now
+   says outright that it is "not a partition — a target may be listed by more than one",
+   and prints the sum beside the run's own target total, so the gap is a number on the page
+   rather than a fact a reader has to already know.
+5. **The drill footer's percentage total.** The mockup's sketch hardcodes a tfoot `100%`
+   that doesn't even match its own rounded per-row percentages (they sum to 99.9, not
+   100.0). The shipped renderer (`cards.py`'s `PartitionSpec` tfoot) never grew a
+   percentage-total cell in the first place — it sums only the `targets` column — so there
+   is no hardcoded literal to fix. Decision: **omit**, one of the two options this story's
+   own requirement offered ("compute the percentage total and show the rounding, or omit
+   the 100%"). Computing a true rounded sum was rejected as an unrequested addition to a
+   footer that already reports the one number (`Total`) the partition guard exists to
+   check.
+
+---
+
 ## Stories
 
 `analysis/` on `main` currently holds only `hosting.py` and `censys_seed.py` —

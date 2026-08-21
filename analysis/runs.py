@@ -260,8 +260,20 @@ def _per_run_funnel_html(conn, run):
     snapshot = run["snapshot"]
     confidence, access, total = per_run_bands(conn, snapshot)
     if run["source_counts"]:
-        sources = " &middot; ".join(
+        # D35: this is NOT a partition of `total` - a name listed by more
+        # than one source (e.g. two registries surveying the same server)
+        # counts once per source here, so the breakdown can sum higher than
+        # the run's own target count (measured on the real census: the
+        # registry arm's sources sum to 13,953 against a stated 9,764
+        # targets). Printing the sum beside the total is what keeps a reader
+        # from reading this list as a partition.
+        parts = " &middot; ".join(
             f"{_e(k)}: {v}" for k, v in sorted(run["source_counts"].items())
+        )
+        sources_sum = sum(run["source_counts"].values())
+        sources = (
+            f"Sources (not a partition — a target may be listed by more than "
+            f"one): {parts}, summing to {sources_sum} against {total} targets"
         )
     else:
         sources = "no per-source breakdown recorded on this manifest"

@@ -71,6 +71,27 @@ def test_manifest_lacking_source_counts_and_code_commit_renders_absence_not_an_e
     assert legacy["targets"] == 1
 
 
+# --- D35: the per-source breakdown is not a partition, and must say so -------
+
+def test_source_breakdown_states_it_is_not_a_partition_and_shows_the_sum(conn):
+    run = next(r for r in runs.list_runs(conn) if r["snapshot"] == "analysis_snapshot")
+    # This fixture's own sources happen to sum exactly to its target count
+    # (12 == 12) - overridden here with an overlapping breakdown (16 > 12)
+    # to exercise the real-world shape (a name listed by more than one
+    # source), which the committed fixture doesn't carry.
+    overcounted = {**run, "source_counts": {"censys": 8, "shodan": 8}}
+    html = runs._per_run_funnel_html(conn, overcounted)
+    assert "not a partition" in html
+    assert "summing to 16" in html
+    assert "against 12 targets" in html
+
+
+def test_source_breakdown_absent_case_is_unchanged(conn):
+    run = next(r for r in runs.list_runs(conn) if r["snapshot"] == "analysis_snapshot_d11_legacy")
+    html = runs._per_run_funnel_html(conn, run)
+    assert "no per-source breakdown recorded on this manifest" in html
+
+
 # --- overlap matrix: diagonal = row count, off-diagonal = true intersection ---
 
 def test_overlap_matrix_diagonal_equals_each_runs_row_count(conn):
@@ -177,6 +198,18 @@ def test_drilldown_body_renders_code_commit_and_a_percentage_column(conn):
     assert "0" * 40 in body
     assert "% of run" in body
     assert "41.7%" in body  # 5 of 12 NOT_MCP_UNVERIFIED
+
+
+def test_drill_state_tfoot_carries_no_hardcoded_percentage_total(conn):
+    # D35: the mockup's own sketch hardcodes a tfoot "100%" that doesn't even
+    # match its own rounded per-row percentages (they sum to 99.9, not
+    # 100.0). This renderer omits a percentage-total cell entirely rather
+    # than print a literal that can drift from what the rows actually sum
+    # to - one of the two options D35 itself offers ("compute... or omit").
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    tfoot = body[body.index("<tfoot>"):body.index("</tfoot>")]
+    assert "%" not in tfoot
+    assert "Total" in tfoot
 
 
 def test_drilldown_body_renders_absent_code_commit_honestly(conn):

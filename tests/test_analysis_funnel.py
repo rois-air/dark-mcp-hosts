@@ -190,32 +190,55 @@ def test_top_caveat_reads_as_counts_never_rates(conn):
 
 
 def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
+    # D35: the top caveat now carries its OWN worked example (a named
+    # per-arm MCP_OPEN rate, computed from this fixture set's loaded arms) -
+    # so a blanket "no '%' at all" assertion is exactly the over-broad guard
+    # D35 exists to fix. What must never appear is a POOLED cross-arm rate;
+    # the two percentages that do render are the caveat's per-arm example.
     body = funnel.render_body(conn, watch_dir=None)
-    # Scoped to the D08 stage card (seed -> confidence -> access -> dark ->
-    # takeoverable) only - the D21 "What this census found" section that
-    # follows it carries its own SQL in a <details> block, and a LIKE '%...'
-    # wildcard there is query syntax, not a rendered rate. No watch data is
-    # wired in this call, so a stray '%' in the stage card itself could only
-    # be a pooled rate.
     stage_card = body.split('id="funnel-findings"')[0]
-    assert "%" not in stage_card
+    assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
+    assert stage_card.count("%") == 2
 
 
 def test_no_pooled_percentage_even_with_the_percent_emitting_stage_present(conn):
-    # D34: watch_dir=None is, by construction, the ONLY configuration where
-    # the takeoverable rung - the sole path anywhere in this module that
-    # ever emits '%' - is absent (it renders "Coverage: UNKNOWN" instead).
-    # The test above therefore could never fail for the configuration this
-    # deployment actually ships with. This one wires in the fixture watch
-    # dir so the %-emitting path runs, and allows only the two named
-    # coverage figures (single-run RDAP coverage, never a pooled rate) - a
-    # pooled percentage introduced anywhere else in the stage card must
+    # D34/D35: watch_dir=WATCH_DIR additionally wires in the takeoverable
+    # rung's own coverage percentage (D14) - the caveat's per-arm example
+    # (2 '%') plus the coverage figures (2 '%') is the full, named-only set;
+    # a pooled percentage introduced anywhere else in the stage card must
     # still fail this test.
     body = funnel.render_body(conn, watch_dir=WATCH_DIR)
     stage_card = body.split('id="funnel-findings"')[0]
+    assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
     assert "RDAP has run on 2 of 21 names — 9.5%" in stage_card
     assert "For 90.5% of this inventory" in stage_card
-    assert stage_card.count("%") == 2
+    assert stage_card.count("%") == 4
+
+
+def test_pooled_percentage_guard_raises_on_a_rogue_pooled_rate():
+    # The guard itself, exercised directly against a synthetic snippet that
+    # contains none of the named per-arm/per-run patterns - proof the
+    # narrowed guard still catches the thing it exists to catch, not just
+    # the two patterns it was narrowed to permit.
+    with pytest.raises(funnel.FunnelPooledPercentageError):
+        funnel._assert_no_pooled_percentage(
+            '<div class="caveat">MCP_OPEN is 38% of everything probed.</div>'
+        )
+
+
+def test_pooled_percentage_guard_permits_the_named_patterns():
+    funnel._assert_no_pooled_percentage(
+        "MCP_OPEN is 32.0% of the host arm against 43.0% of the registry arm. "
+        "RDAP has run on 2 of 21 names — 9.5%. For 90.5% of this inventory there "
+        "is no registration data at all."
+    )
+
+
+def test_mcp_open_rate_by_arm_is_computed_not_literal(conn):
+    rates = {arm: pct for arm, _open, _total, pct in funnel.mcp_open_rate_by_arm(conn)}
+    assert rates["registry"] == 57.1
+    assert rates["shodan"] == 0.0
+    assert rates["censys_web"] == 33.3
 
 
 def test_seed_stage_shows_both_grains(conn):

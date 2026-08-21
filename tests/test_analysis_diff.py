@@ -92,12 +92,23 @@ def test_render_diff_card_names_both_buckets_and_reasons(conn):
         "1111111111111111111111111111111111111111",
         "2222222222222222222222222222222222222222",
     )
-    assert "3 targets changed state" in html
+    assert "3 targets show a different mcp_state" in html
     assert "only 1 of them are comparable" in html
     assert "PROBE_DID_NOT_LAND" in html
     assert "NO_SHARED_PATH" in html
     assert "1111111111111111111111111111111111111111" in html
     assert "2222222222222222222222222222222222222222" in html
+
+
+def test_heading_never_asserts_that_all_state_differing_targets_changed(conn):
+    # D35: the heading states that mcp_state DIFFERS and that a subset is
+    # comparable - it must never claim the full count "changed state",
+    # which is exactly the claim the comparability gate exists to withhold
+    # for the 2 non-comparable targets in this fixture pair.
+    html = diff.render_diff_card_html(conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b")
+    heading = html[html.index("<h3>"):html.index("</h3>")]
+    assert "changed state" not in heading
+    assert "show a different mcp_state" in heading
     assert "candidate for real change" in html
 
 
@@ -109,12 +120,12 @@ def test_render_diff_card_names_absent_commit_when_missing(conn):
 def test_render_diff_cards_html_skips_pairs_with_no_shared_targets(conn):
     html = diff.render_diff_cards_html(conn)
     # exactly one pair shares targets in this fixture set
-    assert html.count("targets changed state") == 1
+    assert html.count("targets show a different mcp_state") == 1
 
 
 def test_render_runs_body_includes_the_diff_card(conn):
     body = runs.render_runs_body(conn)
-    assert "targets changed state" in body
+    assert "targets show a different mcp_state" in body
     assert "candidate for real change" in body
 
 
@@ -163,7 +174,7 @@ def test_render_diff_cards_html_calls_the_path_lookup_once_per_snapshot():
         html_out = diff.render_diff_cards_html(conn)
     finally:
         conn.close()
-    assert html_out.count("targets changed state") == 3  # all 3 pairs are comparable/changed
+    assert html_out.count("targets show a different mcp_state") == 3  # all 3 pairs are comparable/changed
     snapshots_queried = [p[0] for p in conn.http_paths_calls]
     assert len(conn.http_paths_calls) == 3  # once per snapshot, not once per pair (would be 6)
     assert sorted(snapshots_queried) == ["s1", "s2", "s3"]

@@ -6,10 +6,16 @@ runs are near-disjoint populations selected by different rules, not repeated
 measurements of one population, so a pooled percentage (e.g. "MCP_OPEN is
 32% of the host arm and 43% of the registry arm") is a weighted average of
 the selection rules that moves when the next arm freezes. Nothing rendered
-here is a rate; every number is a count, and a test scans this module's own
-stages for a literal '%' to enforce it (the takeoverable rung is D14's own
-output and carries its own already-verified coverage percentage, which is
-a single coverage statistic, never a pooled rate).
+here is a POOLED rate; every cross-arm number is a count. That caveat's own
+worked example - a NAMED per-arm rate, computed from whatever arms are
+actually loaded, never the literal 32/43 - is the one percentage this stage
+card is allowed to carry on its own account (D35: an earlier version banned
+every '%' outright, which enforced the rule but also deleted the evidence
+for it). `_assert_no_pooled_percentage` is the enforcement: it strips every
+occurrence matching a named per-arm or single-run pattern and raises if a
+'%' survives - the takeoverable rung's own already-verified coverage
+percentage (D14) is the other pattern it recognises, since that too is a
+single coverage statistic, never a pooled rate.
 
 mcp_confidence and access are two independent axes (see derive.py) - access
 is rendered as its own stage, explicitly labelled "a separate axis, not a
@@ -33,6 +39,7 @@ connection given, no network.
 """
 import html as html_lib
 import os
+import re
 
 from . import cards, derivations, inventory, watch_reader
 
@@ -203,15 +210,81 @@ def field_disagreement_stage(conn):
     return {row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in card.rows}
 
 
+MCP_OPEN_RATE_BY_ARM_SQL = (
+    "SELECT arm, sum(CASE WHEN mcp_state = 'MCP_OPEN' THEN 1 ELSE 0 END), count(*) "
+    "FROM inventory_derived GROUP BY arm"
+)
+
+
+def mcp_open_rate_by_arm(conn):
+    """[(arm, open_count, total, pct)] over each LOADED arm's targets in the
+    materialised, deduplicated union (`inventory_derived` - never the raw
+    `state` table: D18's own guard forbids `render_body` from scanning a
+    base table directly) - a NAMED per-arm rate, never pooled across arms.
+    This is the top caveat's own worked example (D35): DASHBOARD.md measured
+    32% for the host arm against 43% for the registry arm on the real
+    census, but that is a fact about which arms happen to be loaded, not a
+    literal to print - on a different snapshot set this reads differently,
+    which is exactly what the caveat is warning about."""
+    rows = conn.execute(MCP_OPEN_RATE_BY_ARM_SQL).fetchall()
+    return [
+        (arm, open_count, total, round(100 * open_count / total, 1) if total else 0.0)
+        for arm, open_count, total in rows
+    ]
+
+
+def _mcp_open_rate_example_html(conn):
+    rates = [r for r in mcp_open_rate_by_arm(conn) if r[2] > 0]
+    if not rates:
+        return ""
+    if len(rates) == 1:
+        arm, _open, _total, pct = rates[0]
+        return f' <b>MCP_OPEN is {pct}% of the {_e(arm)} arm.</b>'
+    highest = max(rates, key=lambda r: r[3])
+    lowest = min(rates, key=lambda r: r[3])
+    return (
+        f' <b>MCP_OPEN is {highest[3]}% of the {_e(highest[0])} arm against '
+        f'{lowest[3]}% of the {_e(lowest[0])} arm.</b>'
+    )
+
+
+class FunnelPooledPercentageError(Exception):
+    """A '%' rendered in the funnel stage card that isn't one of the named
+    per-arm or single-run rates DASHBOARD.md permits - every other
+    percentage on this screen would be a pooled cross-arm rate."""
+
+
+# D35: named, single-arm or single-run rates only - the two D14 coverage
+# patterns (already-verified, never pooled) and the caveat's own per-arm
+# MCP_OPEN example above. Anything else matching '%' is a pooled rate this
+# screen must never render.
+_ALLOWED_PCT_PATTERNS = (
+    re.compile(r"[\d.]+% of the [^<]+? arm"),
+    re.compile(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%"),
+    re.compile(r"For [\d.]+% of this inventory"),
+)
+
+
+def _assert_no_pooled_percentage(stage_html):
+    remaining = stage_html
+    for pattern in _ALLOWED_PCT_PATTERNS:
+        remaining = pattern.sub("", remaining)
+    if "%" in remaining:
+        raise FunnelPooledPercentageError(
+            "a '%' rendered in the funnel stage card outside the named per-arm/"
+            f"per-run rates this screen allows: ...{remaining[max(remaining.index('%') - 40, 0):remaining.index('%') + 10]}..."
+        )
+
+
 # --- rendering ---------------------------------------------------------------
 
 _TOP_CAVEAT = (
     "<b>Read as counts, never as rates.</b> These runs are near-disjoint "
     "populations selected by different rules, not repeated measurements of "
     "one population - a pooled percentage would be a weighted average of "
-    "the selection rules that moves every time the next arm freezes. And a "
-    "probe target is not a server: some arms are IP-keyed while others are "
-    "hostname-keyed, so one physical machine can be counted under two "
+    "the selection rules that moves every time the next arm freezes.{example} "
+    "And a probe target is not a server: some arms are IP-keyed while others "
+    "are hostname-keyed, so one physical machine can be counted under two "
     "target ids."
 )
 
@@ -388,12 +461,14 @@ def render_body(conn, watch_dir=None, provenance=None):
         "<details><summary>show the query</summary><pre>"
         f"{_e(HEADER_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
-        f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)}"
+        f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)}"
         "</pre></details>"
     )
 
+    top_caveat = _TOP_CAVEAT.format(example=_mcp_open_rate_example_html(conn))
+
     body = cards.render_raw_card(
-        f'<div class="caveat">{_TOP_CAVEAT}</div>'
+        f'<div class="caveat">{top_caveat}</div>'
         + _stage_html("Seeded & probed", "every target any run reached", seed_val)
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
         + _stage_html("Access", "a separate axis, not a rung", access_val)
@@ -401,6 +476,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         + _takeoverable_stage_html(conn, watch_dir, provenance)
         + query_details
     )
+    _assert_no_pooled_percentage(body)
 
     funnel_section = (
         '<section id="funnel"><h2>The funnel '

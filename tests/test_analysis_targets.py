@@ -246,9 +246,9 @@ def test_provenance_real_value_never_returns_an_absent_row(conn):
     assert rows[0]["host"] == "dark1.example"
 
 
-# --- takeover cell: four states, never blank ----------------------------------
+# --- takeover cell: five states, never blank -----------------------------------
 
-def test_every_takeover_cell_is_one_of_the_four_named_states(conn):
+def test_every_takeover_cell_is_one_of_the_five_named_states(conn):
     rows, _ = targets.query_targets(conn, {}, now=NOW)
     for row in rows:
         cell = targets.takeover_cell(row["takeover_code"])
@@ -273,10 +273,50 @@ def test_dark_not_takeoverable_row_reads_judged_not_takeoverable(conn):
     assert targets.takeover_cell(row["takeover_code"]) == "judged, not takeoverable"
 
 
-def test_never_dark_row_reads_never_checked(conn):
+def test_wide_dark_row_with_a_verdict_still_reads_its_verdict_not_not_dark(conn):
+    # dead1.example is DEAD_A_RECORD - wide-dark (in scope for stage 4) but
+    # not narrow-dark. It DOES carry a verdict (takeoverable=False). This is
+    # the case that would break if 'not dark' were gated on the funnel's
+    # NARROW dark definition instead of the WIDE one stage 4 actually uses:
+    # a judged host would wrongly read 'not dark', hiding a real verdict.
+    rows, _ = targets.query_targets(conn, {}, now=NOW)
+    row = next(r for r in rows if r["host"] == "dead1.example")
+    assert targets.takeover_cell(row["takeover_code"]) == "judged, not takeoverable"
+
+
+def test_live_non_dark_row_reads_not_dark_never_checked_is_reserved_for_dark_hosts(conn):
+    # D35: multi.example is ALIVE_MCP - live, never dark under any
+    # definition - and was never sent to stage 4 at all. Before this fix it
+    # read 'never checked', which told the reader the pipeline had skipped
+    # it rather than that it was correctly out of scope (38,619 rows
+    # misclassified this way on the real census).
     rows, _ = targets.query_targets(conn, {}, now=NOW)
     row = next(r for r in rows if r["host"] == "multi.example")
-    assert targets.takeover_cell(row["takeover_code"]) == "never checked"
+    assert targets.takeover_cell(row["takeover_code"]) == "not dark"
+
+
+def test_takeover_case_sql_distinguishes_all_five_states_directly():
+    # The CASE expression itself, exercised in isolation against every
+    # branch it can take - independent of any committed fixture, so this
+    # keeps testing all five branches even if a fixture never happens to
+    # carry a 'wide-dark, no verdict yet' row (this repo's committed D09
+    # fixture doesn't: every wide-dark row in it already has a verdict).
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (kind TEXT, resolution_status TEXT, verdict_takeoverable INTEGER)")
+    db.executemany(
+        "INSERT INTO t VALUES (?, ?, ?)",
+        [
+            ("ip", "ALIVE_MCP", None),        # ip_na, regardless of anything else
+            ("name", "ALIVE_MCP", None),      # not_dark: live, no verdict
+            ("name", "NO_DNS", None),         # never_checked: dark, no verdict yet
+            ("name", "DANGLING_CNAME", 1),    # takeoverable
+            ("name", "DEAD_A_RECORD", 0),     # not_takeoverable: wide-dark, judged
+        ],
+    )
+    codes = [
+        r[0] for r in db.execute(f"SELECT {targets._TAKEOVER_CASE_SQL} FROM t").fetchall()
+    ]
+    assert codes == ["ip_na", "not_dark", "never_checked", "takeoverable", "not_takeoverable"]
 
 
 # --- NULL last_seen_live always shows its reason ------------------------------

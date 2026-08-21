@@ -36,11 +36,20 @@ TAKEOVER_LABELS = {
     "takeoverable": "takeoverable",
     "not_takeoverable": "judged, not takeoverable",
     "never_checked": "never checked",
+    "not_dark": "not dark",
     "ip_na": "n/a - kind=ip",
 }
 
+# D35: a live host was never in scope for a takeover verdict at all - stage 4
+# only ever judges the WIDE-dark subset (NO_DNS / DANGLING_CNAME /
+# DEAD_A_RECORD, the same list retractions.py reads verdicts.resolution_status
+# against), so that is the boundary used here too. Before this fix, any live
+# host with no verdict row read 'never checked', which told the reader the
+# pipeline had skipped it rather than that it was correctly out of scope -
+# on the real census this misclassified 38,619 rows.
 _TAKEOVER_CASE_SQL = """CASE
     WHEN kind = 'ip' THEN 'ip_na'
+    WHEN resolution_status NOT IN ('NO_DNS', 'DANGLING_CNAME', 'DEAD_A_RECORD') THEN 'not_dark'
     WHEN verdict_takeoverable IS NULL THEN 'never_checked'
     WHEN verdict_takeoverable = 1 THEN 'takeoverable'
     ELSE 'not_takeoverable'
