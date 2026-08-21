@@ -389,6 +389,15 @@ while the envelope itself is fine. Extract defensively.
 Cost floor: a trivial call measured at **$0.08**, driven by ~37k tokens of cached
 system-prompt overhead per invocation. Every chat turn carries it.
 
+**D28 decision: `snapshots/` stays out of scope for `fs_read`.** It is a symlink
+to `/data/dev/dark-mcp-hosts/snapshots` — a sibling repo's tree, not this repo's.
+`resolve()` already refuses it correctly (it resolves outside `REPO_ROOT`), and
+that refusal is not weakened: admitting a second root would let the chat splice
+a foreign project's files into an off-box `claude -p` call, for a `MANIFEST.json`
+/ `SHA256SUMS` / `RUN-*.md` provenance need that is real but not urgent enough to
+widen the read boundary. A future story can add snapshots' checksummed manifests
+as an explicit, narrowly-scoped second root if that need becomes pressing.
+
 ---
 
 ## Boundaries — do not violate these to make a story pass

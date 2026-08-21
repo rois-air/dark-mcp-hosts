@@ -1,7 +1,8 @@
-"""D16: the chat's read-only repo file tool. Every test builds its own
+"""D16/D28: the chat's read-only repo file tool. Every test builds its own
 tiny fake repo root under tmp_path - never touches the real repo tree -
 so a rogue path can't accidentally reach outside the test sandbox.
 """
+import logging
 import os
 
 import pytest
@@ -63,12 +64,134 @@ def test_missing_file_is_denied_not_a_traceback(root):
         fs_read.read_file("analysis/does_not_exist.py", root=root)
 
 
+def test_missing_file_denial_says_refused_not_no_such_file(root):
+    try:
+        fs_read.read_file("analysis/does_not_exist.py", root=root)
+    except fs_read.AccessDenied as exc:
+        assert "No such file" not in str(exc)
+        assert "refused" in str(exc)
+
+
 def test_reading_analysis_classify_py_in_the_real_repo_succeeds():
     # The D16 acceptance criterion names this exact file - exercised
     # against the real repo root (no injected `root`), not a fixture.
     content, truncated = fs_read.read_file("analysis/classify.py")
     assert "def " in content
     assert truncated in (True, False)
+
+
+def test_hard_link_to_env_is_denied(root):
+    link = root / "hard.txt"
+    os.link(root / ".env", link)
+    with pytest.raises(fs_read.AccessDenied):
+        fs_read.read_file("hard.txt", root=root)
+
+
+def test_hard_link_to_non_env_file_is_denied(root):
+    link = root / "hard_classify.py"
+    os.link(root / "analysis" / "classify.py", link)
+    with pytest.raises(fs_read.AccessDenied):
+        fs_read.read_file("hard_classify.py", root=root)
+
+
+@pytest.mark.parametrize("rel_path,content", [
+    (".ENV", "SECRET=upper\n"),
+    (".envrc", "export TOKEN=1\n"),
+    (".env.d/f.txt", "SECRET=nested\n"),
+])
+def test_env_variants_denied(root, rel_path, content):
+    target = root / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content)
+    with pytest.raises(fs_read.AccessDenied):
+        fs_read.read_file(rel_path, root=root)
+
+
+@pytest.mark.parametrize("rel_path", [
+    "analysis-db/census.sqlite",
+    "data/seed.json",
+    "out/candidates.json",
+    ".git/config",
+])
+def test_denied_directories_refused(root, rel_path):
+    target = root / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("irrelevant\n")
+    with pytest.raises(fs_read.AccessDenied):
+        fs_read.read_file(rel_path, root=root)
+
+
+def test_null_byte_path_is_denied_not_a_traceback(root):
+    with pytest.raises(fs_read.AccessDenied):
+        fs_read.read_file("analysis/classify.py\x00.txt", root=root)
+
+
+def test_absolute_path_outside_root_is_denied(root):
+    outside = root.parent / "outside_secret.txt"
+    with pytest.raises(fs_read.AccessDenied):
+        fs_read.read_file(str(outside), root=root)
+
+
+def test_traversal_denial_message_never_leaks_a_resolved_path_outside_root(root):
+    try:
+        fs_read.read_file("../outside_secret.txt", root=root)
+    except fs_read.AccessDenied as exc:
+        assert str(root.parent) not in str(exc)
+
+
+def test_large_file_read_is_bounded_by_the_cap(root, monkeypatch):
+    big = root / "big.bin"
+    big.write_bytes(b"a" * (fs_read.READ_CAP + 1000))
+    os.truncate(big, 1300 * 1024 * 1024)  # sparsely extend to ~1.3 GB
+
+    read_sizes = []
+    real_open = open
+
+    def spy_open(file, mode="r", *args, **kwargs):
+        fh = real_open(file, mode, *args, **kwargs)
+        if "b" in mode:
+            real_read = fh.read
+
+            def read(n=-1):
+                read_sizes.append(n)
+                return real_read(n)
+
+            fh.read = read
+        return fh
+
+    monkeypatch.setattr("builtins.open", spy_open)
+    content, truncated = fs_read.read_file("big.bin", root=root)
+
+    assert truncated is True
+    assert read_sizes
+    assert all(n <= fs_read.READ_CAP + 1 for n in read_sizes if n and n > 0)
+
+
+def test_successful_read_emits_one_log_line(root, caplog):
+    with caplog.at_level(logging.INFO, logger="analysis.fs_read"):
+        fs_read.read_file("analysis/classify.py", root=root)
+    allow_lines = [r for r in caplog.records if "allow" in r.message]
+    assert len(allow_lines) == 1
+    assert "analysis/classify.py" in allow_lines[0].message
+
+
+def test_denial_emits_one_log_line(root, caplog):
+    with caplog.at_level(logging.INFO, logger="analysis.fs_read"):
+        with pytest.raises(fs_read.AccessDenied):
+            fs_read.read_file(".env", root=root)
+    deny_lines = [r for r in caplog.records if "deny" in r.message]
+    assert len(deny_lines) == 1
+
+
+def test_snapshots_symlink_is_out_of_scope():
+    # D28: snapshots/ is a symlink to a sibling repo's tree, outside this
+    # repo's audit boundary - decided out of scope, recorded in
+    # DASHBOARD.md, and resolve() correctly refuses it like any other
+    # symlink-out. Exercised against the real repo root deliberately.
+    with pytest.raises(fs_read.AccessDenied):
+        fs_read.read_file(
+            "snapshots/2026-08-13-shodan-censys-18085/MANIFEST.json"
+        )
 
 
 def test_no_network_at_import(monkeypatch):
