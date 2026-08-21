@@ -285,3 +285,54 @@ FROM inventory
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)
+
+
+def dark_field_disagreement(conn):
+    """D22: `resolution_status` and `dark_hosts` (the per-alias
+    `host_dark_reason` list s3_classify.py writes) disagree on which names
+    are dark. `resolution_status` is the funnel's headline (the conservative
+    reading); this reports the contradiction rather than switching to
+    `dark_hosts` - a recorded audit recommended that switch and it was
+    verified wrong, because some rows are impossible under `dark_hosts`: the
+    same record's own `liveness`/`mcp_state` say it completed an HTTP_OK MCP
+    handshake while `dark_hosts` claims the host has no DNS record at all. A
+    name cannot both resolve for a TLS handshake and have none, so those
+    rows are counted separately rather than adjudicated either way.
+
+    Reads only whether a host's OWN entry in its OWN `dark_hosts` array (not
+    any alias/CNAME-target entry) carries NO_DNS/DANGLING_CNAME - the same
+    two reasons `resolution_status`'s narrow reading uses, so the two counts
+    are comparable on the same population of reasons. `json_valid` guards
+    every element read: some pre-D22 fixtures store `dark_hosts` as a flat
+    list of hostnames rather than `{host, reason}` objects, and that shape
+    reads as "no self-entry" here rather than a query error."""
+    query = """
+WITH per_host AS (
+    SELECT
+        host, liveness, mcp_state,
+        resolution_status IN ('NO_DNS', 'DANGLING_CNAME') AS by_resolution_status,
+        EXISTS (
+            SELECT 1 FROM json_each(dark_hosts) je
+            WHERE CASE WHEN json_valid(je.value) THEN
+                json_extract(je.value, '$.host') = inventory.host
+                AND json_extract(je.value, '$.reason') IN ('NO_DNS', 'DANGLING_CNAME')
+                ELSE 0 END
+        ) AS by_host_dark_reason
+    FROM inventory
+)
+SELECT 'resolution_status' AS field, count(DISTINCT host) AS hostnames, count(*) AS probe_targets
+FROM per_host WHERE by_resolution_status
+UNION ALL
+SELECT 'host_dark_reason', count(DISTINCT host), count(*)
+FROM per_host WHERE by_host_dark_reason
+UNION ALL
+SELECT 'disagreement', count(DISTINCT host), count(*)
+FROM per_host WHERE by_resolution_status != by_host_dark_reason
+UNION ALL
+SELECT 'impossible_handshake_marked_dark', count(DISTINCT host), count(*)
+FROM per_host
+WHERE by_host_dark_reason AND NOT by_resolution_status
+  AND liveness = 'HTTP_OK' AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED')
+""".strip()
+    columns, rows = _run(conn, query)
+    return Card(columns, rows, query)

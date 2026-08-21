@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D22 dark field disagreement synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "shodan": 5
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 5
+  },
+  "snapshot": "analysis_snapshot_d22_extra",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-21",
+  "why": "Synthetic fixture for the dark-rung field disagreement (D22) - resolution_status vs dark_hosts/host_dark_reason, including the impossible handshake-while-dark case."
+}

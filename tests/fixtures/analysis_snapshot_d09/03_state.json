@@ -107,7 +107,10 @@
   {
     "cors_scope": null,
     "dark_hosts": [
-      "dark1.example"
+      {
+        "host": "dark1.example",
+        "reason": "NO_DNS"
+      }
     ],
     "evidence": {
       "reason": "fixture"
@@ -130,7 +133,10 @@
   {
     "cors_scope": null,
     "dark_hosts": [
-      "dark2.example"
+      {
+        "host": "dark2.example",
+        "reason": "DANGLING_CNAME"
+      }
     ],
     "evidence": {
       "reason": "fixture"

@@ -18,6 +18,7 @@ FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registr
 FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_D09 = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
 FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
+FIXTURE_D22 = os.path.join(HERE, "fixtures", "analysis_snapshot_d22_extra")
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
 
 
@@ -121,6 +122,59 @@ def test_dark_stage_narrow_and_wide(conn):
     dark = funnel.dark_stage(conn)
     assert dark["narrow"] == {"hostnames": 3, "probe_targets": 3}
     assert dark["wide"] == {"hostnames": 5, "probe_targets": 5}
+
+
+# --- D22: resolution_status vs host_dark_reason disagree, report it, don't pick --
+
+def test_field_disagreement_stage_names_each_field(conn):
+    disagreement = funnel.field_disagreement_stage(conn)
+    assert disagreement["resolution_status"] == {"hostnames": 3, "probe_targets": 3}
+    assert disagreement["host_dark_reason"] == {"hostnames": 2, "probe_targets": 2}
+    assert disagreement["disagreement"] == {"hostnames": 1, "probe_targets": 1}
+    assert disagreement["impossible_handshake_marked_dark"] == {"hostnames": 0, "probe_targets": 0}
+
+
+def test_dark_rung_renders_both_fields_by_name_and_the_gap(conn):
+    body = funnel.render_body(conn)
+    assert "<code>resolution_status</code>" in body
+    assert "<code>dark_hosts</code>" in body
+    assert "<code>host_dark_reason</code>" in body
+    assert "3 hostnames</b> dark" in body  # resolution_status count, named
+    assert "<b>2</b>" in body  # host_dark_reason count
+    assert "<b>1 hostnames</b>" in body  # disagreement count
+    assert "<b>0 are impossible</b>" in body  # impossible count on this fixture set
+
+
+def test_dark_rung_query_details_carries_both_definitions_and_reproduces(conn, db_path):
+    dark_card = derivations.dark_definitions(conn)
+    disagreement_card = derivations.dark_field_disagreement(conn)
+    body = funnel.render_body(conn)
+    sql_blocks = [html.unescape(s) for s in _extract_sql_blocks(body)]
+    joined = "\n".join(sql_blocks)
+    assert dark_card.sql in joined
+    assert disagreement_card.sql in joined
+
+    for card in (dark_card, disagreement_card):
+        result = sql.run_sql(card.sql, db_path=db_path)
+        assert result.columns == card.columns
+        assert list(result.rows) == list(card.rows)
+
+
+def test_impossible_row_names_the_handshake_and_the_dark_hosts_claim(tmp_path):
+    # A dedicated fixture (analysis_snapshot_d22_extra) carrying the shape of
+    # the real 08-13 example (ascap.mv.technology, kept out of every
+    # committed fixture - all committed hostnames are synthetic): a record
+    # whose own liveness/mcp_state say it completed an HTTP_OK MCP handshake
+    # while its own dark_hosts entry claims the name has no DNS record.
+    path = str(tmp_path / "d22.sqlite")
+    load.load_snapshot(FIXTURE_D22, path)
+    conn = sqlite3.connect(path)
+    try:
+        body = funnel.render_body(conn)
+    finally:
+        conn.close()
+    assert "<b>1 are impossible</b>" in body
+    assert "HTTP_OK" in body and "MCP_AUTH_PROTECTED" in body
 
 
 # --- rendering -------------------------------------------------------------------

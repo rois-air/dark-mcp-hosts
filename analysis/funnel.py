@@ -174,6 +174,16 @@ def dark_stage(conn):
     return {row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in card.rows}
 
 
+def field_disagreement_stage(conn):
+    """D22: {'resolution_status': {...}, 'host_dark_reason': {...},
+    'disagreement': {...}, 'impossible_handshake_marked_dark': {...}} - see
+    derivations.dark_field_disagreement for what each key counts. Not
+    asserted to sum to anything; these are four different readings of the
+    same rows, not a partition."""
+    card = derivations.dark_field_disagreement(conn)
+    return {row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in card.rows}
+
+
 # --- rendering ---------------------------------------------------------------
 
 _TOP_CAVEAT = (
@@ -199,6 +209,24 @@ _DARK_WIDE_GLOSS = (
     '/ {wide_targets} probe targets</b>, but those are services merely down on '
     'domains still registered. Both are shown because one word carrying two '
     'meanings is how a large gap between them travels unnoticed.'
+)
+
+_DARK_FIELD_DISAGREEMENT = (
+    '<b>Two fields disagree on which names are dark, and this rung reports '
+    'that rather than pick a winner.</b> <code>resolution_status</code> '
+    'marks <b>{status_hostnames} hostnames</b> dark - kept as this rung\'s '
+    'headline because it is the conservative reading, not because it has '
+    'been verified correct. A second field, <code>dark_hosts</code> (the '
+    'per-alias <code>host_dark_reason</code> s3_classify.py writes), marks '
+    '<b>{field_hostnames}</b>. The two disagree on <b>{disagree_hostnames} '
+    'hostnames</b>, and of those, <b>{impossible_hostnames} are '
+    'impossible</b> under either reading: the record\'s own '
+    '<code>liveness</code>/<code>mcp_state</code> say it completed an '
+    'HTTP_OK MCP handshake (<code>MCP_OPEN</code> or '
+    '<code>MCP_AUTH_PROTECTED</code>) while <code>dark_hosts</code> claims '
+    'the name has no DNS record at all - a name cannot both resolve for a '
+    'TLS handshake and have none. This layer reports the contradiction; it '
+    'does not adjudicate which upstream field is right.'
 )
 
 _TARGETS_GLOSS = (
@@ -268,9 +296,20 @@ def render_body(conn, watch_dir=None, provenance=None):
     mcp_positive_hostnames = conn.execute(MCP_POSITIVE_HOSTNAMES_SQL).fetchone()[0]
     mcp_positive_targets = conn.execute(MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
     acc_bands = access_bands(conn, mcp_positive_hostnames, mcp_positive_targets)
-    dark = dark_stage(conn)
+    dark_card = derivations.dark_definitions(conn)
+    dark = {row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in dark_card.rows}
     narrow = dark.get("narrow", {"hostnames": 0, "probe_targets": 0})
     wide = dark.get("wide", {"hostnames": 0, "probe_targets": 0})
+
+    disagreement_card = derivations.dark_field_disagreement(conn)
+    disagreement = {
+        row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in disagreement_card.rows
+    }
+    _empty_band = {"hostnames": 0, "probe_targets": 0}
+    disagreement_status = disagreement.get("resolution_status", _empty_band)
+    disagreement_field = disagreement.get("host_dark_reason", _empty_band)
+    disagreement_gap = disagreement.get("disagreement", _empty_band)
+    disagreement_impossible = disagreement.get("impossible_handshake_marked_dark", _empty_band)
 
     seed_val = (
         f'<div class="big">{hostnames} hostnames <small>&middot; {probe_targets} '
@@ -296,12 +335,14 @@ def render_body(conn, watch_dir=None, provenance=None):
         f'<div class="big">{narrow["hostnames"]} hostnames dark <small>&middot; '
         f'{narrow["probe_targets"]} probe targets</small></div>'
         f'<p class="gloss">{_DARK_WIDE_GLOSS.format(wide_hostnames=wide["hostnames"], wide_targets=wide["probe_targets"])}</p>'
+        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT.format(status_hostnames=disagreement_status["hostnames"], field_hostnames=disagreement_field["hostnames"], disagree_hostnames=disagreement_gap["hostnames"], impossible_hostnames=disagreement_impossible["hostnames"])}</div>'
     )
 
     query_details = (
         "<details><summary>show the query</summary><pre>"
         f"{_e(HEADER_SQL)};\n{_e(CONFIDENCE_HOSTNAMES_SQL)};\n"
-        f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOSTNAMES_SQL)};\n{_e(ACCESS_TARGETS_SQL)}"
+        f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOSTNAMES_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
+        f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)}"
         "</pre></details>"
     )
 

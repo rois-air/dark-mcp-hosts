@@ -10,6 +10,7 @@ HERE = os.path.dirname(__file__)
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
 FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_UNTIERED = os.path.join(HERE, "fixtures", "analysis_snapshot_d26_untiered")
+FIXTURE_D22 = os.path.join(HERE, "fixtures", "analysis_snapshot_d22_extra")
 
 
 @pytest.fixture
@@ -152,6 +153,58 @@ def test_dark_definitions_side_by_side(conn, db_path):
     assert by_def["narrow"] == (1, 1)  # dark-narrow.example.com (NO_DNS) only
     assert by_def["wide"] == (2, 2)  # + dark-wide.example.io (DEAD_A_RECORD)
     _assert_reproduces_via_d05(card, db_path)
+
+
+# --- dark_field_disagreement (D22) ----------------------------------------------
+
+@pytest.fixture
+def d22_db_path(tmp_path):
+    path = str(tmp_path / "d22.sqlite")
+    load.load_snapshot(FIXTURE_D22, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        derive.ensure_view(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+@pytest.fixture
+def d22_conn(d22_db_path):
+    c = sqlite3.connect(d22_db_path)
+    yield c
+    c.close()
+
+
+def test_dark_field_disagreement_counts_each_field_and_the_gap(d22_conn, d22_db_path):
+    card = derivations.dark_field_disagreement(d22_conn)
+    assert card.columns == ["field", "hostnames", "probe_targets"]
+    by_field = {row[0]: row[1:] for row in card.rows}
+    # resolution_status: status-only-dark.example, agree-dark.example
+    assert by_field["resolution_status"] == (2, 2)
+    # host_dark_reason: field-only-dark.example, impossible-handshake.example,
+    # agree-dark.example
+    assert by_field["host_dark_reason"] == (3, 3)
+    # disagreement: status-only-dark.example, field-only-dark.example,
+    # impossible-handshake.example - agree-dark.example and agree-alive.example
+    # are excluded, both fields agree on them
+    assert by_field["disagreement"] == (3, 3)
+    # impossible: impossible-handshake.example only - HTTP_OK + MCP_AUTH_PROTECTED
+    # while dark_hosts claims the name has no DNS record at all
+    assert by_field["impossible_handshake_marked_dark"] == (1, 1)
+    _assert_reproduces_via_d05(card, d22_db_path)
+
+
+def test_dark_field_disagreement_only_reads_a_hosts_own_entry(d22_conn):
+    # field-only-dark.example's dark_hosts entry names itself, not some other
+    # alias - the EXISTS check must match on inventory.host, not just "any
+    # entry present".
+    row = d22_conn.execute(
+        "SELECT dark_hosts FROM inventory WHERE host = 'field-only-dark.example'"
+    ).fetchone()
+    assert row[0] == '[{"host": "field-only-dark.example", "reason": "DANGLING_CNAME"}]'
 
 
 # --- drill_state_distribution (D21) ---------------------------------------------
