@@ -9,7 +9,14 @@ Two things are enforced statically, with no live network involved:
      resolution, `claude` subprocess spawning) appear only in the modules
      that own that lane, per CLAUDE.md's bounded footprint: the MCP probe
      (stage 2), at most one GET per dark candidate (stage 4), RDAP
-     (rdap.py), and the injected LLM (stage 5).
+     (rdap.py), the injected LLM (stage 5), and the analysis chat panel's
+     `claude` subprocess (D15/D16 - this layer's one permitted exception to
+     "no network path", per DASHBOARD.md).
+
+D34: this used to scan only darkhosts/, so the entire analysis/ layer - a
+second package added after this guard was written - was never read by it.
+Both packages are scanned from the ONE source list below, so a future
+package needs no separate guard file to be covered.
 """
 import pathlib
 import subprocess
@@ -17,7 +24,8 @@ import re
 
 import pytest
 
-PACKAGE_DIR = pathlib.Path(__file__).resolve().parent.parent / "darkhosts"
+REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
+SOURCE_DIRS = (REPO_DIR / "darkhosts", REPO_DIR / "analysis")
 
 ACTION_VERB_RE = re.compile(
     r"\b(?:register|claim|purchase|provision|buy)[a-zA-Z_]*\s*\(", re.IGNORECASE
@@ -25,7 +33,10 @@ ACTION_VERB_RE = re.compile(
 
 
 def _source_files():
-    return sorted(PACKAGE_DIR.rglob("*.py"))
+    files = []
+    for package_dir in SOURCE_DIRS:
+        files.extend(package_dir.rglob("*.py"))
+    return sorted(f for f in files if "__pycache__" not in f.parts)
 
 
 def _flagged_actions(text):
@@ -45,7 +56,6 @@ def test_no_resource_acquiring_verbs_used_as_actions():
 # reading the repo while buying nothing.
 REAL_ADDRESS_RE = re.compile(
     r"\b[\w.+-]+@(?!example\.(?:com|org|net)\b)(?!\w+\.example\b)[\w.-]+\.[a-z]{2,}\b")
-REPO_DIR = PACKAGE_DIR.parent
 
 
 def test_no_real_contact_address_anywhere_in_the_tree():
@@ -90,16 +100,20 @@ _ALLOWED = {
     # (build_request only constructs the request); confine it like the rest.
     "client.send(": {"s2_probe.py"},
     "resolver.resolve(": {"s2_probe.py", "rdap.py"},
-    "subprocess.run": {"s5_llm.py"},
+    # chat.py: the analysis layer's one permitted exception - the `claude`
+    # subprocess behind D15/D16's chat panel, never a socket of its own.
+    "subprocess.run": {"s5_llm.py", "chat.py"},
 }
+
+
+def _primitive_offenders(primitive, allowed_files, files):
+    return [path.name for path in files
+            if primitive in path.read_text() and path.name not in allowed_files]
 
 
 @pytest.mark.parametrize("primitive,allowed_files", _ALLOWED.items())
 def test_outbound_primitive_confined_to_its_stage(primitive, allowed_files):
-    offenders = []
-    for path in _source_files():
-        if primitive in path.read_text() and path.name not in allowed_files:
-            offenders.append(path.name)
+    offenders = _primitive_offenders(primitive, allowed_files, _source_files())
     assert not offenders, f"{primitive!r} used outside {allowed_files}: {offenders}"
 
 
@@ -166,3 +180,30 @@ def test_no_gitignored_file_is_tracked():
     # check-ignore exits 1 when nothing matched, which is the passing case.
     offenders = [p for p in ignored.stdout.decode().split("\0") if p]
     assert not offenders, f"gitignored but tracked: {offenders}"
+
+
+# D34: before this story, PACKAGE_DIR pointed only at darkhosts/, so the
+# entire analysis/ layer - including six modules (classify, targets, diff,
+# retractions, funnel, runs) with no import guard of any kind - was never
+# read by any of the scans above. These two tests prove the fix isn't
+# vacuous, without ever writing a real violation into tracked source.
+def test_source_files_now_covers_both_packages():
+    names = {f.name for f in _source_files()}
+    assert "s2_probe.py" in names  # darkhosts - always was covered
+    for previously_unguarded in (
+        "classify.py", "targets.py", "diff.py", "retractions.py", "funnel.py", "runs.py",
+    ):
+        assert previously_unguarded in names, (
+            f"{previously_unguarded} not scanned - analysis/ is missing from SOURCE_DIRS"
+        )
+
+
+def test_outbound_primitive_scan_would_fail_for_a_rogue_analysis_module(tmp_path):
+    # Simulates "an httpx import lands in an analysis module" (acceptance
+    # criterion 1) and "a network call lands in one of the six previously
+    # unguarded modules" (criterion 2) - via a throwaway file, never real
+    # source, since this test must never itself commit a violation.
+    rogue = tmp_path / "funnel.py"
+    rogue.write_text("client = httpx.AsyncClient()\n")
+    offenders = _primitive_offenders("httpx.AsyncClient(", allowed_files=set(), files=[rogue])
+    assert offenders == ["funnel.py"]

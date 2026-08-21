@@ -440,7 +440,7 @@ class DashboardServer(http.server.ThreadingHTTPServer):
 def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, run_fn=None):
     """Build (but do not start) the server. Binds 127.0.0.1 ONLY - there is
     no parameter to change the host, on purpose. `run_fn`, if given,
-    replaces chat.py's `subprocess.run` - the test seam that lets a test
+    replaces chat.py's subprocess call - the test seam that lets a test
     drive a real POST /drill without spawning the `claude` binary."""
     db_path = db_path or load.DB_PATH
     if not os.path.exists(db_path):

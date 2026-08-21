@@ -691,6 +691,84 @@ def test_targets_route_passes_an_explicit_non_none_census_relative_now(tmp_path,
         srv.server_close()
 
 
+# D34: "each D01-D19 story passed while the page served none of its output,
+# because each criterion was checked against what a function returned." The
+# tests below hit the live HTTP route (never render_body/render_runs_body
+# directly) and pin structural counts - h2/h3 headings, tables, followup
+# links, composition strips, and that every table with a partition (a
+# `PartitionSpec`, per cards.py) actually rendered a `<tfoot>`. A card, a
+# table or a followup link silently disappearing from a route drops one of
+# these numbers, which is exactly the failure this test class exists to
+# catch and the correctness-only D33/D08/etc. tests above do not.
+FIXTURE_D33_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d33_a")
+FIXTURE_D33_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d33_b")
+
+
+def _counts(body):
+    return {
+        "h2": body.count("<h2"),
+        "h3": body.count("<h3"),
+        "table": body.count("<table"),
+        "tfoot": body.count("<tfoot"),
+        "followups": body.count('class="followups"'),
+        "followup_links": body.count('href="/drill?'),
+        "strips": body.count('class="legend"'),
+        "cards": body.count('class="card"'),
+    }
+
+
+def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+    srv = _running_server(db_path)
+    try:
+        status, funnel_body = _get(srv, "/funnel")
+        assert status == 200
+        assert _counts(funnel_body) == {
+            "h2": 2, "h3": 2, "table": 2, "tfoot": 1, "followups": 2,
+            "followup_links": 2, "strips": 1, "cards": 3,
+        }
+        # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
+        assert _get(srv, "/")[1] == funnel_body
+
+        status, targets_body = _get(srv, "/targets")
+        assert status == 200
+        assert _counts(targets_body) == {
+            "h2": 1, "h3": 0, "table": 1, "tfoot": 0, "followups": 0,
+            "followup_links": 0, "strips": 0, "cards": 0,
+        }
+
+        status, drill_body = _get(srv, "/drill")
+        assert status == 200
+        # The drilldown's own state-partition card is the one place this
+        # fixture combination exercises cards.PartitionSpec's tfoot.
+        assert _counts(drill_body) == {
+            "h2": 1, "h3": 1, "table": 1, "tfoot": 1, "followups": 1,
+            "followup_links": 1, "strips": 0, "cards": 1,
+        }
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_D33_A, FIXTURE_D33_B)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/runs")
+        assert status == 200
+        assert _counts(body) == {
+            "h2": 1, "h3": 4, "table": 3, "tfoot": 0, "followups": 0,
+            "followup_links": 0, "strips": 0, "cards": 4,
+        }
+        # The two cards this fixture pair exists to exercise (D33) - proof
+        # this is the live route's bytes, not a coincidental count match.
+        assert "retracted between analysis_snapshot_d33_a and analysis_snapshot_d33_b" in body
+        assert "disagreeing verdicts within a single snapshot" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_no_test_spawns_the_claude_binary():
     # Mirrors test_analysis_chat.py's own guard: every run_fn passed to a
     # server test here is a plain in-process callable, never subprocess

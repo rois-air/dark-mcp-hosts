@@ -201,6 +201,23 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     assert "%" not in stage_card
 
 
+def test_no_pooled_percentage_even_with_the_percent_emitting_stage_present(conn):
+    # D34: watch_dir=None is, by construction, the ONLY configuration where
+    # the takeoverable rung - the sole path anywhere in this module that
+    # ever emits '%' - is absent (it renders "Coverage: UNKNOWN" instead).
+    # The test above therefore could never fail for the configuration this
+    # deployment actually ships with. This one wires in the fixture watch
+    # dir so the %-emitting path runs, and allows only the two named
+    # coverage figures (single-run RDAP coverage, never a pooled rate) - a
+    # pooled percentage introduced anywhere else in the stage card must
+    # still fail this test.
+    body = funnel.render_body(conn, watch_dir=WATCH_DIR)
+    stage_card = body.split('id="funnel-findings"')[0]
+    assert "RDAP has run on 2 of 21 names — 9.5%" in stage_card
+    assert "For 90.5% of this inventory" in stage_card
+    assert stage_card.count("%") == 2
+
+
 def test_seed_stage_shows_both_grains(conn):
     body = funnel.render_body(conn)
     # D24: names and IP-keyed hosts are separate, labelled figures - the
