@@ -31,7 +31,7 @@ D01's loader already populates from MANIFEST.json, never a fresh file read.
 """
 import html as html_lib
 
-from . import derive, diff, retractions
+from . import cards, derivations, derive, diff, retractions
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
@@ -172,9 +172,9 @@ def _overlap_card_html(conn):
     pct = round(100 * multi / total, 1) if total else 0
 
     if not snapshots:
-        return (
-            '<div class="card"><h3>0 runs loaded</h3>'
-            '<p class="means">No snapshot is loaded yet - nothing to compare.</p></div>'
+        return cards.render_raw_card(
+            "<h3>0 runs loaded</h3>"
+            '<p class="means">No snapshot is loaded yet - nothing to compare.</p>'
         )
 
     header_cells = "".join(f"<th>{_e(s)}</th>" for s in snapshots)
@@ -185,8 +185,7 @@ def _overlap_card_html(conn):
         )
         body_rows.append(f"<tr><th>{_e(a)}</th>{cells}</tr>")
 
-    return (
-        '<div class="card">'
+    return cards.render_raw_card(
         f"<h3>Only {multi} of {total} targets ({pct}%) appear in more than one run</h3>"
         '<p class="means">Two snapshots overlapping heavily would mean one is '
         "mostly re-measuring the other; these mostly don't, because each run's "
@@ -196,7 +195,6 @@ def _overlap_card_html(conn):
         f'<div class="caveat">{_ARM_CAVEAT}</div>'
         "<details><summary>show the query</summary><pre>"
         f"{_e(OVERLAP_SQL)}</pre></details>"
-        "</div>"
     )
 
 
@@ -236,14 +234,12 @@ def _funnels_card_html(conn):
         if len(runs) != 1 else "1 run loaded, funneled on its own"
     )
     funnels = "".join(_per_run_funnel_html(conn, r) for r in runs)
-    return (
-        '<div class="card">'
+    return cards.render_raw_card(
         f"<h3>{heading}</h3>"
         '<p class="means">Each run\'s own mcp_confidence/access split, computed '
         "from that run's raw probe results alone - never merged with any other "
         "run, and never added together into a combined number.</p>"
         f'<div class="run-funnels">{funnels}</div>'
-        "</div>"
     )
 
 
@@ -265,34 +261,37 @@ def render_runs_body(conn, watch_dir=None):
 
 # --- rendering: single-run drilldown -------------------------------------------
 
-def _drill_state_table_html(conn, snapshot):
-    top, rest_count, rest_states, total = state_distribution(conn, snapshot)
-    rows_html = []
-    for state, n in top:
-        pct = round(100 * n / total, 1) if total else 0
-        gloss = _STATE_GLOSS.get(state, "")
-        rows_html.append(
-            f'<tr><td><code>{_e(state)}</code></td><td class="n">{n}</td>'
-            f'<td class="n">{pct}%</td><td class="gloss">{_e(gloss)}</td></tr>'
-        )
-    if rest_states:
-        rest_pct = round(100 * rest_count / total, 1) if total else 0
-        rows_html.append(
-            f'<tr><td class="gloss">{rest_states} further states</td>'
-            f'<td class="n">{rest_count}</td><td class="n">{rest_pct}%</td>'
-            '<td class="gloss">expand for the full partition</td></tr>'
-        )
-    return (
-        "<table><thead><tr><th>State</th><th class=\"n\">Targets</th>"
-        '<th class="n">% of run</th><th>Meaning</th></tr></thead>'
-        f"<tbody>{''.join(rows_html)}</tbody>"
-        f'<tfoot><tr><td>Total</td><td class="n">{total}</td><td class="n">100%</td><td></td></tr></tfoot>'
-        "</table>"
+_DRILL_STATE_HEADERS = ["State", "Targets", "% of run"]
+
+
+def _drill_state_card_html(conn, snapshot):
+    """The mockup's #drill state partition, rewritten (D21) to name the
+    FINDING with its number - the axis-only heading ("The state partition
+    for <snapshot>") this replaces is exactly what render_card's own
+    no-number guard raises on."""
+    card = derivations.drill_state_distribution(conn, snapshot, top_n=DRILL_TOP_N)
+    total = sum(row[1] for row in card.rows)
+    top_state, top_count, top_pct = card.rows[0]
+    heading = (
+        f"{_e(top_state)} is the largest state in {_e(snapshot)} - "
+        f"{top_count} of {total} targets ({top_pct})"
+    )
+    return cards.render_card(
+        heading,
+        "Percentages are shown here because this is a single run, where the "
+        "denominator means something.",
+        card,
+        headers=_DRILL_STATE_HEADERS,
+        numeric_columns={"targets", "pct"},
+        gloss={"state": _STATE_GLOSS},
+        partition=cards.PartitionSpec(column="targets", expected_total=total, label="Total"),
+        followups=[f"Why does {top_state} dominate {snapshot}?"],
+        anchor=f"drill-state-{snapshot}",
     )
 
 
 def render_drilldown_body(conn, snapshot, extra_html=""):
-    """The `<section id="drill">` header + state table for one run
+    """The `<section id="drill">` header + state card for one run
     (mockup.html #drill). `extra_html` is appended inside the section before
     the closing tag - the run picker and the chat form (D15/D16's) are
     rendered by server.py and passed in here rather than this module
@@ -306,15 +305,10 @@ def render_drilldown_body(conn, snapshot, extra_html=""):
         )
     commit = run["code_commit"] or "ABSENT"
     subtitle = f'arm: {run["arm"]} &middot; {run["targets"]} targets &middot; code_commit {_e(commit)}'
-    table = _drill_state_table_html(conn, snapshot)
+    card_html = _drill_state_card_html(conn, snapshot)
     return (
         f'<section id="drill"><h2>{_e(snapshot)} <span class="n">{subtitle}</span></h2>'
-        '<div class="card">'
-        f"<h3>The state partition for {_e(snapshot)}</h3>"
-        '<p class="means">Percentages are shown here because this is a single '
-        "run, where the denominator means something.</p>"
-        f"{table}"
-        f"</div>{extra_html}</section>"
+        f"{card_html}{extra_html}</section>"
     )
 
 

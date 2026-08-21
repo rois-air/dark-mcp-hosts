@@ -130,6 +130,26 @@ def test_topic_code_in_headers_override_is_rejected(conn):
         )
 
 
+def test_t_number_style_code_in_visible_text_is_rejected():
+    fake = derivations.Card(("bucket", "count"), [("a", 3)], "SELECT 1")
+    with pytest.raises(ValueError):
+        cards.render_card(
+            "3 items in the fake bucket",
+            "See T12 for background.",
+            fake,
+        )
+
+
+def test_t_number_outside_the_recorded_range_is_not_flagged(conn):
+    card = derivations.domain_shape(conn)
+    rendered = cards.render_card(
+        "13 hostnames split across 5 domain shapes, per issue T26",
+        "Shape of the hostnames probed.",
+        card,
+    )
+    assert "T26" in rendered
+
+
 def test_topic_code_in_section_title_is_rejected():
     with pytest.raises(ValueError):
         cards.render_section("funnel", "See T-A for background", None, ['<div class="card"></div>'])
@@ -292,6 +312,27 @@ def test_card_with_no_followups_renders_no_followups_section(conn):
     )
     assert "followups" not in rendered
     assert "Ask about this" not in rendered
+
+
+# --- D21: every route imports cards.py and hand-rolls no card of its own --------
+
+_ROUTE_MODULES = ("funnel.py", "runs.py", "diff.py", "retractions.py", "targets.py")
+
+
+def test_every_route_module_imports_cards_and_never_hand_rolls_class_card():
+    analysis_dir = os.path.join(os.path.dirname(HERE), "analysis")
+    for filename in _ROUTE_MODULES:
+        path = os.path.join(analysis_dir, filename)
+        with open(path) as f:
+            source = f.read()
+        tree = ast.parse(source)
+        imports_cards = any(
+            isinstance(node, ast.ImportFrom) and node.level == 1 and node.module in (None, "")
+            and any(alias.name == "cards" for alias in node.names)
+            for node in ast.walk(tree)
+        )
+        assert imports_cards, f"{filename} does not import cards"
+        assert 'class="card"' not in source, f"{filename} hand-rolls class=\"card\""
 
 
 # --- source-level guard -----------------------------------------------------------

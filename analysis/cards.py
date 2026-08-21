@@ -37,13 +37,13 @@ from urllib.parse import urlencode
 
 PartitionSpec = collections.namedtuple("PartitionSpec", ["column", "expected_total", "label"])
 
-# The previous layer's internal topic codes (T-A .. T-J) - meaningless
-# without RUN-2026-08-13.md open beside them. They may live on as anchor
-# ids (not checked here) but must never appear in any visible card or
-# section text - every caller-authored string the renderer puts on the
-# page: heading, meaning, caveat, followups, gloss values, partition.label,
-# headers, and render_section's title/subtitle.
-_TOPIC_CODE_RE = re.compile(r"\bT-[A-Z]\b")
+# The previous layer's internal topic codes - meaningless without
+# RUN-2026-08-13.md (T-A .. T-J) or prd.json (T1 .. T25) open beside them.
+# They may live on as anchor ids (not checked here) but must never appear in
+# any visible card or section text - every caller-authored string the
+# renderer puts on the page: heading, meaning, caveat, followups, gloss
+# values, partition.label, headers, and render_section's title/subtitle.
+_TOPIC_CODE_RE = re.compile(r"\bT-[A-Z]\b|\bT(?:[1-9]|1[0-9]|2[0-5])\b")
 
 
 class PartitionMismatch(Exception):
@@ -60,6 +60,14 @@ def _reject_topic_codes(*texts):
     for text in texts:
         if text and _TOPIC_CODE_RE.search(text):
             raise ValueError(f"card text names an internal topic code: {text!r}")
+
+
+def assert_no_topic_codes(*texts):
+    """The same guard `render_card`/`render_raw_card` apply to their own
+    inputs, exposed for a module that renders visible text outside either
+    path (e.g. targets.py's static caveat block) - so every route shares one
+    place this check can ever be made, rather than a second copy of it."""
+    _reject_topic_codes(*texts)
 
 
 def _check_visible_text(heading, meaning, caveat=None, followups=None,
@@ -163,6 +171,18 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
         f"{followups_html}"
         "</div>"
     )
+
+
+def render_raw_card(inner_html, anchor=None):
+    """Wrap already-rendered HTML in the same outer `<div class="card">`
+    shell `render_card` uses, for content that isn't shaped as
+    heading+table+caveat (the funnel's stage list, the runs screen's overlap
+    matrix, ...) - so no route ever hand-rolls `class="card"` itself. The
+    same topic-code guard applies, run against the visible (tag-stripped)
+    text, so a stray internal code can't leak through this path either."""
+    _reject_topic_codes(re.sub(r"<[^>]+>", " ", inner_html))
+    anchor_attr = f' id="{_e(anchor)}"' if anchor else ""
+    return f'<div class="card"{anchor_attr}>{inner_html}</div>'
 
 
 def render_section(section_id, title, subtitle, card_html_list):

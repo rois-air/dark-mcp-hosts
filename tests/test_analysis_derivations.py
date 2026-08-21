@@ -154,6 +154,33 @@ def test_dark_definitions_side_by_side(conn, db_path):
     _assert_reproduces_via_d05(card, db_path)
 
 
+# --- drill_state_distribution (D21) ---------------------------------------------
+
+def test_drill_state_distribution_partitions_the_run_and_reproduces_via_d05(conn, db_path):
+    card = derivations.drill_state_distribution(conn, "analysis_snapshot_d06_registry", top_n=4)
+    total_targets = conn.execute(
+        "SELECT count(*) FROM state WHERE snapshot='analysis_snapshot_d06_registry'"
+    ).fetchone()[0]
+    assert sum(row[1] for row in card.rows) == total_targets
+    _assert_reproduces_via_d05(card, db_path)
+
+
+def test_drill_state_distribution_collapses_beyond_top_n_into_one_row(conn):
+    card = derivations.drill_state_distribution(conn, "analysis_snapshot_d06_registry", top_n=1)
+    assert any(row[0].endswith("further states") for row in card.rows)
+    assert len(card.rows) == 2  # the top state + one collapsed row
+
+
+def test_drill_state_distribution_with_fewer_states_than_top_n_has_no_further_row(conn):
+    card = derivations.drill_state_distribution(conn, "analysis_snapshot_d06_registry", top_n=99)
+    assert not any(row[0].endswith("further states") for row in card.rows)
+
+
+def test_drill_state_distribution_pct_column_is_a_formatted_percentage(conn):
+    card = derivations.drill_state_distribution(conn, "analysis_snapshot_d06_registry")
+    assert all(row[2].endswith("%") for row in card.rows)
+
+
 # --- source-level guard --------------------------------------------------------
 
 def test_derivations_opens_no_path_and_no_network():

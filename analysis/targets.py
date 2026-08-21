@@ -26,7 +26,7 @@ import datetime
 import html as html_lib
 from urllib.parse import parse_qsl, urlencode
 
-from . import derivations
+from . import cards, derivations
 
 DEFAULT_PAGE_SIZE = 50
 
@@ -65,6 +65,18 @@ _TARGET_COLUMNS = (
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
     "last_seen_live_reason", "port_count",
 )
+
+_EMPTY_DATE_CAVEAT = (
+    '<b>An empty date is never blank.</b> Every record <em>was</em> '
+    "observed — that is how it reached the seed. What is missing is a timestamp on the "
+    "observation, and the reason differs: a Censys web-property aggregate carries no scan "
+    "time by construction (<code>SOURCE_HAS_NO_TIMESTAMP</code>), while a registry entry is "
+    "a <em>publication</em> rather than a sighting (<code>SOURCE_IS_A_LISTING</code>). "
+    "Neither is filled in with the run's freeze date. <b>1,608 IP-keyed rows</b> are kept "
+    "and flagged rather than dropped — they hold 1,072 MCP-positive results including 305 "
+    "open — and they drop out of name-scoped views with the reason shown."
+)
+cards.assert_no_topic_codes(_EMPTY_DATE_CAVEAT)
 
 FILTER_KEYS = (
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
@@ -304,13 +316,6 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f'<div class="count">{total} host row{"s" if total != 1 else ""} under the active filter</div>'
         "</form>"
         f"{table_html}"
-        '<div class="caveat"><b>An empty date is never blank.</b> Every record <em>was</em> '
-        "observed — that is how it reached the seed. What is missing is a timestamp on the "
-        "observation, and the reason differs: a Censys web-property aggregate carries no scan "
-        "time by construction (<code>SOURCE_HAS_NO_TIMESTAMP</code>), while a registry entry is "
-        "a <em>publication</em> rather than a sighting (<code>SOURCE_IS_A_LISTING</code>). "
-        "Neither is filled in with the run's freeze date. <b>1,608 IP-keyed rows</b> are kept "
-        "and flagged rather than dropped — they hold 1,072 MCP-positive results including 305 "
-        "open — and they drop out of name-scoped views with the reason shown.</div>"
+        f'<div class="caveat">{_EMPTY_DATE_CAVEAT}</div>'
         "</section>"
     )

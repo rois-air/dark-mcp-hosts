@@ -31,7 +31,7 @@ stdlib only: html. No file I/O beyond the connection given, no network.
 """
 import html as html_lib
 
-from . import derivations, watch_reader
+from . import cards, derivations, watch_reader
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
@@ -305,8 +305,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         "</pre></details>"
     )
 
-    body = (
-        '<div class="card">'
+    body = cards.render_raw_card(
         f'<div class="caveat">{_TOP_CAVEAT}</div>'
         + _stage_html("Seeded & probed", "every target any run reached", seed_val)
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
@@ -314,12 +313,100 @@ def render_body(conn, watch_dir=None, provenance=None):
         + _stage_html("Live / dark", "narrow definition", dark_val)
         + _takeoverable_stage_html(conn, watch_dir, provenance)
         + query_details
-        + "</div>"
     )
 
-    return (
+    funnel_section = (
         '<section id="funnel"><h2>The funnel '
         '<span class="n">deduplicated union &middot; latest observation wins &middot; counts only</span></h2>'
         + body
         + "</section>"
+    )
+    return funnel_section + _findings_section_html(conn)
+
+
+_PAAS_ZONE_MEANING = (
+    "Open MCP servers concentrate in the PaaS zones this census watches for - a zero "
+    "row means this census never looked there, never that the zone is empty."
+)
+_PAAS_ZONE_CAVEAT = (
+    "<b>A zero here means this census never looked</b>, not that the zone is empty. "
+    "Zones are always rendered even at zero, because a zone missing from a table reads "
+    "as \"checked, clean\"."
+)
+_PAAS_ZONE_HEADERS = ["Zone", "Probed", "MCP present", "Open", "Seen by"]
+
+_EVIDENCE_MEANING = (
+    "These are not failures - a seed source flagged a marker that describes a mention "
+    "of MCP, not a running endpoint."
+)
+_EVIDENCE_HEADERS = ["What the source actually saw", "Tier", "Targets"]
+
+
+def _paas_zone_card_html(conn):
+    card = derivations.paas_zone_by_watchlist(conn)
+    by_zone = {row[0]: row for row in card.rows}
+    open_total = sum(row[3] for row in card.rows)
+    probed_total = sum(row[1] for row in card.rows)
+
+    followups = []
+    workers_dev = by_zone.get("workers.dev")
+    if workers_dev and workers_dev[3] > 0:
+        followups.append(f"Which registries listed the {workers_dev[3]:,} open workers.dev servers?")
+    else:
+        followups.append(f"Which zones account for most of the {open_total:,} open servers seen here?")
+
+    return cards.render_card(
+        f"{open_total:,} MCP servers found open across the seeded PaaS zone watchlist "
+        f"({probed_total:,} probed)",
+        _PAAS_ZONE_MEANING,
+        card,
+        headers=_PAAS_ZONE_HEADERS,
+        numeric_columns={"probed", "mcp_present", "open_count"},
+        caveat=_PAAS_ZONE_CAVEAT,
+        followups=followups,
+        anchor="paas-zone-watchlist",
+    )
+
+
+def _evidence_tier_card_html(conn):
+    card = derivations.evidence_tier_by_target(conn)
+    total = sum(row[-1] for row in card.rows)
+    high_targets = sum(row[-1] for row in card.rows if row[-2] == "high")
+
+    followups = [f"How come {total:,} NOT_MCP_UNVERIFIED appear in the seed in the first place?"]
+    caveat = None
+    if high_targets:
+        caveat = (
+            f"<b>The residue is the finding.</b> {high_targets:,} targets carry the "
+            "strongest possible seed evidence and still show no MCP - alive, located "
+            "by a scanner, nothing found."
+        )
+        followups.append(
+            f"For the {high_targets:,} high-evidence misses, was the endpoint path "
+            "among the paths we probed?"
+        )
+
+    return cards.render_card(
+        f"{total:,} targets answered HTTP but showed no MCP",
+        _EVIDENCE_MEANING,
+        card,
+        headers=_EVIDENCE_HEADERS,
+        numeric_columns={"targets"},
+        partition=cards.PartitionSpec(column="targets", expected_total=total, label="Highest tier per target"),
+        caveat=caveat,
+        followups=followups,
+        anchor="evidence-tiers",
+    )
+
+
+def _findings_section_html(conn):
+    """The mockup's 'What this census found' section (mockup.html:244) -
+    wired here because D21 is the first story to route any hand-built card
+    through cards.py; the derivations themselves (D06) already returned
+    these exact rows on live data, they were simply never rendered."""
+    return cards.render_section(
+        "funnel-findings",
+        "What this census found",
+        "ranked, most consequential first",
+        [_paas_zone_card_html(conn), _evidence_tier_card_html(conn)],
     )

@@ -4,12 +4,14 @@ single-run drilldown route (mockup.html #runs / #drill).
 Fully offline: every fixture is committed under tests/fixtures/. No network,
 no live DB, no `claude` subprocess.
 """
+import html
 import os
+import re
 import sqlite3
 
 import pytest
 
-from analysis import load, runs, server
+from analysis import derivations, load, runs, server, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_A = os.path.join(HERE, "fixtures", "analysis_snapshot")
@@ -168,6 +170,28 @@ def test_drilldown_body_renders_absent_code_commit_honestly(conn):
 def test_drilldown_body_further_states_row_present_when_states_exceed_top_n(conn):
     body = runs.render_drilldown_body(conn, "analysis_snapshot")
     assert "further states" in body
+
+
+def test_drilldown_body_heading_names_the_finding_with_its_number(conn):
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    heading = re.search(r"<h3>(.*?)</h3>", body).group(1)
+    assert any(ch.isdigit() for ch in heading)
+    assert "The state partition for" not in heading
+
+
+def test_drilldown_body_card_sql_reproduces_its_rows_via_d05(conn, db_path):
+    card = derivations.drill_state_distribution(conn, "analysis_snapshot")
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    sql_blocks = [html.unescape(s) for s in re.findall(r"<pre>(.*?)</pre>", body, re.DOTALL)]
+    assert card.sql in sql_blocks
+    result = sql.run_sql(card.sql, db_path=db_path)
+    assert result.columns == card.columns
+    assert list(result.rows) == list(card.rows)
+
+
+def test_drilldown_body_shows_a_followup_link(conn):
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    assert '<div class="followups">' in body
 
 
 # --- server wiring -------------------------------------------------------------

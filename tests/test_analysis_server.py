@@ -323,6 +323,41 @@ def test_style_block_defines_every_component_selector(tmp_path):
         srv.server_close()
 
 
+# D21 - route every production page through cards.py, and wire the cards
+# that were never built. Verified against the RENDERED bytes (curl of the
+# live route), never a function return value - D01-D19's own defect.
+
+def test_index_shows_what_this_census_found_with_both_narrative_cards(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/")
+        assert "What this census found" in body
+        section = body.split("What this census found")[1]
+        assert 'id="paas-zone-watchlist"' in section
+        assert 'id="evidence-tiers"' in section
+        assert section.count("<table>") >= 2
+        assert section.count("<details>") >= 2
+        assert section.count('<div class="caveat">') >= 1
+        assert section.count('<div class="followups">') >= 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_every_route_shows_at_least_one_followup_link(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, home = _get(srv, "/")
+        assert home.count("followups") > 0
+        _, drill = _get(srv, "/drill")
+        assert drill.count("followups") > 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_no_colour_token_is_declared_only_inside_a_media_or_theme_block(tmp_path):
     db_path = _db_with(tmp_path, FIXTURE_DIR)
     srv = _running_server(db_path)

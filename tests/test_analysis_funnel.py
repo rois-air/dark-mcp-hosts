@@ -4,12 +4,14 @@ takeoverable, over the deduplicated union (mockup.html #funnel).
 Fully offline: every fixture is committed under tests/fixtures/. No network,
 no live DB, no `claude` subprocess.
 """
+import html
 import os
+import re
 import sqlite3
 
 import pytest
 
-from analysis import funnel, load
+from analysis import derivations, funnel, load, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
@@ -132,9 +134,14 @@ def test_top_caveat_reads_as_counts_never_rates(conn):
 
 def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     body = funnel.render_body(conn, watch_dir=None)
-    # No watch data wired in this call, so nothing beyond D08's own stages
-    # is present at all - a stray '%' here could only be a pooled rate.
-    assert "%" not in body
+    # Scoped to the D08 stage card (seed -> confidence -> access -> dark ->
+    # takeoverable) only - the D21 "What this census found" section that
+    # follows it carries its own SQL in a <details> block, and a LIKE '%...'
+    # wildcard there is query syntax, not a rendered rate. No watch data is
+    # wired in this call, so a stray '%' in the stage card itself could only
+    # be a pooled rate.
+    stage_card = body.split('id="funnel-findings"')[0]
+    assert "%" not in stage_card
 
 
 def test_seed_stage_shows_both_grains(conn):
@@ -186,6 +193,34 @@ def test_render_has_no_external_http_reference(conn):
     body = funnel.render_body(conn, watch_dir=WATCH_DIR)
     assert "http://" not in body
     assert "https://" not in body
+
+
+# --- D21: "What this census found" - wired from D06's own derivations ----------
+
+def test_findings_section_renders_both_narrative_cards_with_followups(conn):
+    body = funnel.render_body(conn)
+    assert "What this census found" in body
+    assert 'id="paas-zone-watchlist"' in body
+    assert 'id="evidence-tiers"' in body
+    assert '<div class="followups">' in body
+
+
+def _extract_sql_blocks(body):
+    return re.findall(r"<pre>(.*?)</pre>", body, re.DOTALL)
+
+
+def test_findings_cards_sql_reproduces_their_rendered_rows_via_d05(conn, db_path):
+    paas_card = derivations.paas_zone_by_watchlist(conn)
+    evidence_card = derivations.evidence_tier_by_target(conn)
+    body = funnel.render_body(conn)
+    sql_blocks = [html.unescape(s) for s in _extract_sql_blocks(body)]
+    assert paas_card.sql in sql_blocks
+    assert evidence_card.sql in sql_blocks
+
+    for card in (paas_card, evidence_card):
+        result = sql.run_sql(card.sql, db_path=db_path)
+        assert result.columns == card.columns
+        assert list(result.rows) == list(card.rows)
 
 
 # --- D18: materialisation timing guard --------------------------------------

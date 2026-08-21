@@ -225,6 +225,48 @@ ORDER BY open_count DESC, z.zone
     return Card(columns, rows, query)
 
 
+def _sql_literal(value):
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def drill_state_distribution(conn, snapshot, top_n=4):
+    """The single-run drilldown's state partition (mockup.html #drill): the
+    `top_n` largest `mcp_state` values for one run, individually, with
+    everything else collapsed into one 'N further states' row so the
+    partition stays complete rather than truncating it. Self-contained SQL
+    (the snapshot is embedded as a literal, quote-escaped) so D05's
+    `sql.run_sql` can reproduce these exact rows with no parameters."""
+    lit = _sql_literal(snapshot)
+    query = f"""
+WITH counts AS (
+    SELECT mcp_state AS state, count(*) AS n
+    FROM state WHERE snapshot={lit}
+    GROUP BY mcp_state
+),
+ranked AS (
+    SELECT state, n, row_number() OVER (ORDER BY n DESC, state) AS rn
+    FROM counts
+),
+combined AS (
+    SELECT state, n AS targets,
+           CASE WHEN (SELECT sum(n) FROM counts) = 0 THEN '0.0%'
+                ELSE printf('%.1f%%', 100.0 * n / (SELECT sum(n) FROM counts)) END AS pct,
+           rn AS sort_key
+    FROM ranked WHERE rn <= {top_n}
+    UNION ALL
+    SELECT count(*) || ' further states', sum(n),
+           CASE WHEN (SELECT sum(n) FROM counts) = 0 THEN '0.0%'
+                ELSE printf('%.1f%%', 100.0 * sum(n) / (SELECT sum(n) FROM counts)) END,
+           {top_n} + 1
+    FROM ranked WHERE rn > {top_n}
+    HAVING count(*) > 0
+)
+SELECT state, targets, pct FROM combined ORDER BY sort_key
+""".strip()
+    columns, rows = _run(conn, query)
+    return Card(columns, rows, query)
+
+
 def dark_definitions(conn):
     """The two definitions of dark, side by side (mockup.html #funnel):
     narrow (`NO_DNS`/`DANGLING_CNAME` - the name itself is gone, the

@@ -19,7 +19,7 @@ stdlib only: html.
 """
 import html as html_lib
 
-from . import watch_reader
+from . import cards, watch_reader
 
 
 def _e(value):
@@ -106,8 +106,7 @@ def render_retracted_card_html(run_a, run_b):
             + f'<td class="gloss">{_e(r["cause"])}</td>'
             "</tr>"
         )
-    return (
-        '<div class="card">'
+    return cards.render_raw_card(
         f"<h3>{n} {plural} retracted — a code fix, not a change in the world</h3>"
         '<p class="means">A separate class from the state diff above: identical '
         "evidence, different judgement.</p>"
@@ -118,7 +117,6 @@ def render_retracted_card_html(run_a, run_b):
         "that was published and withdrawn is itself the record. This never "
         "appears in the state-diff table above: that gate tests whether a probe "
         "landed, not whether a rule changed.</div>"
-        "</div>"
     )
 
 

@@ -23,6 +23,8 @@ network.
 """
 import html as html_lib
 
+from . import cards
+
 PROBE_DID_NOT_LAND = "PROBE_DID_NOT_LAND"
 NO_SHARED_PATH = "NO_SHARED_PATH"
 
@@ -125,8 +127,7 @@ def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None):
     commit_a_txt = _e(commit_a) if commit_a else "ABSENT"
     commit_b_txt = _e(commit_b) if commit_b else "ABSENT"
 
-    return (
-        '<div class="card">'
+    return cards.render_raw_card(
         f"<h3>{total} targets changed state between {_e(snap_a)} and {_e(snap_b)} "
         f"— but only {len(changed)} of them are comparable at all</h3>"
         '<p class="means">A difference between two runs has at least three causes and '
@@ -146,7 +147,6 @@ def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None):
         "publish measurement artefacts as findings.</div>"
         "<details><summary>show the query</summary><pre>"
         f"{_e(DIFF_TARGETS_SQL)}</pre></details>"
-        "</div>"
     )
 
 
