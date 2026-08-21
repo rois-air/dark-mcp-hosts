@@ -300,3 +300,60 @@ def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D29: a malformed query string must render a page, never drop the connection ---
+
+def test_parse_page_falls_back_to_1_on_a_non_numeric_value():
+    page, note = targets._parse_page("abc")
+    assert page == 1
+    assert note is not None and "abc" in note
+
+
+def test_parse_page_clamps_a_negative_value_to_1():
+    page, note = targets._parse_page("-1")
+    assert page == 1
+    assert note is not None
+
+
+def test_parse_page_accepts_a_missing_value_silently():
+    page, note = targets._parse_page(None)
+    assert (page, note) == (1, None)
+
+
+def test_parse_page_accepts_a_valid_value_silently():
+    page, note = targets._parse_page("2")
+    assert (page, note) == (2, None)
+
+
+def test_render_body_with_non_numeric_page_renders_page_1_not_an_exception(conn):
+    body = targets.render_body(conn, "page=abc", now=NOW)
+    assert "isn't a number" in html.unescape(body)
+    assert "dark1.example" in body  # page 1's rows still rendered
+
+
+def test_render_body_with_out_of_range_page_says_so_and_links_back(conn):
+    body = targets.render_body(conn, "page=999999", now=NOW)
+    assert "No rows on this page" in body
+    assert "Back to page 1" in body
+    # The count above the table must still show the real total, not zero.
+    assert "8 host rows under the active filter" in body
+
+
+def test_render_body_with_malformed_filter_value_returns_zero_rows_not_an_exception(conn):
+    body = targets.render_body(conn, "mcp_confidence=not-a-real-tier", now=NOW)
+    assert "0 host rows under the active filter" in body
+
+
+def test_targets_route_survives_a_non_numeric_page_end_to_end(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    srv = _running_server(db_path)
+    try:
+        for query in ("page=abc", "page=-1", "page=999999", "mcp_confidence=garbage"):
+            status, body = _get(srv, f"/targets?{query}")
+            assert status == 200, query
+            assert "<html>" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()

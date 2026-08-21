@@ -290,6 +290,80 @@ def test_unknown_route_is_404(tmp_path):
         srv.server_close()
 
 
+# D29 - a malformed query string or an unhandled render exception must
+# never drop the connection (HTTP 000, no body). do_GET/do_POST wrap every
+# render path in try/except and answer with a named 500 page instead.
+
+def test_an_injected_render_exception_returns_500_naming_the_failure(tmp_path, monkeypatch):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        def _boom(*args, **kwargs):
+            raise RuntimeError("synthetic render failure for D29")
+
+        monkeypatch.setattr(server.funnel, "render_body", _boom)
+        status, body = _get(srv, "/funnel")
+        assert status == 500
+        assert "RuntimeError" in body
+        assert "synthetic render failure for D29" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_an_injected_post_render_exception_returns_500_not_a_dropped_connection(tmp_path, monkeypatch):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        def _boom(*args, **kwargs):
+            raise RuntimeError("synthetic post failure for D29")
+
+        monkeypatch.setattr(server.runs, "render_drilldown_body", _boom)
+        status, body = _post(srv, "/drill", {"q": ""})
+        assert status == 500
+        assert "RuntimeError" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_malformed_targets_query_string_returns_200_not_a_dropped_connection(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        for query in ("page=abc", "page=-1", "page=999999", "mcp_confidence=not-a-real-tier"):
+            status, _ = _get(srv, f"/targets?{query}")
+            assert status == 200, query
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_do_get_and_do_post_wrap_their_entire_body_in_a_try_except():
+    # Structural guard, mirroring this project's other AST-based source
+    # checks (test_detection_only, test_no_network_at_import): do_GET and
+    # do_POST must each be a single try/except at the top level, so ANY
+    # future route or parameter added inside cannot reintroduce a dropped
+    # connection on an unhandled exception.
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(server))
+    handler = next(
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef) and node.name == "Handler"
+    )
+    for name in ("do_GET", "do_POST"):
+        method = next(
+            node for node in ast.walk(handler)
+            if isinstance(node, ast.FunctionDef) and node.name == name
+        )
+        assert len(method.body) == 1 and isinstance(method.body[0], ast.Try), (
+            f"{name} must be a single top-level try/except"
+        )
+        assert method.body[0].handlers, f"{name}'s try has no except clause"
+
+
 def test_refuses_to_start_on_a_port_already_in_use(tmp_path):
     db_path = _db_with(tmp_path, FIXTURE_DIR)
     occupied = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

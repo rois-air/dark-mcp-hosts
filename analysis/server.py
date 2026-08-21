@@ -324,76 +324,82 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        split = urlsplit(self.path)
-        tab = _ROUTES.get(split.path)
-        if tab is None:
-            self._send(404, "not found")
-            return
-        data = banner_data(self.server.db_path, self.server.snapshots_root)
-        if tab == "targets":
-            conn = load_readonly_connection(self.server.db_path)
-            try:
-                body = targets.render_body(conn, split.query)
-            finally:
-                conn.close()
-        elif tab == "funnel":
-            params = dict(parse_qsl(split.query))
-            conn = load_readonly_connection(self.server.db_path)
-            try:
-                body = funnel.render_body(
-                    conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
-                )
-            finally:
-                conn.close()
-        elif tab == "runs":
-            conn = load_readonly_connection(self.server.db_path)
-            try:
-                body = runs.render_runs_body(conn, watch_dir=self.server.watch_dir)
-            finally:
-                conn.close()
-        else:
-            params = dict(parse_qsl(split.query))
+        try:
+            split = urlsplit(self.path)
+            tab = _ROUTES.get(split.path)
+            if tab is None:
+                self._send(404, "not found")
+                return
+            data = banner_data(self.server.db_path, self.server.snapshots_root)
+            if tab == "targets":
+                conn = load_readonly_connection(self.server.db_path)
+                try:
+                    body = targets.render_body(conn, split.query)
+                finally:
+                    conn.close()
+            elif tab == "funnel":
+                params = dict(parse_qsl(split.query))
+                conn = load_readonly_connection(self.server.db_path)
+                try:
+                    body = funnel.render_body(
+                        conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
+                    )
+                finally:
+                    conn.close()
+            elif tab == "runs":
+                conn = load_readonly_connection(self.server.db_path)
+                try:
+                    body = runs.render_runs_body(conn, watch_dir=self.server.watch_dir)
+                finally:
+                    conn.close()
+            else:
+                params = dict(parse_qsl(split.query))
+                conn = load_readonly_connection(self.server.db_path)
+                try:
+                    snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+                    chat_html = _chat_panel_html(
+                        question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
+                    )
+                    extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
+                    body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
+                finally:
+                    conn.close()
+            page = render_page(tab, render_banner(data), body)
+            self._send(200, page)
+        except Exception as exc:
+            self._send_error(exc)
+
+    def do_POST(self):
+        try:
+            split = urlsplit(self.path)
+            if _ROUTES.get(split.path) != "drill":
+                self._send(404, "not found")
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            raw_body = self.rfile.read(length) if length else b""
+            params = dict(parse_qsl(raw_body.decode("utf-8")))
+            question = (params.get("q") or "").strip()
+            sql_context = params.get("sql") or None
+
+            data = banner_data(self.server.db_path, self.server.snapshots_root)
             conn = load_readonly_connection(self.server.db_path)
             try:
                 snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+                transcript_html = ""
+                if question:
+                    turn = chat.ask(question, db_path=self.server.db_path, run_fn=self.server.run_fn)
+                    transcript_html = chat.render_transcript_html(turn)
                 chat_html = _chat_panel_html(
-                    question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
+                    sql_context=sql_context, snapshot=snapshot, transcript_html=transcript_html,
                 )
                 extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
                 body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
             finally:
                 conn.close()
-        page = render_page(tab, render_banner(data), body)
-        self._send(200, page)
-
-    def do_POST(self):
-        split = urlsplit(self.path)
-        if _ROUTES.get(split.path) != "drill":
-            self._send(404, "not found")
-            return
-        length = int(self.headers.get("Content-Length") or 0)
-        raw_body = self.rfile.read(length) if length else b""
-        params = dict(parse_qsl(raw_body.decode("utf-8")))
-        question = (params.get("q") or "").strip()
-        sql_context = params.get("sql") or None
-
-        data = banner_data(self.server.db_path, self.server.snapshots_root)
-        conn = load_readonly_connection(self.server.db_path)
-        try:
-            snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
-            transcript_html = ""
-            if question:
-                turn = chat.ask(question, db_path=self.server.db_path, run_fn=self.server.run_fn)
-                transcript_html = chat.render_transcript_html(turn)
-            chat_html = _chat_panel_html(
-                sql_context=sql_context, snapshot=snapshot, transcript_html=transcript_html,
-            )
-            extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
-        finally:
-            conn.close()
-        page = render_page("drill", render_banner(data), body)
-        self._send(200, page)
+            page = render_page("drill", render_banner(data), body)
+            self._send(200, page)
+        except Exception as exc:
+            self._send_error(exc)
 
     def _send(self, status, body):
         encoded = body.encode("utf-8")
@@ -402,6 +408,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
+
+    def _send_error(self, exc):
+        # A dashboard about honesty must not fail silently at the transport
+        # layer (D29): every unhandled render exception becomes a named 500
+        # page instead of a dropped keep-alive connection (HTTP 000 to a
+        # client). Local-only tool (127.0.0.1 bind) - the exception text is
+        # shown, not sanitised, because there is no untrusted audience.
+        body = (
+            "<!doctype html><html><head><meta charset=\"utf-8\">"
+            "<title>500 - dashboard error</title></head><body>"
+            f"<h1>500 - {html.escape(type(exc).__name__)}</h1>"
+            f"<p>{html.escape(str(exc))}</p></body></html>"
+        )
+        self._send(500, body)
 
 
 class DashboardServer(http.server.ThreadingHTTPServer):

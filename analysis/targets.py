@@ -258,9 +258,26 @@ def _select_field(name, options, current, label):
     return f'<label>{_e(label)}<select name="{name}">{"".join(opts)}</select></label>'
 
 
+def _parse_page(raw):
+    """Coerce the `page` query param defensively: anything that isn't a
+    positive int (missing, 'abc', '-1', '3.5') falls back to page 1 rather
+    than raising - a malformed query string must render a page, not drop
+    the connection. Returns (page, note) where `note` is a human-readable
+    string when the raw value was rejected, else None."""
+    if raw is None:
+        return 1, None
+    try:
+        page = int(raw)
+    except ValueError:
+        return 1, f"page {raw!r} isn't a number - showing page 1."
+    if page < 1:
+        return 1, f"page {page} is out of range - showing page 1."
+    return page, None
+
+
 def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     params = parse_query_string(query_string)
-    page = int(params.get("page") or 1)
+    page, page_note = _parse_page(params.get("page"))
     expanded = {h for h in (params.get("expand") or "").split(",") if h}
     filters = {k: params.get(k, "") for k in FILTER_KEYS}
 
@@ -290,10 +307,11 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         '<button type="submit">Apply</button>',
     ])
 
+    persisted = {k: v for k, v in params.items() if k in FILTER_KEYS and v}
+
     body_rows = []
     for row in rows:
         host = row["host"]
-        persisted = {k: v for k, v in params.items() if k in FILTER_KEYS and v}
         if host in expanded:
             still_expanded = expanded - {host}
             arrow, exp_val = "▾", ",".join(sorted(still_expanded))
@@ -318,14 +336,25 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
                     f'<td colspan="8">{_e(port_row["resolution_status"])}</td></tr>'
                 )
 
-    table_html = (
-        '<div class="tblwrap"><table><thead><tr>'
-        "<th></th><th>Host</th><th class=\"n\">Ports</th><th>Confidence</th><th>Access</th>"
-        "<th>Last seen live</th><th>Source</th><th>Takeover</th><th>Checked</th><th>Arm</th>"
-        "</tr></thead><tbody>"
-        + "".join(body_rows)
-        + "</tbody></table></div>"
-    )
+    if not rows and total > 0:
+        # A valid page number past the last one - the row set is legitimately
+        # empty, but an empty <tbody> under a count claiming `total` rows
+        # reads as a bug, not a boundary. Say so and link back to page 1.
+        back_qs = filters_to_query_string(persisted)
+        table_html = (
+            '<div class="tblwrap"><p class="null">No rows on this page '
+            f'(page {page} of {total} row{"s" if total != 1 else ""} under the active filter). '
+            f'<a href="?{back_qs}">Back to page 1</a>.</p></div>'
+        )
+    else:
+        table_html = (
+            '<div class="tblwrap"><table><thead><tr>'
+            "<th></th><th>Host</th><th class=\"n\">Ports</th><th>Confidence</th><th>Access</th>"
+            "<th>Last seen live</th><th>Source</th><th>Takeover</th><th>Checked</th><th>Arm</th>"
+            "</tr></thead><tbody>"
+            + "".join(body_rows)
+            + "</tbody></table></div>"
+        )
 
     ip_summary = ip_keyed_summary(conn)
     empty_date_caveat = _EMPTY_DATE_CAVEAT.format(
@@ -339,12 +368,15 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
     )
 
+    page_note_html = f'<p class="null">{_e(page_note)}</p>' if page_note else ""
+
     return (
         '<section id="targets"><h2>Every probed target '
         '<span class="n">host grain · expand a row for its ports</span></h2>'
         f'<form class="filters" method="get">{filter_html}'
         f'<div class="count">{total} host row{"s" if total != 1 else ""} under the active filter</div>'
         "</form>"
+        f"{page_note_html}"
         f"{table_html}"
         f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
         "</section>"
