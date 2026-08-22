@@ -1,7 +1,9 @@
 import html
 import http.client
+import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 
@@ -311,12 +313,117 @@ def test_takeover_case_sql_distinguishes_all_five_states_directly():
             ("name", "NO_DNS", None),         # never_checked: dark, no verdict yet
             ("name", "DANGLING_CNAME", 1),    # takeoverable
             ("name", "DEAD_A_RECORD", 0),     # not_takeoverable: wide-dark, judged
+            # D37: coppertruth.net shape - resolution_status is now LIVE but a
+            # real stage-4 verdict (frozen from when it was probed dark) still
+            # exists. A verdict that exists must win over the liveness read.
+            ("name", "ALIVE_NOT_MCP", 1),     # takeoverable, not 'not_dark'
+            ("name", "ALIVE_NOT_MCP", 0),     # not_takeoverable, not 'not_dark'
         ],
     )
     codes = [
         r[0] for r in db.execute(f"SELECT {targets._TAKEOVER_CASE_SQL} FROM t").fetchall()
     ]
-    assert codes == ["ip_na", "not_dark", "never_checked", "takeoverable", "not_takeoverable"]
+    assert codes == [
+        "ip_na", "not_dark", "never_checked", "takeoverable", "not_takeoverable",
+        "takeoverable", "not_takeoverable",
+    ]
+
+
+# --- D37: a verdict that exists always wins over a liveness inference --------
+
+def test_takeover_partition_assertion_passes_on_the_fixture_and_returns_bucket_counts(conn):
+    counts = targets.assert_takeover_partition(conn)
+    assert sum(counts.values()) == 8  # the fixture's own total host-grain row count
+    assert set(counts) <= set(targets.TAKEOVER_LABELS)
+
+
+def test_takeover_partition_assertion_raises_on_an_injected_unknown_code():
+    with pytest.raises(AssertionError, match="outside the five known states"):
+        targets._assert_five_states_partition(["takeoverable", "bogus"])
+
+
+def _d37_snapshot(tmp_path):
+    """Copy of the committed D09 fixture with one host added: a target whose
+    CURRENT resolution_status is live but that still carries a real stage-4
+    verdict - the coppertruth.net shape D37 fixes. SHA256SUMS is dropped
+    after mutating the JSON files so the loader reports the snapshot
+    not_verifiable instead of raising a checksum mismatch."""
+    dest = str(tmp_path / "d37_snapshot")
+    shutil.copytree(FIXTURE, dest)
+    os.remove(os.path.join(dest, "SHA256SUMS"))
+
+    seed_path = os.path.join(dest, "01_seed.json")
+    with open(seed_path) as f:
+        seed = json.load(f)
+    seed.append({
+        "target_id": "livejudged.example:443", "authority": "livejudged.example",
+        "port": 443, "kind": "name", "connect_ips": ["203.0.113.14"],
+        "paths": [], "aliases": [],
+        "sources": [{"source": "shodan", "observed_at": "2026-08-01T00:00:00Z",
+                      "evidence": "medium: banner session-id leak", "query": "port:443 mcp-session-id"}],
+        "meta": {}, "ssl": None,
+    })
+    with open(seed_path, "w") as f:
+        json.dump(seed, f)
+
+    state_path = os.path.join(dest, "03_state.json")
+    with open(state_path) as f:
+        state = json.load(f)
+    state.append({
+        "target_id": "livejudged.example:443", "host": "livejudged.example", "port": 443,
+        "resolution_status": "ALIVE_NOT_MCP", "evidence": {"reason": "fixture"},
+        "dark_hosts": [], "liveness": "HTTP_OK", "mcp_state": "NOT_MCP_UNVERIFIED",
+        "framework": None, "cors_scope": None, "oauth_resource_metadata": None,
+        "oauth_implied_host": None, "oauth_implied_path": None,
+        "modern_supported_versions": None, "protocol_version": None,
+        "protocol_version_source": None, "protocol_version_offered": "2025-11-25",
+    })
+    with open(state_path, "w") as f:
+        json.dump(state, f)
+
+    verdicts_path = os.path.join(dest, "04_verdicts.json")
+    with open(verdicts_path) as f:
+        verdicts = json.load(f)
+    verdicts.append({
+        "target_id": "livejudged.example:443", "host": "livejudged.example",
+        "resolution_status": "NO_DNS", "rdap_status": "UNREGISTERED",
+        "judged_host": "livejudged.example", "provenance": "PUBLISHED_LISTING",
+        "checked_at": "2026-08-17T03:00:00Z",
+        "verdict": {"takeoverable": True, "method": "RDAP_UNREGISTERED",
+                    "platform": None, "confidence": "high", "review": False},
+    })
+    with open(verdicts_path, "w") as f:
+        json.dump(verdicts, f)
+
+    return dest
+
+
+def test_takeoverable_filter_rendered_over_http_includes_the_live_judged_host(tmp_path):
+    # D37's own instruction: verify against the RENDERED BYTES over HTTP, not
+    # a function return - and the rendered count must equal the independently
+    # computed DB count, never a hardcoded literal.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(_d37_snapshot(tmp_path), db_path)
+    db_conn = sqlite3.connect(db_path)
+    inventory.ensure_views(db_conn)
+    derive.ensure_view(db_conn)
+    expected = db_conn.execute(
+        "SELECT count(*) FROM inventory_host_derived WHERE verdict_takeoverable=1"
+    ).fetchone()[0]
+    db_conn.close()
+    assert expected == 2  # dark1.example (already covered) + livejudged.example
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets?takeover=takeoverable")
+        assert status == 200
+        assert "livejudged.example" in body
+        assert "dark1.example" in body
+        assert f"showing 1-{expected} of {expected}" in body
+        assert "not dark" not in body.split("livejudged.example")[1].split("</tr>")[0]
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 # --- NULL last_seen_live always shows its reason ------------------------------

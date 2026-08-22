@@ -50,12 +50,20 @@ TAKEOVER_LABELS = {
 # host with no verdict row read 'never checked', which told the reader the
 # pipeline had skipped it rather than that it was correctly out of scope -
 # on the real census this misclassified 38,619 rows.
+#
+# D37: D35's own CASE tested `resolution_status` before `verdict_takeoverable`,
+# so any host whose CURRENT resolution_status is live but that still carries a
+# real stage-4 verdict (the verdict is frozen from when it was probed dark;
+# cache is sacred, so it is never recomputed - see coppertruth.net: ALIVE_NOT_MCP
+# today, RDAP_UNREGISTERED/takeoverable=1 from when it was probed dark) had
+# its verdict overwritten as 'not dark'. A verdict that EXISTS always wins
+# over a liveness inference: check verdict_takeoverable FIRST.
 _TAKEOVER_CASE_SQL = """CASE
     WHEN kind = 'ip' THEN 'ip_na'
-    WHEN resolution_status NOT IN ('NO_DNS', 'DANGLING_CNAME', 'DEAD_A_RECORD') THEN 'not_dark'
-    WHEN verdict_takeoverable IS NULL THEN 'never_checked'
     WHEN verdict_takeoverable = 1 THEN 'takeoverable'
-    ELSE 'not_takeoverable'
+    WHEN verdict_takeoverable = 0 THEN 'not_takeoverable'
+    WHEN resolution_status NOT IN ('NO_DNS', 'DANGLING_CNAME', 'DEAD_A_RECORD') THEN 'not_dark'
+    ELSE 'never_checked'
 END"""
 
 # value -> days back from `now`; 'never' (last_seen_live IS NULL) is handled
@@ -269,6 +277,29 @@ def port_rows(conn, host):
 
 def takeover_cell(takeover_code):
     return TAKEOVER_LABELS[takeover_code]
+
+
+def _assert_five_states_partition(codes):
+    """Same style as derive.assert_partitions: raise loudly, naming the gap,
+    rather than let an unknown code or an uncovered row disappear into a
+    silently-wrong count (D37 requirement 3)."""
+    total = len(codes)
+    counts = {}
+    for code in codes:
+        if code not in TAKEOVER_LABELS:
+            raise AssertionError(f"takeover_code value outside the five known states: {code!r}")
+        counts[code] = counts.get(code, 0) + 1
+    bucket_total = sum(counts.values())
+    if bucket_total != total:
+        raise AssertionError(f"takeover states sum to {bucket_total}, not the row count {total}: {counts}")
+    return counts
+
+
+def assert_takeover_partition(conn):
+    """The five takeover states partition every host-grain row - checked
+    against the real host-grain union, not a synthetic table."""
+    rows = conn.execute(f"SELECT takeover_code FROM ({_select_sql()})").fetchall()
+    return _assert_five_states_partition([r[0] for r in rows])
 
 
 def _minute_precision(iso_value):
