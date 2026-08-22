@@ -877,13 +877,30 @@ def _paas_zone_progression_climbs(rows):
     return len(names) >= 2 and all(a <= b for a, b in zip(names, names[1:])) and names[0] < names[-1]
 
 
+def _paas_followup_source_phrase(seen_by):
+    """D59: the follow-up used to say 'sources' unconditionally, which lost
+    the mockup's own 'Which registries listed the 210 open workers.dev
+    servers?' whenever the actual top zone (not always workers.dev - `card`
+    is data-driven) really was registry-only. Named from `seen_by` instead
+    of hardcoded, so the word stays true for whichever zone actually tops
+    the table: a single arm named exactly ('registry only' -> 'registries',
+    matching the registry arm's own eight merged `registry:*` sources), any
+    other single arm named by itself, or the generic plural for a zone seen
+    by more than one arm."""
+    if seen_by == "registry only":
+        return "registries"
+    if seen_by and seen_by.endswith(" only"):
+        return f"the {seen_by[: -len(' only')]} arm"
+    return "sources"
+
+
 def _paas_zone_card_html(conn):
     card = derivations.paas_zone_by_watchlist(conn)
     watchlist_total = derivations.paas_zone_watchlist_mcp_present_total(conn)
     open_total = sum(row[3] for row in card.rows)
     probed_total = sum(row[1] for row in card.rows)
     top_zone_row = max(card.rows, key=lambda row: row[3]) if card.rows else None
-    top_zone, _tp, _tm, top_open, _tseen = top_zone_row or (None, 0, 0, 0, None)
+    top_zone, _tp, _tm, top_open, top_seen_by = top_zone_row or (None, 0, 0, 0, None)
 
     progression = derivations.paas_zone_mcp_present_by_arm(conn)
     prog_rows = progression.rows
@@ -906,8 +923,9 @@ def _paas_zone_card_html(conn):
         meaning = (
             f"The same {len(card.rows)}-zone watchlist, counted by distinct name, one "
             "arm at a time, oldest arm first by its own first-seen snapshot — never "
-            "sorted by the count itself. A change here is about which arm looked, "
-            "not about the zone."
+            "sorted by the count itself. The limit was never <code>host.</code> versus "
+            "<code>web.</code> query prefixes; it was which seed arm looked, not about "
+            "the zone."
         )
     else:
         heading = (
@@ -918,7 +936,8 @@ def _paas_zone_card_html(conn):
 
     followups = []
     if top_zone and top_open:
-        followups.append(f"Which sources listed the {top_open:,} open {top_zone} servers?")
+        source_phrase = _paas_followup_source_phrase(top_seen_by)
+        followups.append(f"Which {source_phrase} listed the {top_open:,} open {top_zone} servers?")
     else:
         followups.append(f"Which zones account for most of the {open_total:,} open servers seen here?")
     zero_zone = next((row[0] for row in card.rows if row[1] == 0), None)
