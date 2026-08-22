@@ -113,17 +113,34 @@ _EMPTY_DATE_CAVEAT = (
 cards.assert_no_topic_codes(_EMPTY_DATE_CAVEAT)
 
 
-def _ip_view_clause(filters):
-    """D56: the caveat used to unconditionally claim the IP-keyed rows
+def _ip_rows_surviving_filter(conn, filters, now):
+    """D78: the count of IP-keyed host rows (`inventory_ip_host_derived`,
+    the same table `ip_keyed_summary` reads) that still match the FULL
+    active filter combination - every axis in `FILTER_KEYS`, run through the
+    exact same `_apply_filters` the table above uses, not just `kind`.
+    `domain_class=CUSTOM_DOMAIN`, `takeover=not_dark` and any `paas_zone`
+    value each exclude every IP row just as completely as `?kind=name`
+    does - none of those rows have a domain to classify, a PaaS zone, or an
+    in-scope takeover verdict - so the caveat's clause has to be driven by
+    this count, not by which single axis happened to produce it."""
+    cols = ", ".join(_TARGET_COLUMNS)
+    base = f"SELECT {cols}, {_TAKEOVER_CASE_SQL} AS takeover_code FROM inventory_ip_host_derived"
+    where_sql, params = _apply_filters(filters, now)
+    return conn.execute(f"SELECT COUNT(*) FROM ({base}){where_sql}", params).fetchone()[0]
+
+
+def _ip_view_clause(surviving_count):
+    """D56/D78: the caveat used to unconditionally claim the IP-keyed rows
     'appear in the default view below like any other host row' - true only
-    when the Kind filter isn't excluding them. Under `?kind=name` every one
-    of those rows has already been filtered out of the table above, so the
-    claim must flip rather than stay fixed prose under a filter that
-    contradicts it."""
-    if filters.get("kind") == "name":
+    when the active filter combination isn't excluding all of them. The
+    flip is decided from `surviving_count` (host grain, computed by
+    `_ip_rows_surviving_filter` over every active filter at once), never
+    from which single axis was set - see that function's docstring for why
+    a `kind`-only special case under-fires on the other ten axes."""
+    if surviving_count == 0:
         return (
-            "are excluded from the view below by the active <b>Kind</b> filter "
-            "(set to <code>name</code>) rather than appearing as host rows"
+            "are excluded from the view below by the active filter "
+            "combination above rather than appearing as host rows"
         )
     return (
         "appear in the default view below like any other host row; filter "
@@ -946,7 +963,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         ip_mcp_positive=f'{ip_summary["mcp_positive"]:,}',
         ip_open=f'{ip_summary["open_count"]:,}',
         reason=inventory.IP_EXCLUSION_REASON,
-        view_clause=_ip_view_clause(filters),
+        view_clause=_ip_view_clause(_ip_rows_surviving_filter(conn, filters, resolved_now)),
     )
     checked_at_caveat = _checked_at_caveat(conn)
     if checked_at_caveat:

@@ -1,3 +1,4 @@
+import datetime
 import html
 import http.client
 import inspect
@@ -806,6 +807,98 @@ def test_ip_caveat_still_claims_it_appears_when_kind_ip_is_selected(conn):
     # away from them - the original claim still holds and must not flip.
     body = targets.render_body(conn, "kind=ip", now=NOW)
     assert "appear in the default view below like any other host row" in body
+
+
+# --- D78: the flip must be driven by ACTUAL survival under any of the 11 ---
+# select axes, not by a `kind`-only special case ------------------------------
+
+def _direct_ip_survivor_count(conn, key, value, now):
+    """Independent of targets._ip_rows_surviving_filter / _apply_filters -
+    counts IP-keyed host rows (`inventory_ip_host_derived`) matching ONE
+    filter value, using either a plain column equality or (for the three
+    axes with special semantics) the same rule the UI documents for that
+    axis, so this check cannot pass merely by re-running the code under
+    test against itself."""
+    if key in ("provenance", "last_seen_source"):
+        if value == "ABSENT":
+            return conn.execute(
+                f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} IS NULL"
+            ).fetchone()[0]
+        return conn.execute(
+            f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} = ?", (value,)
+        ).fetchone()[0]
+    if key == "last_seen_live":
+        if value == "never":
+            return conn.execute(
+                "SELECT COUNT(*) FROM inventory_ip_host_derived WHERE last_seen_live IS NULL"
+            ).fetchone()[0]
+        days = targets._LAST_SEEN_LIVE_RANGES[value]
+        cutoff = (
+            targets._parse_now(now) - datetime.timedelta(days=days)
+        ).replace(microsecond=0).isoformat()
+        return conn.execute(
+            "SELECT COUNT(*) FROM inventory_ip_host_derived WHERE last_seen_live >= ?", (cutoff,)
+        ).fetchone()[0]
+    if key == "takeover":
+        # kind='ip' rows are unconditionally 'ip_na' by the shared CASE
+        # (targets._TAKEOVER_CASE_SQL, tested independently by D35/D37) -
+        # every other takeover value excludes every IP row by construction.
+        return conn.execute(
+            f"SELECT COUNT(*) FROM (SELECT *, {targets._TAKEOVER_CASE_SQL} AS takeover_code "
+            "FROM inventory_ip_host_derived) WHERE takeover_code = ?", (value,)
+        ).fetchone()[0]
+    return conn.execute(
+        f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} = ?", (value,)
+    ).fetchone()[0]
+
+
+def test_ip_caveat_clause_flips_with_actual_survival_on_every_select_axis(combined_conn):
+    # D78: targets.py:116-133's old _ip_view_clause tested only
+    # filters.get('kind') == 'name'. domain_class=CUSTOM_DOMAIN,
+    # takeover=not_dark and any paas_zone value each exclude every one of
+    # this fixture set's 2 IP-keyed rows (they are all domain_class=
+    # IP_LITERAL, paas_zone=NULL, takeover_code=ip_na) just as completely as
+    # kind=name does - the old code kept claiming those rows "appear in the
+    # default view below" regardless. This drives every value of every one
+    # of the 11 select axes (FILTER_KEYS minus the free-text `host` field)
+    # and requires the caveat's clause to be the excluded variant if and
+    # only if the direct DB count of surviving IP-keyed rows is zero.
+    now = "2026-08-18T00:00:00+00:00"
+    axis_values = {
+        "mcp_confidence": targets._MCP_CONFIDENCE_OPTIONS,
+        "access": targets._ACCESS_OPTIONS,
+        "last_seen_source": targets._LAST_SEEN_SOURCE_OPTIONS,
+        "takeover": tuple(targets.TAKEOVER_LABELS),
+        "kind": targets._KIND_OPTIONS,
+        "last_seen_live": tuple(targets._LAST_SEEN_LIVE_RANGES) + ("never",),
+        "domain_class": classify.DOMAIN_CLASSES,
+        "paas_zone": ("workers.dev", "azurecontainerapps.io"),
+        "provenance": ("CERT_OR_WEB_PROPERTY", "PUBLISHED_LISTING", "ABSENT"),
+        "arm": ("registry", "censys+censys_web+registry+shodan"),
+        "snapshot": ("analysis_snapshot_d06_registry", "analysis_snapshot_d09"),
+    }
+    assert set(axis_values) == set(targets.FILTER_KEYS) - {"host"}, (
+        "this test must drive every select axis, not a subset"
+    )
+
+    saw_excluded = saw_included = False
+    for key, values in axis_values.items():
+        for value in values:
+            expected_count = _direct_ip_survivor_count(combined_conn, key, value, now)
+            body = targets.render_body(combined_conn, f"{key}={value}", now=now)
+            excluded = "excluded from the view below by the active filter" in body
+            included = "appear in the default view below like any other host row" in body
+            assert excluded != included, (key, value, "caveat must state exactly one variant")
+            if expected_count == 0:
+                assert excluded, f"{key}={value}: 0 IP rows survive but caveat still claims inclusion"
+                saw_excluded = True
+            else:
+                assert included, f"{key}={value}: {expected_count} IP rows survive but caveat claims exclusion"
+                saw_included = True
+
+    # Sanity: the fixture combination must actually exercise both branches,
+    # or this test would pass even if the flip were hardcoded either way.
+    assert saw_excluded and saw_included
 
 
 def test_provenance_label_states_its_own_coverage(conn):
