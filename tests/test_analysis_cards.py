@@ -528,3 +528,89 @@ def test_the_evidence_tier_cards_total_is_queried_independently(conn):
     assert sum(row[-1] for row in card.rows) == independent_total
     html_out = funnel.render_body(conn, watch_dir=None)
     assert f"{independent_total:,} targets answered HTTP but showed no MCP" in html_out
+
+
+# --- D55: the generic bare-percentage guard, for the three routes that ------
+# never compute a per-arm rate at all (so there is no "pooled arm" token to
+# validate - the funnel's own `_assert_no_pooled_percentage` stays there) but
+# must still be unable to render an unvetted '%' silently.
+
+def test_assert_no_bare_percentage_rejects_an_unvetted_percent():
+    with pytest.raises(cards.BarePercentageError):
+        cards.assert_no_bare_percentage("targets", "<p>MCP_OPEN is 38.0% of the pooled arm.</p>")
+
+
+def test_assert_no_bare_percentage_names_the_route_in_the_message():
+    with pytest.raises(cards.BarePercentageError, match="targets:"):
+        cards.assert_no_bare_percentage("targets", "<p>38.0%</p>")
+
+
+def test_assert_no_bare_percentage_strips_details_text():
+    # SQL shown in a collapsed <details> can contain a literal '%' (a LIKE
+    # clause) - that is developer-authored query text, never a rendered rate.
+    cards.assert_no_bare_percentage(
+        "targets", "<details><summary>show the query</summary><pre>WHERE host LIKE '%.example'</pre></details>"
+    )
+
+
+def test_assert_no_bare_percentage_strips_href_percent_escapes():
+    # A follow-up link's urlencoded SQL carries %3F etc - not a rendered rate.
+    cards.assert_no_bare_percentage("runs", '<a href="/drill?q=host%20LIKE%20%27%25%27">follow-up</a>')
+
+
+def test_assert_no_bare_percentage_permits_a_caller_vetted_pattern():
+    cards.assert_no_bare_percentage(
+        "runs",
+        "<p>2,161 (3.3%) appear in more than one run.</p>",
+        allowed_patterns=(re.compile(r"\([\d.]+%\) appear in more than one run"),),
+    )
+
+
+def test_assert_no_bare_percentage_still_rejects_what_the_vetted_pattern_does_not_cover():
+    # The same page, but the pooled-rate text is NOT the vetted shape - the
+    # guard must not treat "some allowed_patterns were given" as a licence
+    # to admit every '%' on the page.
+    with pytest.raises(cards.BarePercentageError):
+        cards.assert_no_bare_percentage(
+            "runs",
+            "<p>2,161 (3.3%) appear in more than one run. Also, 38.0% of the pooled arm.</p>",
+            allowed_patterns=(re.compile(r"\([\d.]+%\) appear in more than one run"),),
+        )
+
+
+def test_bare_percentage_guard_runs_on_targets_runs_and_drill_over_http(tmp_path, monkeypatch):
+    # VERIFY AGAINST THE RENDERED BYTES: a pooled percentage smuggled into
+    # each of the three non-funnel routes must turn that live route's
+    # response into a 500 naming BarePercentageError, not render silently.
+    from analysis import runs, targets
+
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(os.path.join(os.path.dirname(__file__), "fixtures", "analysis_snapshot"), db_path)
+    pooled = "<p>MCP_OPEN is 38.0% of the pooled arm.</p>"
+
+    monkeypatch.setattr(targets, "_checked_at_caveat", lambda conn: pooled)
+    monkeypatch.setattr(runs, "_overlap_card_html", lambda conn: pooled)
+    monkeypatch.setattr(runs, "_drill_state_card_html", lambda conn, snapshot, run_total: pooled)
+
+    import http.client
+    import threading
+
+    from analysis import server
+
+    srv = server.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent")
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for path in ("/targets", "/runs", "/drill"):
+            conn = http.client.HTTPConnection(*srv.server_address)
+            try:
+                conn.request("GET", path)
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+            finally:
+                conn.close()
+            assert resp.status == 500, f"{path}: expected the pooled '%' to fail the route, got {resp.status}"
+            assert "BarePercentageError" in body, f"{path}: 500 body did not name the guard: {body}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
