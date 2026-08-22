@@ -823,7 +823,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     # D36: "enum values get a human gloss on first use" (DASHBOARD.md's card
     # style rule) - one seen-set per axis, scoped to this single render, so
     # the gloss appears once per axis rather than once per row.
-    seen_confidence, seen_access, seen_state = set(), set(), set()
+    seen_confidence, seen_access, seen_state, seen_resolution = set(), set(), set(), set()
 
     body_rows = []
     for row in rows:
@@ -859,8 +859,11 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         if host in expanded:
             for port_row in port_rows(conn, host):
                 state_cell = cards.first_use_gloss(port_row["mcp_state"], derive.STATE_GLOSS, seen_state)
+                resolution_cell = cards.first_use_gloss(
+                    port_row["resolution_status"], derive.RESOLUTION_STATUS_GLOSS, seen_resolution
+                )
                 detail = (
-                    f'{_e(port_row["resolution_status"])} · protocol '
+                    f'{resolution_cell} · protocol '
                     f'{_e(port_row["protocol_version"]) or "—"} · '
                     f'<code>{_e(port_row["endpoint_path"]) or "—"}</code>'
                 )

@@ -1,0 +1,143 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mp-alive.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "mp-alive.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mp-alive.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 8080,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "mp-alive.example:8080"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {
+        "host": "mp-dark.example",
+        "reason": "NO_DNS"
+      }
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mp-dark.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "mp-dark.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {
+        "host": "mp-dark.example",
+        "reason": "DANGLING_CNAME"
+      }
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mp-dark.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 8080,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "DANGLING_CNAME",
+    "target_id": "mp-dark.example:8080"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {
+        "host": "mp-dead.example",
+        "reason": "DEAD_A_RECORD"
+      }
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mp-dead.example",
+    "liveness": "DEAD_A_RECORD",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "DEAD_A_RECORD",
+    "target_id": "mp-dead.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mp-dead.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 9000,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "mp-dead.example:9000"
+  }
+]

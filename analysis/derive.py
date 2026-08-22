@@ -156,6 +156,20 @@ STATE_GLOSS = {
     "UNREACHABLE": "no connection at any layer",
 }
 
+# D62: resolution_status is the OTHER bare enum in targets.py's port-expand
+# sub-rows (mcp_state gets STATE_GLOSS above; resolution_status got nothing).
+# The two dark reasons read the same at a glance - "gone" - so the gloss
+# spells out the actionable difference: NO_DNS/DANGLING_CNAME are the name
+# itself going away (acquirable), DEAD_A_RECORD is the name still owned but
+# the service behind it down (not a takeover target at all).
+RESOLUTION_STATUS_GLOSS = {
+    "NO_DNS": "no DNS record at all — the name is free to register",
+    "DANGLING_CNAME": "CNAME points at an unclaimed provider slot — acquirable there",
+    "DEAD_A_RECORD": "name still resolves, nothing answers — registered, not a takeover target",
+    "ALIVE_MCP": "resolves and served MCP as of the last probe",
+    "ALIVE_NOT_MCP": "resolves and answered HTTP, but not MCP",
+}
+
 
 def source_family(source):
     return (source or "").split(":", 1)[0]

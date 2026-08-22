@@ -17,6 +17,7 @@ FIXTURE = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
 FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
+FIXTURE_D62 = os.path.join(HERE, "fixtures", "analysis_snapshot_d62_resolution_gloss")
 NOW = "2026-08-18T00:00:00+00:00"
 
 
@@ -609,6 +610,79 @@ def test_expanded_multi_port_host_shows_a_distinguishable_detail_per_port(conn):
     sub_rows = re.findall(r'<tr class="sub">.*?</tr>', body)
     assert len(sub_rows) == 2
     assert sub_rows[0] != sub_rows[1]
+
+
+# --- D62: resolution_status was the one bare enum in the sub-row -------------
+
+def test_every_enum_token_in_expanded_sub_rows_is_glossed_on_first_use(tmp_path):
+    # AC1: over HTTP, with at least three expanded multi-port hosts, every
+    # distinct [A-Z][A-Z0-9_]{2,} token found inside tr.sub cells must carry
+    # a .gloss on its FIRST occurrence. Before D62, resolution_status
+    # (ALIVE_MCP, NO_DNS, DANGLING_CNAME, DEAD_A_RECORD, ALIVE_NOT_MCP) had
+    # no gloss map at all, so this failed on exactly those five tokens while
+    # the mcp_state tokens (already glossed since D36) passed clean.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_D62, db_path)
+
+    # Independently derived from the DB, never hardcoded - the set of
+    # resolution_status values this fixture actually carries, so the sweep
+    # below can assert they were swept rather than merely not contradicted.
+    check_conn = sqlite3.connect(db_path)
+    inventory.ensure_views(check_conn)
+    derive.ensure_view(check_conn)
+    expected_resolution_statuses = {
+        row["resolution_status"]
+        for host in ("mp-alive.example", "mp-dark.example", "mp-dead.example")
+        for row in targets.port_rows(check_conn, host)
+    }
+    check_conn.close()
+    assert len(expected_resolution_statuses) == 5  # this fixture's whole point
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(
+            srv, "/targets?expand=mp-alive.example,mp-dark.example,mp-dead.example"
+        )
+        assert status == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    sub_rows = re.findall(r'<tr class="sub">.*?</tr>', body, re.S)
+    assert len(sub_rows) == 6  # 3 hosts x 2 ports each - all three expanded at once
+    sub_html = "".join(sub_rows)
+
+    # An enum value always renders inside <code>...</code> (cards.first_use_
+    # gloss's own contract) - scanning for [A-Z][A-Z0-9_]{2,} tokens INSIDE
+    # <code> (rather than the whole sub-row blob, which also contains the
+    # gloss's own explanatory prose - "resolves and served MCP..." legitimately
+    # contains the bare word "MCP") is what makes this a check on the enum
+    # cells themselves, not a false positive on their own descriptions.
+    # The token set is still DERIVED from the rendered bytes, never
+    # enumerated here - a future enum value added upstream is caught by this
+    # same test without an edit.
+    seen = set()
+    tokens_in_order = []
+    for m in re.finditer(r"<code>([A-Z][A-Z0-9_]{2,})</code>", sub_html):
+        token = m.group(1)
+        if token not in seen:
+            seen.add(token)
+            tokens_in_order.append((token, m.end()))
+    assert len(tokens_in_order) >= 2  # at least one mcp_state + one resolution_status token
+    # Every resolution_status value this fixture carries must actually have
+    # been swept as a <code>-wrapped token - if it were still rendered bare
+    # (this story's own defect), it would be invisible to the <code> regex
+    # above and the loop below would pass vacuously over mcp_state alone.
+    assert expected_resolution_statuses <= seen, (
+        f"resolution_status values never rendered inside <code>: "
+        f"{expected_resolution_statuses - seen}"
+    )
+
+    for token, end in tokens_in_order:
+        tail = sub_html[end:end + 40]
+        assert tail.startswith(' <span class="gloss">'), (
+            f"{token!r} first occurrence in a sub-row has no gloss: {tail!r}"
+        )
 
 
 # --- URL state round-trips exactly --------------------------------------------

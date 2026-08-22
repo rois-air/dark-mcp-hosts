@@ -1,0 +1,21 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D62 resolution_status gloss rows",
+  "seed": {
+    "source_counts": {
+      "shodan": 6
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 6
+  },
+  "snapshot": "analysis_snapshot_d62_resolution_gloss",
+  "stages_run": [
+    1,
+    2,
+    3
+  ],
+  "taken_at": "2026-08-22",
+  "why": "Synthetic fixture for D62 - three multi-port hosts spanning all five resolution_status values, to prove the port-expand sub-row glosses each on first use."
+}
