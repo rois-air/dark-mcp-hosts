@@ -36,10 +36,12 @@ def _db_with(tmp_path, *snapshot_dirs):
     return db_path
 
 
-def _running_server(db_path, snapshots_root="/nonexistent/snapshots-root-for-tests", run_fn=None):
+def _running_server(db_path, snapshots_root="/nonexistent/snapshots-root-for-tests", run_fn=None, watch_dir=None):
     # Never fall through to the real `snapshots/` (a symlink to machine-local,
     # gitignored data) - tests must be offline and pin their own root.
-    srv = server.make_server(port=0, db_path=db_path, snapshots_root=snapshots_root, run_fn=run_fn)
+    srv = server.make_server(
+        port=0, db_path=db_path, snapshots_root=snapshots_root, run_fn=run_fn, watch_dir=watch_dir,
+    )
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
     return srv
@@ -485,13 +487,40 @@ def test_index_shows_what_this_census_found_with_both_narrative_cards(tmp_path):
 
 
 def test_every_route_shows_at_least_one_followup_link(tmp_path):
+    # D43: `body.count("followups")` is unconditionally > 0 on every route -
+    # `_STYLE` emits the literal word five times (`.followups{`, `.followups
+    # .lbl{`, ...) whether or not a single followup link is rendered. Count
+    # the actual div class and a real drill href instead - either is absent
+    # from `_STYLE` (a CSS rule is never `class="followups"` verbatim, and
+    # `_STYLE` contains no `href="/drill?` at all).
     db_path = _db_with(tmp_path, FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, home = _get(srv, "/")
-        assert home.count("followups") > 0
+        assert home.count('class="followups"') > 0
+        assert home.count('href="/drill?') > 0
         _, drill = _get(srv, "/drill")
-        assert drill.count("followups") > 0
+        assert drill.count('class="followups"') > 0
+        assert drill.count('href="/drill?') > 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_funnel_route_with_a_fixture_watch_dir_renders_the_coverage_line_on_bytes(tmp_path):
+    # D43 AC5: every existing watch-related assertion calls funnel.render_body
+    # directly; none of them fetch a route over real HTTP with a fixture
+    # watch_dir wired into the running server the way `--watch-dir` actually
+    # is in production (analysis/__main__.py -> server.make_server).
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    watch_dir = os.path.join(HERE, "fixtures", "watch")
+    srv = _running_server(db_path, watch_dir=watch_dir)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        assert "RDAP has run on" in body
+        assert re.search(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%", body)
+        assert "Coverage: UNKNOWN" not in body
     finally:
         srv.shutdown()
         srv.server_close()
@@ -752,9 +781,14 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
 
         status, targets_body = _get(srv, "/targets")
         assert status == 200
+        # D43: this was pinned at "followups": 0 - a frozen artefact of D21's
+        # criterion never actually being met on this route, not a real
+        # property of the page. /targets now carries one real follow-up
+        # (the IP-keyed-rows question beside its own summary card), so the
+        # zero is unpinned to the real count rather than re-frozen.
         assert _counts(targets_body) == {
-            "h2": 1, "h3": 0, "table": 1, "tfoot": 0, "followups": 0,
-            "followup_links": 0, "strips": 0, "chips": 0, "cards": 0,
+            "h2": 1, "h3": 0, "table": 1, "tfoot": 0, "followups": 1,
+            "followup_links": 1, "strips": 0, "chips": 0, "cards": 0,
         }
 
         status, drill_body = _get(srv, "/drill")
@@ -776,9 +810,12 @@ def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_pat
     try:
         status, body = _get(srv, "/runs")
         assert status == 200
+        # D43: this was pinned at "followups": 0, same defect as /targets
+        # above - /runs now carries one real follow-up (the overlap card's
+        # own "which targets are shared" question).
         assert _counts(body) == {
-            "h2": 1, "h3": 4, "table": 3, "tfoot": 0, "followups": 0,
-            "followup_links": 0, "strips": 0, "chips": 0, "cards": 4,
+            "h2": 1, "h3": 4, "table": 3, "tfoot": 0, "followups": 1,
+            "followup_links": 1, "strips": 0, "chips": 0, "cards": 4,
         }
         # The two cards this fixture pair exists to exercise (D33) - proof
         # this is the live route's bytes, not a coincidental count match.

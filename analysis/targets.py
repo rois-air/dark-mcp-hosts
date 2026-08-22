@@ -619,6 +619,6 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{pager_html}"
         f"{table_html}"
         f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
-        f"{cards.followups_html(IP_KEYED_SUMMARY_SQL, [f'Which snapshots contributed the {ip_summary[\"total\"]:,} IP-keyed rows?'])}"
+        f"{ip_followups}"
         "</section>"
     )

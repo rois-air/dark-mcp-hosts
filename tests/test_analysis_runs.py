@@ -305,17 +305,36 @@ def test_drill_route_honors_an_explicit_snapshot_query_param(db_path):
 
 # --- D23: one grain per run - header, matrix, funnel and drill partition agree ---
 
-def test_header_count_and_drill_partition_total_agree_for_every_loaded_run(conn):
+_DRILL_HEADER_COUNT_RE = re.compile(r"([\d,]+) targets")
+_DRILL_TFOOT_TOTAL_RE = re.compile(r"<tfoot>.*?<td[^>]*>Total</td>\s*<td[^>]*>([\d,]+)</td>", re.DOTALL)
+
+
+def test_header_count_and_drill_partition_total_agree_for_every_loaded_run(conn, db_path):
     # The defect this story fixes: three of four real runs printed a header
     # count that contradicted the partition total directly beneath it
-    # (18085 vs 18092, ...). Assert equality for every run this test DB
-    # loads, not just the one that happened to agree before the fix.
-    for run in runs.list_runs(conn):
-        top, rest_count, _, drill_total = runs.state_distribution(conn, run["snapshot"])
-        assert run["targets"] == drill_total, run["snapshot"]
-        # And the rendered drilldown never raises PartitionMismatch doing
-        # the same check through cards.render_card.
-        runs.render_drilldown_body(conn, run["snapshot"])
+    # (18085 vs 18092, ...). D43: the original version of this test asserted
+    # the two counts equal on FUNCTION RETURN VALUES, then called
+    # render_drilldown_body a second time with no assertion at all - a
+    # PartitionMismatch inside cards.render_card would have failed it, but
+    # two DIFFERENT correct-looking numbers rendered side by side never
+    # would have. Parse both numbers out of the actual rendered bytes served
+    # over HTTP instead, for every run this test DB loads - not just the one
+    # that happened to agree before the fix.
+    srv = _running_server(db_path)
+    try:
+        for run in runs.list_runs(conn):
+            status, body = _get(srv, f"/drill?snapshot={run['snapshot']}")
+            assert status == 200
+            header_match = _DRILL_HEADER_COUNT_RE.search(body)
+            tfoot_match = _DRILL_TFOOT_TOTAL_RE.search(body)
+            assert header_match, f"{run['snapshot']}: no header target count found in rendered bytes"
+            assert tfoot_match, f"{run['snapshot']}: no tfoot Total row found in rendered bytes"
+            header_count = int(header_match.group(1).replace(",", ""))
+            tfoot_total = int(tfoot_match.group(1).replace(",", ""))
+            assert header_count == tfoot_total == run["targets"], run["snapshot"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_seedless_state_rows_named_with_their_count_in_rendered_output(orphan_conn):
