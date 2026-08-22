@@ -363,17 +363,28 @@ _CONFIDENCE_GLOSS = (
     '<em>not</em> mean reachable; that is the next axis.'
 )
 
+_ACCESS_GLOSS = (
+    'A separate axis over the MCP-positive subset only — declared and checked, '
+    'not assumed: {mcp_host_rows} of {total_host_rows} host rows, {mcp_targets} '
+    'of {total_targets} probe targets. The remaining {none_host_rows} host rows '
+    '/ {none_targets} probe targets are <code>mcp_confidence=NONE</code>, where '
+    '<code>access</code> is NULL by construction — there is no access to report '
+    'for a target with no MCP evidence at all.'
+)
+
 _IP_EXCLUSION_GLOSS = (
     '<b>{names} names</b> is the true hostname count. <b>{ip_hosts} IP-keyed '
     'hosts</b> are counted alongside it, never inside it: {reason}.'
 )
 
 _DARK_WIDE_GLOSS = (
-    'Dark = the name itself is gone. The <b>wider</b> definition additionally '
-    'counts <code>DEAD_A_RECORD</code> and reads <b>{wide_hostnames} hostnames '
-    '/ {wide_targets} probe targets</b>, but those are services merely down on '
-    'domains still registered. Both are shown because one word carrying two '
-    'meanings is how a large gap between them travels unnoticed.'
+    'Dark = the name itself is gone (<code>NO_DNS</code> {no_dns_hostnames}, '
+    '<code>DANGLING_CNAME</code> {dangling_hostnames}) — someone could acquire '
+    'it. The <b>wider</b> definition additionally counts <code>DEAD_A_RECORD</code> '
+    'and reads <b>{wide_hostnames} hostnames / {wide_targets} probe targets</b>, '
+    'but those are services merely down on domains still registered. Both are '
+    'shown because one word carrying two meanings is how a {multiplier}&times; '
+    'gap between them travels unnoticed.'
 )
 
 _DARK_FIELD_DISAGREEMENT_CAVEAT = (
@@ -610,6 +621,13 @@ def render_body(conn, watch_dir=None, provenance=None):
         + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=_n(host_rows), targets=_n(probe_targets))}</p>'
     )
 
+    none_host_rows = host_rows - mcp_positive_host_rows
+    none_targets = probe_targets - mcp_positive_targets
+    access_gloss = _ACCESS_GLOSS.format(
+        mcp_host_rows=_n(mcp_positive_host_rows), total_host_rows=_n(host_rows),
+        mcp_targets=_n(mcp_positive_targets), total_targets=_n(probe_targets),
+        none_host_rows=_n(none_host_rows), none_targets=_n(none_targets),
+    )
     access_val = (
         '<div class="bands">'
         + "".join(
@@ -618,13 +636,21 @@ def render_body(conn, watch_dir=None, provenance=None):
         )
         + "</div>"
         + composition_html
+        + f'<p class="gloss">{access_gloss}</p>'
     )
+
+    reason_split_card = derivations.dark_narrow_reason_split(conn)
+    reason_split_hostnames = {row[0]: row[1] for row in reason_split_card.rows}
+    no_dns_hostnames = reason_split_hostnames.get("NO_DNS", 0)
+    dangling_hostnames = reason_split_hostnames.get("DANGLING_CNAME", 0)
+    _assert_sum("dark narrow reason split", no_dns_hostnames + dangling_hostnames, narrow["hostnames"])
+    multiplier = round(wide["hostnames"] / narrow["hostnames"], 1) if narrow["hostnames"] else 0.0
 
     dark_val = (
         f'<div class="big">{_n(narrow["hostnames"])} hostnames dark <small>&middot; '
         f'{_n(narrow["probe_targets"])} probe targets</small></div>'
         f'{composition_html}'
-        f'<p class="gloss">{_DARK_WIDE_GLOSS.format(wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]))}</p>'
+        f'<p class="gloss">{_DARK_WIDE_GLOSS.format(no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames), wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier)}</p>'
         f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]))}</div>'
     )
 
@@ -632,7 +658,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         "<details><summary>show the query</summary><pre>"
         f"{_e(HEADER_SQL)};\n{_e(COMPOSITION_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
-        f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
+        f"{_e(dark_card.sql)};\n{_e(reason_split_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
         f"{_e(derivations.SEEDLESS_STATE_SQL)};\n{_e(derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL)}"
         "</pre></details>"
     )
@@ -704,23 +730,62 @@ _EVIDENCE_HEADERS = ["What the source actually saw", "Tier", "Targets"]
 _EVIDENCE_TIER_PILL = {"low": "m", "medium": "g", "high": "r", "untiered": ""}
 
 
+# T15's own trimmed probe path list (PRIMARY_PATHS in
+# darkhosts/stages/s2_probe.py) has six entries - not imported (that stage
+# pulls in the full MCP-Scanner bridge + httpx, a dependency weight this
+# read-only layer has no reason to carry for one integer), but named here
+# the way an RFC number is: a fixed engineering fact about the pipeline,
+# never a census measurement that could drift with the loaded snapshot set.
+_PRIMARY_PATH_COUNT = "six"
+
+
+def _paas_zone_progression_html(rows):
+    return " &rarr; ".join(f"{present:,}" for _arm, _probed, present in rows)
+
+
 def _paas_zone_card_html(conn):
     card = derivations.paas_zone_by_watchlist(conn)
     by_zone = {row[0]: row for row in card.rows}
     open_total = sum(row[3] for row in card.rows)
     probed_total = sum(row[1] for row in card.rows)
+    top_zone_row = max(card.rows, key=lambda row: row[3]) if card.rows else None
+    top_zone, _tp, _tm, top_open, _tseen = top_zone_row or (None, 0, 0, 0, None)
+
+    progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
+    if len(progression) >= 2:
+        weakest_arm, _wp, weakest_n = progression[0]
+        strongest_arm, _sp, strongest_n = progression[-1]
+        heading = (
+            f"MCP-present PaaS-zone names climb {_paas_zone_progression_html(progression)} "
+            f"as the seed arm changes — the {_e(weakest_arm)} arm found {weakest_n:,}, "
+            f"the {_e(strongest_arm)} arm found {strongest_n:,}"
+        )
+        meaning = (
+            f"Counting the same metric across every loaded arm — MCP-present names in a "
+            f"fixed {len(card.rows)}-zone watchlist — the figure climbs as the seed arm "
+            "changes. The gap is about which arm looked, not about the zone."
+        )
+    else:
+        heading = (
+            f"{open_total:,} MCP servers found open across the seeded PaaS zone watchlist "
+            f"({probed_total:,} probed)"
+        )
+        meaning = _PAAS_ZONE_MEANING
 
     followups = []
-    workers_dev = by_zone.get("workers.dev")
-    if workers_dev and workers_dev[3] > 0:
-        followups.append(f"Which registries listed the {workers_dev[3]:,} open workers.dev servers?")
+    if top_zone and top_open:
+        followups.append(f"Which sources listed the {top_open:,} open {top_zone} servers?")
     else:
         followups.append(f"Which zones account for most of the {open_total:,} open servers seen here?")
+    zero_zone = next((row[0] for row in card.rows if row[1] == 0), None)
+    if zero_zone:
+        followups.append(f"If {zero_zone} were seeded, how many names would we expect?")
+    if top_zone and top_open:
+        followups.append(f"Are the {top_zone} servers distinct deployments or one template repeated?")
 
     return cards.render_card(
-        f"{open_total:,} MCP servers found open across the seeded PaaS zone watchlist "
-        f"({probed_total:,} probed)",
-        _PAAS_ZONE_MEANING,
+        heading,
+        meaning,
         card,
         headers=_PAAS_ZONE_HEADERS,
         numeric_columns={"probed", "mcp_present", "open_count"},
@@ -736,19 +801,29 @@ def _evidence_tier_card_html(conn):
     card = derivations.evidence_tier_by_target(conn)
     total = sum(row[-1] for row in card.rows)
     high_targets = sum(row[-1] for row in card.rows if row[-2] == "high")
+    per_source_total = derivations.evidence_tier_per_source_total(conn)
 
     followups = [f"How come {total:,} NOT_MCP_UNVERIFIED appear in the seed in the first place?"]
     caveat = None
     if high_targets:
         caveat = (
             f"<b>The residue is the finding.</b> {high_targets:,} targets carry the "
-            "strongest possible seed evidence and still show no MCP — alive, located "
-            "by a scanner, nothing found."
+            f"strongest possible seed evidence and all {high_targets:,} answered "
+            f"HTTP — alive, located by a scanner, {_PRIMARY_PATH_COUNT} paths probed, "
+            "nothing found. The seed carries this evidence in "
+            "<code>meta.censys_mcp_endpoint</code>, so the next question is whether "
+            "the path the source knew was among the paths we tried."
         )
         followups.append(
             f"For the {high_targets:,} high-evidence misses, was the endpoint path "
             "among the paths we probed?"
         )
+
+    details_note = (
+        f"Counting per <em>source</em> instead of per target gives {per_source_total:,} "
+        f"against {total:,} rows — an excess of exactly the multi-source targets. "
+        "That was a published defect."
+    )
 
     return cards.render_card(
         f"{total:,} targets answered HTTP but showed no MCP",
@@ -759,6 +834,7 @@ def _evidence_tier_card_html(conn):
         pill={"tier": _EVIDENCE_TIER_PILL},
         partition=cards.PartitionSpec(column="targets", expected_total=total, label="Highest tier per target"),
         caveat=caveat,
+        details_note=details_note,
         followups=followups,
         anchor="evidence-tiers",
     )

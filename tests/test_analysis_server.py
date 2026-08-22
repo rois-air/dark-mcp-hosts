@@ -883,8 +883,10 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
             # D36: a per-run composition strip now renders under every one of
             # the five funnel stages (seed/confidence/access/dark/takeoverable),
             # not just the first.
+            # D45: the PaaS-zone card now offers up to three follow-up
+            # questions (mirroring the mockup's own three) instead of one.
             "h2": 2, "h3": 2, "table": 2, "tfoot": 1, "followups": 2,
-            "followup_links": 2, "strips": 5, "chips": 10, "cards": 3,
+            "followup_links": 3, "strips": 5, "chips": 10, "cards": 3,
         }
         # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
         assert _get(srv, "/")[1] == funnel_body
@@ -905,9 +907,11 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
         assert status == 200
         # The drilldown's own state-partition card is the one place this
         # fixture combination exercises cards.PartitionSpec's tfoot.
+        # D45: the drill state card now offers a second follow-up question
+        # (which sources contributed most, alongside "why does X dominate").
         assert _counts(drill_body) == {
             "h2": 1, "h3": 1, "table": 1, "tfoot": 1, "followups": 1,
-            "followup_links": 1, "strips": 0, "chips": 0, "cards": 1,
+            "followup_links": 2, "strips": 0, "chips": 0, "cards": 1,
         }
     finally:
         srv.shutdown()
@@ -923,9 +927,14 @@ def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_pat
         # D43: this was pinned at "followups": 0, same defect as /targets
         # above - /runs now carries one real follow-up (the overlap card's
         # own "which targets are shared" question).
+        # D45: this pair now also shares a target at the `state` grain with
+        # no matching `seed` row, so `snapshot_pairs_with_shared_targets`
+        # (switched from `seed` to `state`) finds it and renders a zero-diff
+        # card naming the finding rather than skipping the pair silently -
+        # one more <h3>/card than before.
         assert _counts(body) == {
-            "h2": 1, "h3": 4, "table": 3, "tfoot": 0, "followups": 1,
-            "followup_links": 1, "strips": 0, "chips": 0, "cards": 4,
+            "h2": 1, "h3": 5, "table": 3, "tfoot": 0, "followups": 1,
+            "followup_links": 1, "strips": 0, "chips": 0, "cards": 5,
         }
         # The two cards this fixture pair exists to exercise (D33) - proof
         # this is the live route's bytes, not a coincidental count match.

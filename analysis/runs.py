@@ -265,26 +265,10 @@ def _seedless_caveat_html(conn):
     )
 
 
-def _nickname_word(snapshot):
-    """'2026-08-16-...' -> 'web', via the same `short_run_label` nickname
-    every matrix axis already renders - never a second, independent guess
-    at what a snapshot id means."""
-    return load.short_run_label(snapshot).split(" ", 1)[1]
-
-
-def _by_construction_pair(a, b):
-    """True for a (web, delta) pair of DIFFERENT snapshots - the one
-    overlap cell DASHBOARD.md and the mockup single out as low/zero BY
-    CONSTRUCTION (a delta arm is selected to be precisely the names its
-    paired web run did not have), never a measurement gap. Marked with
-    `.mx td.z` (D42) so the cell reads as "expected", not "missing"."""
-    return a != b and {_nickname_word(a), _nickname_word(b)} == {"web", "delta"}
-
-
 def _matrix_cell_class(a, b):
     if a == b:
         return " d"
-    if _by_construction_pair(a, b):
+    if load.is_web_delta_pair(a, b):
         return " z"
     return ""
 
@@ -415,12 +399,82 @@ def render_runs_body(conn):
 
 _DRILL_STATE_HEADERS = ["State", "Targets", "% of run"]
 
+# Findings-led nouns for each of T12's 11 states (mockup.html #drill: "The
+# registry arm found 4,170 open MCP servers", never the axis-only "MCP_OPEN
+# is the largest state") - phrased from derive.STATE_GLOSS's own meaning so
+# the two never drift apart, kept as a mapping only because a plain noun
+# phrase reads better in a sentence than the gloss's own clause shape.
+_STATE_FINDING_NOUN = {
+    "MCP_OPEN": "open MCP servers",
+    "MCP_OPEN_UNCONFIRMED": "MCP servers with an unconfirmed handshake",
+    "MCP_AUTH_PROTECTED": "MCP servers behind auth",
+    "MCP_PRESENT_DISABLED": "MCP servers disabled by their operator",
+    "MCP_ENDPOINT_PROBE_FAILED": "located MCP endpoints the probe could not complete",
+    "MCP_PRESENT_UNREACHED": "targets with seed evidence of MCP the probe never reached",
+    "NOT_MCP_UNVERIFIED": "targets that answered with no MCP evidence",
+    "INDETERMINATE_REDIRECT": "targets redirected off-scope",
+    "INDETERMINATE_WAF": "targets blocked by a WAF/bot check",
+    "INDETERMINATE_TLS": "targets whose TLS handshake failed",
+    "UNREACHABLE": "targets with no connection at any layer",
+}
+
+
+def _state_rate_by_arm(conn, state):
+    """[(arm, n, total, pct)] for one mcp_state, over the deduplicated
+    union (`inventory_derived`) grouped by arm - the same per-arm shape
+    funnel.mcp_open_rate_by_arm uses for MCP_OPEN specifically, generalised
+    to whichever state actually dominates a given run's drilldown, so the
+    cross-arm contrast in the heading below is never limited to the one
+    state the mockup happened to show."""
+    rows = conn.execute(
+        "SELECT arm, sum(CASE WHEN mcp_state=? THEN 1 ELSE 0 END), count(*) "
+        "FROM inventory_derived GROUP BY arm",
+        (state,),
+    ).fetchall()
+    return [
+        (arm, n, total, round(100 * n / total, 1) if total else 0.0)
+        for arm, n, total in rows
+    ]
+
+
+def _further_states_details_html(conn, snapshot, top_n):
+    """The remaining states a drilldown's top-N table collapses into one
+    'N further states' row, made individually reachable in a <details> -
+    D45: seven states (937 targets on the real registry-arm run) were
+    otherwise unreachable anywhere on the dashboard."""
+    rows = conn.execute(
+        "SELECT mcp_state, count(*) AS n FROM state WHERE snapshot=? "
+        "GROUP BY mcp_state ORDER BY n DESC, mcp_state",
+        (snapshot,),
+    ).fetchall()
+    rest = rows[top_n:]
+    if not rest:
+        return ""
+    total = sum(n for _state, n in rows)
+    body_rows = "".join(
+        f"<tr><td>{cards.first_use_gloss(state, derive.STATE_GLOSS, set())}</td>"
+        f'<td class="n">{_n(n)}</td>'
+        f'<td class="n">{round(100 * n / total, 1) if total else 0.0}%</td></tr>'
+        for state, n in rest
+    )
+    return (
+        f"<details><summary>show all {len(rest)} further states</summary>"
+        '<table><thead><tr><th>State</th><th class="n">Targets</th>'
+        f'<th class="n">% of run</th></tr></thead><tbody>{body_rows}</tbody></table>'
+        "</details>"
+    )
+
 
 def _drill_state_card_html(conn, snapshot, run_total):
     """The mockup's #drill state partition, rewritten (D21) to name the
     FINDING with its number - the axis-only heading ("The state partition
     for <snapshot>") this replaces is exactly what render_card's own
-    no-number guard raises on.
+    no-number guard raises on. D45: further rewritten off a second
+    axis-only heading ("MCP_OPEN is the largest state") the mockup itself
+    never has - its own #drill heading names what was found ("The registry
+    arm found 4,170 open MCP servers") with a cross-arm comparison, which
+    this restores for WHATEVER state actually dominates a given run, not
+    only MCP_OPEN.
 
     `run_total` is the SAME `state`-grain count the drilldown header prints
     (list_runs' `targets` field), passed in rather than re-derived from this
@@ -433,21 +487,43 @@ def _drill_state_card_html(conn, snapshot, run_total):
     """
     card = derivations.drill_state_distribution(conn, snapshot, top_n=DRILL_TOP_N)
     top_state, top_count, top_pct = card.rows[0]
+    arm_row = conn.execute("SELECT arm FROM state WHERE snapshot=? LIMIT 1", (snapshot,)).fetchone()
+    arm = arm_row[0] if arm_row else snapshot
+    noun = _STATE_FINDING_NOUN.get(top_state, f"targets in {_e(top_state)} state")
     heading = (
-        f"{_e(top_state)} is the largest state in {_e(snapshot)} — "
-        f"{_n(top_count)} of {_n(run_total)} targets ({top_pct})"
+        f"The {_e(arm)} arm found {_n(top_count)} {noun} — {top_pct} of "
+        "everything it probed"
     )
-    return cards.render_card(
-        heading,
+
+    top_pct_float = round(100 * top_count / run_total, 1) if run_total else 0.0
+    meaning = (
         "Percentages are shown here because this is a single run, where the "
         "denominator means something. Counted at the state grain, the same "
-        "total the run header above prints.",
+        "total the run header above prints."
+    )
+    other_rates = [r for r in _state_rate_by_arm(conn, top_state) if r[0] != arm and r[2] > 0]
+    if other_rates:
+        contrast_arm, _open, _total, contrast_pct = max(
+            other_rates, key=lambda r: abs(r[3] - top_pct_float)
+        )
+        meaning += (
+            f" For comparison, the {_e(contrast_arm)} arm sees {_e(top_state)} at "
+            f"{contrast_pct}% overall, against {top_pct_float}% here."
+        )
+
+    return cards.render_card(
+        heading,
+        meaning,
         card,
         headers=_DRILL_STATE_HEADERS,
         numeric_columns={"targets", "pct"},
         gloss={"state": derive.STATE_GLOSS},
         partition=cards.PartitionSpec(column="targets", expected_total=run_total, label="Total"),
-        followups=[f"Why does {top_state} dominate {snapshot}?"],
+        extra_html=_further_states_details_html(conn, snapshot, DRILL_TOP_N),
+        followups=[
+            f"Why does {top_state} dominate {snapshot}?",
+            f"Which sources contributed the most {top_state} targets in the {arm} arm?",
+        ],
         anchor=f"drill-state-{snapshot}",
     )
 

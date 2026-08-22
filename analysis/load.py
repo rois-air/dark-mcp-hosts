@@ -142,6 +142,21 @@ def short_run_label(snapshot):
     return f"{date} {nickname}"
 
 
+def is_web_delta_pair(snapshot_a, snapshot_b):
+    """True for two DIFFERENT snapshots whose nicknames (see
+    `short_run_label`) are exactly {web, delta} - the one overlap
+    DASHBOARD.md and the mockup single out as low/zero BY CONSTRUCTION: a
+    delta arm is selected to be precisely the names its paired web run did
+    not have. Shared by runs.py's overlap-matrix cell shading and diff.py's
+    zero-diff card, so the two screens name the same pair the same way
+    rather than each guessing independently."""
+    if snapshot_a == snapshot_b:
+        return False
+    nickname_a = short_run_label(snapshot_a).split(" ", 1)[1]
+    nickname_b = short_run_label(snapshot_b).split(" ", 1)[1]
+    return {nickname_a, nickname_b} == {"web", "delta"}
+
+
 def _sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:

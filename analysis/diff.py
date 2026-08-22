@@ -23,7 +23,7 @@ network.
 """
 import html as html_lib
 
-from . import cards
+from . import cards, load
 
 PROBE_DID_NOT_LAND = "PROBE_DID_NOT_LAND"
 NO_SHARED_PATH = "NO_SHARED_PATH"
@@ -133,16 +133,23 @@ def state_diff(conn, snap_a, snap_b, path_cache=None):
 
 
 _SHARED_PAIRS_SQL = (
-    "SELECT DISTINCT a.snapshot, b.snapshot FROM seed a JOIN seed b "
+    "SELECT DISTINCT a.snapshot, b.snapshot FROM state a JOIN state b "
     "ON a.target_id = b.target_id WHERE a.snapshot < b.snapshot"
 )
 
 
 def snapshot_pairs_with_shared_targets(conn):
     """Every (snap_a, snap_b) pair, sorted, that shares at least one
-    target_id in `seed` - the only pairs worth diffing at all. A pair with
-    zero shared targets (most pairs in this census - DASHBOARD.md: the runs
-    are near-disjoint populations) would produce an empty, meaningless card."""
+    target_id at the `state` grain - the only pairs worth diffing at all,
+    and the SAME grain D23 established everywhere else on this screen
+    (list_runs/overlap_matrix/state_distribution). D45: this used to read
+    `seed`, which undercounts exactly the seed-less rows `state` carries and
+    `seed` does not (D40) - on the real census that gap silently dropped the
+    2026-08-16/2026-08-17-delta pair from this list entirely (both of its 2
+    shared targets are seed-less), so the mockup's own singled-out
+    by-construction pair never got a diff card at all, zero or otherwise. A
+    pair with zero shared targets (most pairs in this census - DASHBOARD.md:
+    the runs are near-disjoint populations) still produces no card."""
     return sorted(conn.execute(_SHARED_PAIRS_SQL).fetchall())
 
 
@@ -151,12 +158,40 @@ CODE_COMMIT_SQL = "SELECT snapshot, value FROM provenance WHERE kind='manifest' 
 
 # --- rendering --------------------------------------------------------------
 
+def _zero_diff_card_html(snap_a, snap_b):
+    """D45: a pair that shares a target at the `state` grain but shows zero
+    state-differing targets used to render NO card at all - indistinguishable
+    from a pair never diffed. The 2026-08-16/2026-08-17-delta pair is exactly
+    this case on the real census (2 shared targets, both UNREACHABLE in both
+    runs) and is also the ONE pair DASHBOARD.md and the mockup single out as
+    near-zero overlap BY CONSTRUCTION (the delta arm is selected to be
+    precisely the names its paired web run did not have) - named here rather
+    than left to read as "never compared"."""
+    if load.is_web_delta_pair(snap_a, snap_b):
+        reason = (
+            "This pair is selected to share almost no targets by construction: "
+            "the delta arm is precisely the names its paired web run did not "
+            "have, so a near-zero overlap here is the expected outcome of that "
+            "selection, not a gap this census failed to measure."
+        )
+    else:
+        reason = "The targets these two runs share simply did not change mcp_state."
+    return cards.render_raw_card(
+        f"<h3>0 targets show a different mcp_state between {_e(snap_a)} and {_e(snap_b)}</h3>"
+        '<p class="means">A pair that shares a target is still worth naming even at '
+        "zero — a missing row here would read as \"never compared\", not "
+        f'"compared, found unchanged."</p><div class="caveat">{reason}</div>'
+        "<details><summary>show the query</summary><pre>"
+        f"{_e(DIFF_TARGETS_SQL)}</pre></details>"
+    )
+
+
 def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None, path_cache=None):
     diff = state_diff(conn, snap_a, snap_b, path_cache=path_cache)
     changed, not_comparable = diff["changed"], diff["not_comparable"]
     total = len(changed) + len(not_comparable)
     if total == 0:
-        return ""
+        return _zero_diff_card_html(snap_a, snap_b)
 
     by_reason = {}
     for row in not_comparable:

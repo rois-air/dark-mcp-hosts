@@ -71,10 +71,10 @@ def assert_no_topic_codes(*texts):
 
 
 def _check_visible_text(heading, meaning, caveat=None, followups=None,
-                         gloss=None, partition=None, headers=None):
+                         gloss=None, partition=None, headers=None, extra_html=None):
     if not any(ch.isdigit() for ch in heading):
         raise ValueError(f"card heading carries no number: {heading!r}")
-    texts = [heading, meaning, caveat]
+    texts = [heading, meaning, caveat, extra_html]
     if followups:
         texts.extend(followups)
     if headers:
@@ -199,17 +199,27 @@ def _render_table(card, headers, numeric_columns, gloss, partition, mono_columns
 
 def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
                  gloss=None, partition=None, caveat=None, overstate=False,
-                 followups=None, anchor=None, mono_columns=(), pill=None):
+                 followups=None, anchor=None, mono_columns=(), pill=None,
+                 details_note=None, extra_html=""):
     """Render one finding card from a `derivations.Card`.
 
     Raises `ValueError` if the visible-text checks fail (no number in the
     heading, or a topic code leaking into heading/meaning/caveat/followups/
-    gloss/partition.label/headers), and `PartitionMismatch` (naming the
-    mismatch) if `partition` is given and its `expected_total` disagrees with
-    the sum of the rendered rows - both named in the exception so the
+    gloss/partition.label/headers/extra_html), and `PartitionMismatch` (naming
+    the mismatch) if `partition` is given and its `expected_total` disagrees
+    with the sum of the rendered rows - both named in the exception so the
     failure points at the offending card.
+
+    `details_note` is an optional `<p class="note">` appended INSIDE the
+    collapsed query `<details>`, below the `<pre>` - for a fact about the
+    query itself (e.g. what a differently-grained count of the same rows
+    would have given) that belongs next to the SQL, not in the caveat above
+    it. `extra_html` is trusted HTML appended after the caveat and before the
+    SQL details - for content that isn't table-shaped (e.g. a drilldown's
+    otherwise-collapsed remaining states, made reachable rather than left
+    unreachable everywhere on the page).
     """
-    _check_visible_text(heading, meaning, caveat, followups, gloss, partition, headers)
+    _check_visible_text(heading, meaning, caveat, followups, gloss, partition, headers, extra_html)
     try:
         table_html = _render_table(
             card, headers or card.columns, set(numeric_columns), gloss, partition,
@@ -223,7 +233,11 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
         variant = " danger" if overstate else ""
         caveat_html = f'<div class="caveat{variant}">{caveat}</div>'
 
-    sql_html = f'<details><summary>show the query</summary><pre>{_e(card.sql)}</pre></details>'
+    note_html = f'<p class="note">{details_note}</p>' if details_note else ""
+    sql_html = (
+        f'<details><summary>show the query</summary><pre>{_e(card.sql)}</pre>'
+        f'{note_html}</details>'
+    )
     followups_block = followups_html(card.sql, followups)
 
     anchor_attr = f' id="{_e(anchor)}"' if anchor else ""
@@ -233,6 +247,7 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
         f'<p class="means">{meaning}</p>'
         f"{table_html}"
         f"{caveat_html}"
+        f"{extra_html}"
         f"{sql_html}"
         f"{followups_block}"
         "</div>"

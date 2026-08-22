@@ -192,17 +192,21 @@ def _zero_retraction_card_html(conn):
     excluded_demografix = next(
         (snap for snap in _load_exclusions(conn) if snap.startswith("2026-08-10")), None,
     )
-    caveat = ""
+    exclusion_note = ""
     if excluded_demografix:
         reason = _load_exclusions(conn)[excluded_demografix]
-        caveat = (
-            '<div class="caveat">'
-            f'<code>{_e(excluded_demografix)}</code> is excluded from this database '
+        exclusion_note = (
+            f' <code>{_e(excluded_demografix)}</code> is excluded from this database '
             f'({_e(reason)}) and is the one retraction on record elsewhere — '
             "demografix.proxy, RDAP_UNREGISTERED/high &rarr; INCONCLUSIVE (DASHBOARD.md). "
             "It cannot be compared here for that reason, not because none occurred."
-            "</div>"
         )
+    caveat = (
+        '<div class="caveat">Retracted findings are kept, not deleted — a verdict '
+        "that was published and withdrawn is itself the record. This zero means no "
+        "such change was found across the loaded snapshots, never that a found one "
+        f"was discarded.{exclusion_note}</div>"
+    )
     return cards.render_raw_card(
         "<h3>0 verdicts retracted across the loaded snapshots</h3>"
         '<p class="means">A retraction is a change in judgement under identical '

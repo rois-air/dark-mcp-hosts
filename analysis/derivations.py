@@ -168,6 +168,60 @@ ORDER BY tier_rank DESC, targets DESC
     return Card(columns, rows, query)
 
 
+def evidence_tier_per_source_total(conn):
+    """The population `evidence_tier_by_target` counts, at the per-SOURCE
+    grain instead of per-target (mockup.html #funnel's own note: "counting
+    per source instead of per target gives an excess of exactly the
+    multi-source targets"). Never rendered as the card's own total - only as
+    the contrasting figure in that note, computed live so a stale literal
+    (1,770/563/133 = 2,466 against 2,113 targets, the published defect this
+    guards against) can never drift back onto the page."""
+    query = """
+SELECT count(*) FROM inventory i, json_each(i.sources) s
+WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
+""".strip()
+    return conn.execute(query).fetchone()[0]
+
+
+def paas_zone_mcp_present_by_arm(conn):
+    """MCP-present names within the seeded PaaS zone watchlist, by arm
+    (mockup.html #funnel's PaaS card: "the figure climbs 60 -> 274 -> 656 as
+    the seed source changes"). Ordered ascending so a caller can render the
+    climb as a plain left-to-right progression over whichever arms are
+    actually loaded - never the mockup's own three literals, which are
+    stale the moment a new arm freezes."""
+    query = """
+SELECT arm,
+       count(*) AS probed,
+       sum(CASE WHEN mcp_confidence <> 'NONE' THEN 1 ELSE 0 END) AS mcp_present
+FROM inventory_derived
+WHERE paas_zone IS NOT NULL
+GROUP BY arm
+ORDER BY mcp_present ASC, arm
+""".strip()
+    columns, rows = _run(conn, query)
+    return Card(columns, rows, query)
+
+
+def dark_narrow_reason_split(conn):
+    """The narrow dark definition's own two reasons, side by side
+    (mockup.html #funnel: "NO_DNS 796, DANGLING_CNAME 17") - the split
+    `dark_definitions`' combined 'narrow' row sums, so a reader sees which
+    reason dominates rather than only the total. Partitions exactly the
+    same population `dark_definitions`' narrow row counts (checked by the
+    caller against that same total)."""
+    query = """
+SELECT resolution_status AS reason,
+       count(DISTINCT host) AS hostnames,
+       count(*) AS probe_targets
+FROM inventory
+WHERE resolution_status IN ('NO_DNS','DANGLING_CNAME')
+GROUP BY resolution_status
+""".strip()
+    columns, rows = _run(conn, query)
+    return Card(columns, rows, query)
+
+
 def domain_shape(conn):
     """Domain shape by distinct hostname: IP_LITERAL / DYNAMIC_DNS /
     PAAS_TENANT / PROVIDER_RDNS / CUSTOM_DOMAIN. D44: `domain_class` is now a
