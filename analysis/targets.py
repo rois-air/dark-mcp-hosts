@@ -242,15 +242,28 @@ def query_targets(conn, filters=None, page=1, page_size=DEFAULT_PAGE_SIZE, now=N
     return rows, total
 
 
+def _port_select_sql():
+    """The port grain (`inventory_derived` already carries both the
+    real-name and IP-literal rows - see inventory.py's `inventory` table),
+    with the same `takeover_code` computed column the host-grain select
+    carries, so `_apply_filters`' `takeover`/`kind`/etc clauses run
+    unchanged against either grain."""
+    return f"SELECT *, {_TAKEOVER_CASE_SQL} AS takeover_code FROM inventory_derived"
+
+
 def probe_target_total(conn, filters, now):
-    """SUM(port_count) under the active filter - the port grain alongside
-    `query_targets`' own host-grain total, so the screen's `.count` line can
-    state both grains the way the mockup does (D46: it showed only the host
-    grain, against this project's own one-grain rule)."""
-    base = _select_sql()
+    """The port grain, counted AT the port grain - the active filter run
+    directly against `inventory_derived` (one row per host:port) rather than
+    SUM(port_count) over the matching HOST rows. `port_count` is a host's
+    TOTAL port count, so summing it under a filter like
+    mcp_confidence=CONFIRMED double-counted every other port of a host whose
+    strongest port happened to match - e.g. multi.example:443 is CONFIRMED
+    and multi.example:8080 is not, but the host-grain row (representative:
+    443) carried port_count=2 into the CONFIRMED sum (D49)."""
+    base = _port_select_sql()
     where_sql, params = _apply_filters(filters, now)
     return conn.execute(
-        f"SELECT COALESCE(SUM(port_count), 0) FROM ({base}){where_sql}", params
+        f"SELECT COUNT(*) FROM ({base}){where_sql}", params
     ).fetchone()[0]
 
 
@@ -768,7 +781,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         '<span class="n">host grain · expand a row for its ports</span></h2>'
         f'<form class="filters" method="get">{filter_html}'
         f'<div class="count">{total:,} host row{"s" if total != 1 else ""} under the active '
-        f'filter &middot; {port_total:,} probe target{"s" if port_total != 1 else ""}</div>'
+        f'filter &middot; {port_total:,} probe target{"s" if port_total != 1 else ""} '
+        f'(host row = host grain, probe target = port grain, counted directly against '
+        f'the port grain - never derived from a host row\'s port_count)</div>'
         "</form>"
         f"{page_note_html}"
         f"{pager_html}"

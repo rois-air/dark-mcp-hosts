@@ -10,10 +10,13 @@ import threading
 
 import pytest
 
-from analysis import classify, derive, inventory, load, server, targets
+from analysis import classify, derive, funnel, inventory, load, server, targets
 
 HERE = os.path.dirname(__file__)
 FIXTURE = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
+FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
+FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
+FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
 NOW = "2026-08-18T00:00:00+00:00"
 
 
@@ -22,6 +25,28 @@ def conn(tmp_path):
     db_path = str(tmp_path / "census.sqlite")
     load.load_snapshot(FIXTURE, db_path)
     c = sqlite3.connect(db_path)
+    inventory.ensure_views(c)
+    derive.ensure_view(c)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def combined_db_path(tmp_path):
+    # D49: the D09 fixture alone has only one arm and no PROBABLE/DISABLED
+    # band, which can't exercise all twelve (4 mcp_confidence x 4 access x 4
+    # arm) filter/value pairs the story measured on the real census. This is
+    # the same 4-fixture combination test_analysis_funnel.py's own `db_path`
+    # fixture uses, which does have all twelve.
+    path = str(tmp_path / "d49_census.sqlite")
+    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA):
+        load.load_snapshot(fixture, path)
+    return path
+
+
+@pytest.fixture
+def combined_conn(combined_db_path):
+    c = sqlite3.connect(combined_db_path)
     inventory.ensure_views(c)
     derive.ensure_view(c)
     yield c
@@ -731,6 +756,117 @@ def test_displayed_count_in_rendered_body_matches_the_query_total(conn):
     body = targets.render_body(conn, "mcp_confidence=CONFIRMED", now=NOW)
     _, total = targets.query_targets(conn, {"mcp_confidence": "CONFIRMED"}, now=NOW)
     assert f"{total} host row" in body
+
+
+# --- D49: probe_target_total must be the port grain, counted at the port grain --
+
+def test_probe_target_total_matches_an_independent_port_grain_count_for_every_filter_value(combined_conn):
+    # Ground truth derived directly from `inventory_derived` by a query
+    # `probe_target_total` never runs itself, over every value any of the
+    # three axes actually takes on this fixture set - twelve pairs, matching
+    # the story's own real-census measurement (4 mcp_confidence x 4 access x
+    # 4 arm). Exercises filters under an active filter, not just the default
+    # view (D49's own trap: the unfiltered page agreed by construction).
+    conn = combined_conn
+    ground_truth = {}
+    for key in ("mcp_confidence", "access", "arm"):
+        for (value,) in conn.execute(
+            f"SELECT DISTINCT {key} FROM inventory_derived WHERE {key} IS NOT NULL"
+        ).fetchall():
+            ground_truth[(key, value)] = conn.execute(
+                f"SELECT COUNT(*) FROM inventory_derived WHERE {key} = ?", (value,)
+            ).fetchone()[0]
+
+    assert len(ground_truth) == 12
+    for (key, value), expected in ground_truth.items():
+        got = targets.probe_target_total(conn, {key: value}, NOW)
+        assert got == expected, (key, value, got, expected)
+
+
+def test_probe_target_total_reconciles_with_funnels_own_confidence_and_access_bands(combined_conn):
+    # The cross-route check D49 requires: /targets' port-grain figure under
+    # a filter must equal /funnel's own figure for the same label - not just
+    # on the default/unfiltered view.
+    conn = combined_conn
+    header = funnel.header_counts(conn)
+    conf_bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    assert set(conf_bands) == {"CONFIRMED", "PROBABLE", "INDICATED", "NONE"}
+    for band, counts in conf_bands.items():
+        assert targets.probe_target_total(conn, {"mcp_confidence": band}, NOW) == counts["probe_targets"]
+
+    mcp_host_rows = conn.execute(funnel.MCP_POSITIVE_HOST_ROWS_SQL).fetchone()[0]
+    mcp_targets = conn.execute(funnel.MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
+    acc_bands = funnel.access_bands(conn, mcp_host_rows, mcp_targets)
+    assert set(acc_bands) == {"OPEN", "AUTH_GATED", "DISABLED", "UNREACHED"}
+    for band, counts in acc_bands.items():
+        assert targets.probe_target_total(conn, {"access": band}, NOW) == counts["probe_targets"]
+
+
+def test_probe_target_total_reconciles_with_funnels_own_per_arm_composition(combined_conn):
+    conn = combined_conn
+    by_arm = {}
+    for row in funnel.composition(conn):
+        by_arm[row["arm"]] = by_arm.get(row["arm"], 0) + row["targets"]
+    assert len(by_arm) == 4
+    for arm, expected in by_arm.items():
+        assert targets.probe_target_total(conn, {"arm": arm}, NOW) == expected
+
+
+def test_old_sum_port_count_formula_would_have_diverged_from_the_correct_total(combined_conn):
+    # D49's actual bug, reproduced directly: SUM(port_count) over the
+    # matching HOST rows sums ALL of a matching host's ports, including
+    # ports that don't themselves match the filter. multi.example carries
+    # one CONFIRMED port and one NONE port on this fixture set, so the old
+    # host-grain sum double-counted it into the NONE total. Proves the fix
+    # is not vacuous here - the two formulas genuinely disagree - and pins
+    # the exact old (wrong) figure so a regression back to it is caught.
+    conn = combined_conn
+    base = targets._select_sql()
+    where_sql, params = targets._apply_filters({"mcp_confidence": "NONE"}, NOW)
+    old_buggy_total = conn.execute(
+        f"SELECT COALESCE(SUM(port_count), 0) FROM ({base}){where_sql}", params
+    ).fetchone()[0]
+    correct_total = targets.probe_target_total(conn, {"mcp_confidence": "NONE"}, NOW)
+    assert old_buggy_total == 9
+    assert correct_total == 10
+    assert old_buggy_total != correct_total
+
+
+def test_render_body_count_line_names_both_grains(combined_conn):
+    body = targets.render_body(combined_conn, "mcp_confidence=NONE", now=NOW)
+    assert "host grain" in body
+    assert "port grain" in body
+
+
+def test_targets_and_funnel_routes_agree_on_the_confirmed_probe_target_figure_over_http(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl both live routes under the
+    # same filter/band and compare the numbers actually printed, not the
+    # internal functions in isolation.
+    db_path = str(tmp_path / "census.sqlite")
+    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA):
+        load.load_snapshot(fixture, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, targets_body = _get(srv, "/targets?mcp_confidence=NONE")
+        assert status == 200
+        targets_match = re.search(
+            r"&middot; ([\d,]+) probe targets? \(host row = host grain, "
+            r"probe target = port grain", targets_body,
+        )
+        assert targets_match, targets_body
+
+        status, funnel_body = _get(srv, "/funnel")
+        assert status == 200
+        funnel_match = re.search(
+            r'<div class="k">None</div><div class="v">[\d,]+ hosts '
+            r'<small>/ ([\d,]+) probe targets</small>', funnel_body,
+        )
+        assert funnel_match, funnel_body
+
+        assert targets_match.group(1) == funnel_match.group(1) == "10"
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 # --- server wiring -------------------------------------------------------------
