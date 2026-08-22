@@ -955,29 +955,41 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         + next_link + "</div>"
     )
 
-    page = (
-        '<section id="targets"><h2>Every probed target '
-        '<span class="n">host grain · expand a row for its ports</span></h2>'
+    form_html = (
         f'<form class="filters" method="get">{filter_html}'
         f'<div class="count">{total:,} host row{"s" if total != 1 else ""} under the active '
         f'filter &middot; {port_total:,} probe target{"s" if port_total != 1 else ""} '
         f'(host row = host grain, probe target = port grain, counted directly against '
         f'the port grain - never derived from a host row\'s port_count)</div>'
         "</form>"
-        f"{page_note_html}"
-        f"{pager_html}"
-        f"{table_html}"
+    )
+    caveats_html = (
         f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
         f"{checked_at_caveat}"
         f"{dark_reachability_caveat}"
         f"{ip_followups}"
+    )
+    # D75: scoped exactly the way runs.py already scopes its own identical
+    # guard to `card_html` alone - `page_note_html`/`table_html` echo the
+    # visitor's raw filter value into visible prose (a rejection note or the
+    # "no rows match" message), which may legitimately contain a literal
+    # '%' that is real user data, never developer prose. Checking them here
+    # collided D54's "every rejected input says so, literally" with D55's
+    # guard: EVERY rejection note was a live crash vector. `form_html`/
+    # `caveats_html` are entirely developer-authored and stay the only place
+    # a stray pooled percentage can hide.
+    cards.assert_no_bare_percentage(
+        "targets", form_html + caveats_html, allowed_patterns=(re.compile(r'value="[^"]*"'),)
+    )
+
+    page = (
+        '<section id="targets"><h2>Every probed target '
+        '<span class="n">host grain · expand a row for its ports</span></h2>'
+        f"{form_html}"
+        f"{page_note_html}"
+        f"{pager_html}"
+        f"{table_html}"
+        f"{caveats_html}"
         "</section>"
     )
-    # D55: the pooled-% guard used to run over the funnel page only - this
-    # route renders no percentage of its own, so the only allowance is for
-    # an ECHOED filter value (the host search box reflects whatever the
-    # visitor typed into its `value="..."` attribute, including a literal
-    # '%' - real user data, never developer prose); anything else is a bug
-    # this route has never had a way to catch.
-    cards.assert_no_bare_percentage("targets", page, allowed_patterns=(re.compile(r'value="[^"]*"'),))
     return page

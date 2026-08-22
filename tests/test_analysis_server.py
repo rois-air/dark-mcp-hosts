@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 import pytest
 
-from analysis import load, server
+from analysis import load, server, targets
 
 HERE = os.path.dirname(__file__)
 FIXTURE_DIR = os.path.join(HERE, "fixtures", "analysis_snapshot")
@@ -446,6 +446,47 @@ def test_malformed_targets_query_string_returns_200_not_a_dropped_connection(tmp
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# D75: every one of these 14 parameters returned a live HTTP 500
+# (BarePercentageError) when its value contained a '%' - the guard ran over
+# the WHOLE page, and the visitor's own value (never developer prose) is
+# what carried the '%' into a rejection or empty-result note. Parametrised
+# over the module's own key list, per the story's own criterion, so a new
+# filter added without a matching entry here fails instead of going
+# unchecked.
+_D75_KEYS = sorted(targets.FILTER_KEYS) + ["page", "page_size"]
+
+
+@pytest.mark.parametrize("key", _D75_KEYS)
+def test_a_percent_in_any_targets_filter_value_renders_200_with_the_value_intact(tmp_path, key):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, f"/targets?{key}=a%25b")
+        assert status == 200, key
+        assert "<title>500" not in body
+        unescaped = html.unescape(body)
+        # Rendered literally somewhere in a rejection/empty-result note or
+        # (for `host`) the search box's own value= attribute - never
+        # swallowed, never crashing the route.
+        assert "a%b" in unescaped, body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_targets_guard_still_rejects_a_reintroduced_bare_percentage_in_card_text(tmp_path, monkeypatch):
+    # D75's fix scopes the guard to `form_html + caveats_html` so a visitor's
+    # echoed value can't trip it - this pins that the guard still catches a
+    # genuine bug in that developer-authored text, so the fix is a scoping
+    # change, not a disabling of the check.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    conn = sqlite3.connect(db_path)
+    monkeypatch.setattr(targets, "_checked_at_caveat", lambda conn: "a bare 50% caveat, never vetted")
+    with pytest.raises(targets.cards.BarePercentageError):
+        targets.render_body(conn, "", now="2026-08-18T00:00:00+00:00")
+    conn.close()
 
 
 # D58 - four transport paths that returned 500 or hung on malformed input.
