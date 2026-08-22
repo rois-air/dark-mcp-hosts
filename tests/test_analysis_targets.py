@@ -1125,9 +1125,29 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
         ground_truth[("takeover", takeover_value)] = _ground_truth_orphans_hidden(
             check_conn, {"takeover": takeover_value}
         )
+    # D68 verifier fail: last_seen_live (the 12th filter dropdown - "24h" /
+    # "3d" / "never", AC2's own must-fail-today example) and the host
+    # substring box were never exercised. last_seen_live's ranges are
+    # relative to `now`, so _ground_truth_orphans_hidden is fed the same NOW
+    # this whole test anchors on, matching _apply_filters' own contract.
+    for last_seen_live_value in tuple(targets._LAST_SEEN_LIVE_RANGES) + ("never",):
+        ground_truth[("last_seen_live", last_seen_live_value)] = _ground_truth_orphans_hidden(
+            check_conn, {"last_seen_live": last_seen_live_value}
+        )
+    # "every value" of a free-text box means every value it can actually take
+    # on this data - each distinct host, used as its own substring (matches
+    # itself, and any other host whose name contains it).
+    for (host_value,) in check_conn.execute(
+        "SELECT DISTINCT host FROM inventory_derived WHERE host IS NOT NULL"
+    ).fetchall():
+        ground_truth[("host", host_value)] = _ground_truth_orphans_hidden(
+            check_conn, {"host": host_value}
+        )
     check_conn.close()
 
     assert len(ground_truth) >= 12  # the story's own "all 12 filter dropdowns"
+    tested_keys = {key for key, _ in ground_truth}
+    assert tested_keys == set(targets.FILTER_KEYS), tested_keys ^ set(targets.FILTER_KEYS)
 
     nonzero_cases = {k: v for k, v in ground_truth.items() if v[0] or v[1]}
     # Must not be vacuous - some real filter value on this fixture set must
