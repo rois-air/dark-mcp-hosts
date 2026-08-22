@@ -515,7 +515,20 @@ def dark_field_disagreement(conn):
     are comparable on the same population of reasons. `json_valid` guards
     every element read: some pre-D22 fixtures store `dark_hosts` as a flat
     list of hostnames rather than `{host, reason}` objects, and that shape
-    reads as "no self-entry" here rather than a query error."""
+    reads as "no self-entry" here rather than a query error.
+
+    D52: `hostnames` is declared at the HOST grain throughout, but `per_host`
+    is one row per (host,port) - `resolution_status`/`host_dark_reason`
+    already reduce that correctly (`count(DISTINCT host) WHERE <row
+    condition>` is a true per-host "any port" existential). `disagreement`
+    did not: it compared the two booleans ROW BY ROW, so a host with one
+    port agreeing dark and a second port disagreeing was counted as
+    disagreeing even though its own host-grain aggregate (any port dark, on
+    either field) agrees on both. `host_agg` reduces each field to one
+    boolean per host FIRST, and disagreement compares those - the same grain
+    the two totals above it use, so the three counts can be added at all
+    (see `tests/fixtures/analysis_snapshot_d52_grain`, where a row-grain
+    comparison overcounts disagreement by exactly the one multi-port host)."""
     query = """
 WITH per_host AS (
     SELECT
@@ -529,6 +542,10 @@ WITH per_host AS (
                 ELSE 0 END
         ) AS by_host_dark_reason
     FROM inventory
+),
+host_agg AS (
+    SELECT host, max(by_resolution_status) AS status_any, max(by_host_dark_reason) AS field_any
+    FROM per_host GROUP BY host
 )
 SELECT 'resolution_status' AS field, count(DISTINCT host) AS hostnames, count(*) AS probe_targets
 FROM per_host WHERE by_resolution_status
@@ -536,8 +553,9 @@ UNION ALL
 SELECT 'host_dark_reason', count(DISTINCT host), count(*)
 FROM per_host WHERE by_host_dark_reason
 UNION ALL
-SELECT 'disagreement', count(DISTINCT host), count(*)
-FROM per_host WHERE by_resolution_status != by_host_dark_reason
+SELECT 'disagreement', count(*),
+    (SELECT count(*) FROM per_host WHERE host IN (SELECT host FROM host_agg WHERE status_any != field_any))
+FROM host_agg WHERE status_any != field_any
 UNION ALL
 SELECT 'impossible_handshake_marked_dark', count(DISTINCT host), count(*)
 FROM per_host

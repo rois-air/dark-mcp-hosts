@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D52 dark field disagreement grain synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "shodan": 4
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 4
+  },
+  "snapshot": "analysis_snapshot_d52_grain",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "Synthetic fixture for D52 - a multi-port host whose per-port resolution_status/host_dark_reason agreement flips while its host-grain aggregate does not, so dark_field_disagreement's 'disagreement' count must be taken at the host grain, not the row (host,port) grain."
+}

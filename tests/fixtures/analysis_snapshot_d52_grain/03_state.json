@@ -1,0 +1,101 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "status-only-dark.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "status-only-dark.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {
+        "host": "field-only-dark.example",
+        "reason": "DANGLING_CNAME"
+      }
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "field-only-dark.example",
+    "liveness": "UNREACHABLE",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "field-only-dark.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {
+        "host": "mixed-ports.example",
+        "reason": "NO_DNS"
+      }
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mixed-ports.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "mixed-ports.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {
+        "host": "mixed-ports.example",
+        "reason": "DANGLING_CNAME"
+      }
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "mixed-ports.example",
+    "liveness": "UNREACHABLE",
+    "mcp_state": "NOT_MCP_UNVERIFIED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 8443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "mixed-ports.example:8443"
+  }
+]

@@ -11,7 +11,7 @@ import sqlite3
 
 import pytest
 
-from analysis import derivations, load, runs, server, sql
+from analysis import derivations, funnel, load, runs, server, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_A = os.path.join(HERE, "fixtures", "analysis_snapshot")
@@ -395,3 +395,110 @@ def test_injected_header_partition_mismatch_fails_the_render(conn):
     from analysis import cards
     with pytest.raises(cards.PartitionMismatch):
         runs._drill_state_card_html(conn, "analysis_snapshot", run_total=999999)
+
+
+# --- D52: grain declarations that the same screen contradicted --------------
+
+FIXTURE_SEEDLESS_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d52_seedless_a")
+FIXTURE_SEEDLESS_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d52_seedless_b")
+FIXTURE_MIXED_PORTS = os.path.join(HERE, "fixtures", "analysis_snapshot_d52_grain")
+
+
+def test_overlap_card_sentence_does_not_overclaim_a_single_grain(conn):
+    # D52 (1): the previous wording ("Every count on this screen ... is the
+    # same state-grain count", full stop) was contradicted six lines later
+    # by each run's own funnel printing a SECOND, different-grain figure
+    # ("N in the deduplicated union") whenever a target it saw was lost to
+    # dedup elsewhere. Force that case (reusing D23's own seed-less
+    # mechanism: a state row with no matching seed row is, by construction,
+    # absent from the deduplicated union) and check the sentence names what
+    # it actually covers instead of claiming everything on the page shares
+    # one grain.
+    conn.execute(
+        "INSERT INTO state (target_id, host, port, arm, snapshot) "
+        "VALUES ('extra.example:443','extra.example',443,'censys+shodan','analysis_snapshot')"
+    )
+    body = runs.render_runs_body(conn)
+    assert (
+        "Every count on this screen — this matrix, each run's funnel, "
+        "the drilldown partition — is the same"
+    ) not in body
+    assert "deduplicated-union contribution" in body
+    assert "in the deduplicated union" in body
+
+
+def test_state_rate_by_arm_reads_the_state_grain_not_the_dedup_union(conn):
+    # D52 (2): /drill declares its cross-arm contrast "Counted at the state
+    # grain", but the function backing it read `inventory_derived` (the
+    # deduplicated union) instead - invisible whenever an arm's union figure
+    # happened to equal its state-grain figure, and wrong whenever it
+    # didn't. Add a seed-less MCP_OPEN row (no matching seed row, so it is
+    # absent from inventory_derived by construction) and check the by-arm
+    # rate moves - proof this reads `state`, not the union, which does not
+    # move at all.
+    before = {arm: (n, t) for arm, n, t, _ in runs._state_rate_by_arm(conn, "MCP_OPEN")}
+    conn.execute(
+        "INSERT INTO state (target_id, host, port, arm, snapshot, mcp_state) "
+        "VALUES ('extra.example:443','extra.example',443,'registry','analysis_snapshot_2','MCP_OPEN')"
+    )
+    after = {arm: (n, t) for arm, n, t, _ in runs._state_rate_by_arm(conn, "MCP_OPEN")}
+    n_before, t_before = before["registry"]
+    n_after, t_after = after["registry"]
+    assert (n_after, t_after) == (n_before + 1, t_before + 1)
+
+    dedup_n, dedup_t = conn.execute(
+        "SELECT sum(CASE WHEN mcp_state='MCP_OPEN' THEN 1 ELSE 0 END), count(*) "
+        "FROM inventory_derived WHERE arm='registry'"
+    ).fetchone()
+    assert (dedup_n, dedup_t) != (n_after, t_after)
+
+
+def test_seedless_caveat_names_the_grain_of_every_figure(tmp_path):
+    # D52 (4): the previous wording ("accounts for 14 of them" / "the
+    # remaining 2") let "of them" and "remaining" read as fractions of
+    # `total` (the per-observation row count), where 19-14 is 5, not 2 -
+    # `corrupted`/`unexplained` are actually counted over `distinct_count`
+    # (distinct host:port pairs). This fixture pair reproduces that exact
+    # shape at testable scale: total=3, distinct=2, corrupted=1, unexplained=1.
+    db_path = str(tmp_path / "d52_seedless.sqlite")
+    load.load_snapshot(FIXTURE_SEEDLESS_A, db_path)
+    load.load_snapshot(FIXTURE_SEEDLESS_B, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        rec = derivations.seedless_state_reconciliation(conn)
+        assert (rec["total"], rec["distinct_count"]) == (3, 2)
+        assert len(rec["corrupted"]) == 1 and len(rec["unexplained"]) == 1
+
+        body = runs._seedless_caveat_html(conn)
+        assert "3 of these targets have no matching" in body
+        assert "2 distinct host:port pairs" in body
+        assert "Of the 2 distinct pairs, an upstream capture defect accounts for 1" in body
+        assert "The remaining 1 of those 2 distinct pairs" in body
+        # The old, ambiguous wording must not survive alongside the new one.
+        assert "accounts for 1 of them" not in body
+    finally:
+        conn.close()
+
+
+def test_dark_field_disagreement_host_grain_not_row_grain(tmp_path):
+    # D52 (3): `dark_field_disagreement`'s "disagreement" bucket used to
+    # compare resolution_status vs host_dark_reason ROW BY ROW (per
+    # host,port), while the two totals it's compared against are declared
+    # at the HOST grain (count(DISTINCT host) WHERE <condition>, an "any
+    # port" existential). A host with one port agreeing dark on both fields
+    # and a second port disagreeing was wrongly counted as a disagreeing
+    # HOST even though its own host-grain aggregate agrees on both -
+    # `mixed-ports.example` in this fixture is exactly that host.
+    db_path = str(tmp_path / "d52_grain.sqlite")
+    load.load_snapshot(FIXTURE_MIXED_PORTS, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        disagreement = funnel.field_disagreement_stage(conn)
+    finally:
+        conn.close()
+    # status-only-dark.example and field-only-dark.example genuinely
+    # disagree at the host grain; mixed-ports.example does not (both its
+    # fields say "dark" once either port is considered), so it must NOT be
+    # counted here even though its own :8443 row disagrees with its own
+    # :443 row.
+    assert disagreement["disagreement"]["hostnames"] == 2

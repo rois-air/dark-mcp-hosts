@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D52 seedless caveat grain naming (part A)",
+  "seed": {
+    "source_counts": {
+      "shodan": 1
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 1
+  },
+  "snapshot": "analysis_snapshot_d52_seedless_a",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "D52 fixture (part A of 2): a seed-less corrupted pair and a seed-less unexplained pair, so the seed-less caveat's 'total'/'distinct'/'corrupted'/'unexplained' figures are not all equal to each other - see analysis_snapshot_d52_seedless_b for the second observation of the same corrupted pair."
+}

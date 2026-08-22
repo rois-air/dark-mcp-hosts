@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D52 seedless caveat grain naming (part B)",
+  "seed": {
+    "source_counts": {
+      "shodan": 1
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 1
+  },
+  "snapshot": "analysis_snapshot_d52_seedless_b",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "D52 fixture (part B of 2): re-observes the same corrupted seed-less pair as analysis_snapshot_d52_seedless_a, so `total` (rows) and `distinct_count` (pairs) diverge by more than one."
+}

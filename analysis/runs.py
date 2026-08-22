@@ -230,7 +230,15 @@ def _seedless_caveat_html(conn):
     remaining pairs don't fit that shape; their cause is not established.
     Reconciled against /funnel's own probe-targets total, which is short by
     exactly the distinct count here since its `inventory` table requires a
-    matching seed row."""
+    matching seed row.
+
+    D52: `corrupted`/`unexplained` are lists of DISTINCT (host,port) pairs
+    (`distinct_count`'s own grain), not of the per-observation `total` above
+    them - the previous wording ("accounts for 14 of them" / "the remaining
+    2") let "of them" and "remaining" read as fractions of `total`, where
+    19-14 is 5, not 2. Every count below now names `distinct` by name in the
+    same clause, so a reader is never left to guess which of the two figures
+    a fraction is being taken of."""
     rec = derivations.seedless_state_reconciliation(conn)
     total, distinct = rec["total"], rec["distinct_count"]
     if total == 0:
@@ -240,16 +248,17 @@ def _seedless_caveat_html(conn):
     if rec["corrupted"]:
         examples = ", ".join(f"<code>{_e(t)}</code>" for t in rec["corrupted"][:3])
         causes.append(
-            f"An upstream capture defect accounts for {_n(len(rec['corrupted']))} "
-            "of them: a probed path word glued onto the hostname with no "
-            f"separator (e.g. {examples}), each resolving NXDOMAIN — not a "
-            "real host."
+            f"Of the {_n(distinct)} distinct pairs, an upstream capture defect "
+            f"accounts for {_n(len(rec['corrupted']))}: a probed path word glued "
+            f"onto the hostname with no separator (e.g. {examples}), each "
+            "resolving NXDOMAIN — not a real host."
         )
     if rec["unexplained"]:
         examples = ", ".join(f"<code>{_e(t)}</code>" for t in rec["unexplained"])
         causes.append(
-            f"The remaining {_n(len(rec['unexplained']))} ({examples}) do not "
-            "match that shape — cause not established."
+            f"The remaining {_n(len(rec['unexplained']))} of those {_n(distinct)} "
+            f"distinct pairs ({examples}) do not match that shape — cause not "
+            "established."
         )
     probe_targets = funnel.header_counts(conn)["probe_targets"]
     return (
@@ -301,9 +310,12 @@ def _overlap_card_html(conn):
         f"<h3>Only {_n(multi)} of {_n(total)} targets ({pct}%) appear in more than one run</h3>"
         '<p class="means">Two snapshots overlapping heavily would mean one is '
         "mostly re-measuring the other; these mostly don't, because each run's "
-        "seed rule selects a different slice of the internet. Every count on "
-        "this screen — this matrix, each run's funnel, the drilldown partition "
-        "— is the same <code>state</code>-grain count.</p>"
+        "seed rule selects a different slice of the internet. Every RAW "
+        "per-run count on this screen — this matrix, each run's funnel "
+        "headline, the drilldown partition — is the same <code>state</code>"
+        "-grain count; where a run's funnel headline differs from its "
+        "deduplicated-union contribution, that second, DIFFERENT-grain "
+        "figure is printed right beside it, never in place of it.</p>"
         f'<table class="mx"><thead><tr><th></th>{header_cells}</tr></thead>'
         f"<tbody>{''.join(body_rows)}</tbody></table>"
         f'<div class="caveat">{_ARM_CAVEAT}</div>'
@@ -424,15 +436,22 @@ _STATE_FINDING_NOUN = {
 
 
 def _state_rate_by_arm(conn, state):
-    """[(arm, n, total, pct)] for one mcp_state, over the deduplicated
-    union (`inventory_derived`) grouped by arm - the same per-arm shape
-    funnel.mcp_open_rate_by_arm uses for MCP_OPEN specifically, generalised
-    to whichever state actually dominates a given run's drilldown, so the
-    cross-arm contrast in the heading below is never limited to the one
-    state the mockup happened to show."""
+    """[(arm, n, total, pct)] for one mcp_state, over the SAME `state`-table
+    grain the drilldown declares ("Counted at the state grain") - grouped by
+    arm, the same per-arm shape funnel.mcp_open_rate_by_arm uses for
+    MCP_OPEN specifically (there, deliberately, over the deduplicated union -
+    a per-arm rate over the funnel's own inventory), generalised here to
+    whichever state actually dominates a given run's drilldown.
+
+    D52: this used to read `inventory_derived` (the deduplicated union),
+    which disagrees with the state grain whenever an arm loses rows to
+    dedup - the drilldown declares "Counted at the state grain" then quoted
+    a dedup-union rate under that declaration (10.3% vs the true state-grain
+    10.7% on the real census's censys_web arm). Reading `state` instead
+    makes the contrast figure actually be what the sentence above it claims."""
     rows = conn.execute(
         "SELECT arm, sum(CASE WHEN mcp_state=? THEN 1 ELSE 0 END), count(*) "
-        "FROM inventory_derived GROUP BY arm",
+        "FROM state GROUP BY arm",
         (state,),
     ).fetchall()
     return [
