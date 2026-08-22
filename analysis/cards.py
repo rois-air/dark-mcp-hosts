@@ -38,12 +38,14 @@ from urllib.parse import urlencode
 PartitionSpec = collections.namedtuple("PartitionSpec", ["column", "expected_total", "label"])
 
 # The previous layer's internal topic codes - meaningless without
-# RUN-2026-08-13.md (T-A .. T-J) or prd.json (T1 .. T25) open beside them.
-# They may live on as anchor ids (not checked here) but must never appear in
-# any visible card or section text - every caller-authored string the
-# renderer puts on the page: heading, meaning, caveat, followups, gloss
+# RUN-2026-08-13.md (T-A .. T-J) or prd.json (T1 .. T25) open beside them -
+# plus this layer's own D-family story ids (prd.json's D01 .. D58 and
+# beyond), which are exactly as meaningless to a reader with prd.json
+# closed. They may live on as anchor ids (not checked here) but must never
+# appear in any visible card or section text - every caller-authored string
+# the renderer puts on the page: heading, meaning, caveat, followups, gloss
 # values, partition.label, headers, and render_section's title/subtitle.
-_TOPIC_CODE_RE = re.compile(r"\bT-[A-Z]\b|\bT(?:[1-9]|1[0-9]|2[0-5])\b")
+_TOPIC_CODE_RE = re.compile(r"\bT-[A-Z]\b|\bT(?:[1-9]|1[0-9]|2[0-5])\b|\bD[0-9]{2}\b")
 
 
 class PartitionMismatch(Exception):

@@ -56,7 +56,8 @@ def test_no_resource_acquiring_verbs_used_as_actions():
 # real address in the tree is pure leak: it identifies the operator to anyone
 # reading the repo while buying nothing.
 REAL_ADDRESS_RE = re.compile(
-    r"\b[\w.+-]+@(?!example\.(?:com|org|net)\b)(?!\w+\.example\b)[\w.-]+\.[a-z]{2,}\b")
+    r"\b[\w.+-]+@(?!example\.(?:com|org|net)\b)(?!\w+\.example\b)[\w.-]+\.[a-z]{2,}\b",
+    re.IGNORECASE)
 
 
 def test_no_real_contact_address_anywhere_in_the_tree():
@@ -65,9 +66,12 @@ def test_no_real_contact_address_anywhere_in_the_tree():
     the check that does not get tired. Placeholders (@example.org, .example)
     stay legal so tests and docs can still show the shape.
     """
+    # -z / NUL-terminated: plain whitespace-splitting drops any tracked
+    # filename containing a space (a filename can never contain a NUL byte,
+    # so this is the one separator that's always unambiguous).
     tracked = [pathlib.Path(REPO_DIR / p) for p in subprocess.run(
-        ["git", "-C", str(REPO_DIR), "ls-files"],
-        capture_output=True, text=True, check=True).stdout.split()]
+        ["git", "-C", str(REPO_DIR), "ls-files", "-z"],
+        capture_output=True, text=True, check=True).stdout.split("\0") if p]
     leaks = {}
     for path in tracked:
         if not path.is_file() or path.suffix in (".png", ".gz"):
@@ -79,6 +83,40 @@ def test_no_real_contact_address_anywhere_in_the_tree():
         if found:
             leaks[str(path.relative_to(REPO_DIR))] = sorted(set(found))
     assert not leaks, f"real contact address(es) committed: {leaks}"
+
+
+def test_real_address_guard_is_case_insensitive_both_ways():
+    # D57: the TLD class was `[a-z]{2,}` with no IGNORECASE, so an
+    # all-uppercase real address slipped through unflagged, while the
+    # placeholder exclusion (`example\.(?:com|org|net)`) was itself
+    # case-sensitive, so a placeholder with a capitalised domain was
+    # falsely flagged. Built from parts so no literal address (real or
+    # placeholder) is ever a substring of this tracked file.
+    user, real_domain, tld = "operator", "realcompany", "com"
+    real_upper = f"{user}@{real_domain}.{tld}".upper()
+    assert REAL_ADDRESS_RE.findall(real_upper), "an all-uppercase real address must still be flagged"
+
+    placeholder = "someone@" + "Example" + ".org"
+    assert not REAL_ADDRESS_RE.findall(placeholder), (
+        "a placeholder domain with a capitalised first letter must not be flagged"
+    )
+
+
+def test_git_ls_files_dash_z_does_not_drop_a_filename_with_a_space(tmp_path, monkeypatch):
+    # D57: `.stdout.split()` (whitespace) silently dropped any tracked
+    # filename containing a space; `-z` NUL-terminates instead, which a
+    # filename can never contain.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    spaced = repo / "a file with spaces.txt"
+    spaced.write_text("nothing sensitive here\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    listed = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "-z"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split("\0")
+    assert "a file with spaces.txt" in listed
 
 
 def test_action_verb_scan_would_fail_if_one_were_added():

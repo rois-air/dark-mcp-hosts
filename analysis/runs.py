@@ -422,7 +422,7 @@ def render_runs_body(conn):
 
 # --- rendering: single-run drilldown -------------------------------------------
 
-_DRILL_STATE_HEADERS = ["State", "Targets", "% of run"]
+_DRILL_STATE_HEADERS = ["State", "Targets", "% of run", "Meaning"]
 
 # Findings-led nouns for each of T12's 11 states (mockup.html #drill: "The
 # registry arm found 4,170 open MCP servers", never the axis-only "MCP_OPEN
@@ -518,7 +518,7 @@ def _drill_state_card_html(conn, snapshot, run_total):
     one page.
     """
     card = derivations.drill_state_distribution(conn, snapshot, top_n=DRILL_TOP_N)
-    top_state, top_count, top_pct = card.rows[0]
+    top_state, top_count, top_pct, _top_meaning = card.rows[0]
     arm_row = conn.execute("SELECT arm FROM state WHERE snapshot=? LIMIT 1", (snapshot,)).fetchone()
     arm = arm_row[0] if arm_row else snapshot
     noun = _STATE_FINDING_NOUN.get(top_state, f"targets in {_e(top_state)} state")
@@ -543,13 +543,29 @@ def _drill_state_card_html(conn, snapshot, run_total):
             f"{contrast_pct}% overall, against {top_pct_float}% here."
         )
 
+    # D57: rounding each row's own percentage independently (rather than
+    # forcing a clean 100.0 total) is D35's own decision (#5) - the mockup's
+    # hardcoded tfoot "100%" doesn't even match its own rounded rows (they
+    # sum to 99.9, not 100.0). The tfoot itself still omits a percentage
+    # total (unchanged), but the gap is now named next to the query instead
+    # of left for a reader to notice on their own.
+    clean_total = 100.0
+    pct_sum = round(sum(float(row[2].rstrip("%")) for row in card.rows), 1)
+    details_note = None
+    if pct_sum != clean_total:
+        details_note = (
+            f"The % column sums to {pct_sum}%, not {clean_total}% - each row is rounded to "
+            "one decimal place independently, and the rounding is not forced to a clean total."
+        )
+
     return cards.render_card(
         heading,
         meaning,
         card,
         headers=_DRILL_STATE_HEADERS,
         numeric_columns={"targets", "pct"},
-        gloss={"state": derive.STATE_GLOSS},
+        mono_columns={"state"},
+        details_note=details_note,
         partition=cards.PartitionSpec(column="targets", expected_total=run_total, label="Total"),
         extra_html=_further_states_details_html(conn, snapshot, DRILL_TOP_N),
         followups=[

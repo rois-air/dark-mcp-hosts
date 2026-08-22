@@ -80,7 +80,7 @@ _LAST_SEEN_LIVE_RANGES = {"24h": 1, "3d": 3}
 # Straight `column = ?` filters - the column already exists under this exact
 # name on both halves of the host-grain union.
 _EQUALITY_FILTERS = (
-    "mcp_confidence", "access", "last_seen_source", "arm", "snapshot", "kind",
+    "mcp_confidence", "access", "arm", "snapshot", "kind",
 )
 
 # Every column selected out of the host-grain union, before the
@@ -135,6 +135,17 @@ IP_KEYED_SUMMARY_SQL = (
     "count(CASE WHEN mcp_confidence != 'NONE' THEN 1 END), "
     "count(CASE WHEN access = 'OPEN' THEN 1 END) "
     "FROM inventory_ip_host_derived"
+)
+
+
+# D57: the "which snapshots contributed" followup used to seed the chat
+# with IP_KEYED_SUMMARY_SQL, which has no snapshot column at all - a
+# question the seeded query cannot answer. `snapshots_seen` (D25/D03, JSON-
+# array of every snapshot that ever saw the row) is the real answer.
+IP_KEYED_BY_SNAPSHOT_SQL = (
+    "SELECT sn.value AS snapshot, count(*) AS ip_keyed_rows "
+    "FROM inventory_ip_host_derived i, json_each(i.snapshots_seen) sn "
+    "GROUP BY sn.value ORDER BY sn.value"
 )
 
 
@@ -235,6 +246,14 @@ def _apply_filters(filters, now):
         else:
             where.append("provenance = ?")
             params.append(provenance)
+
+    last_seen_source = filters.get("last_seen_source")
+    if last_seen_source:
+        if last_seen_source == "ABSENT":
+            where.append("last_seen_source IS NULL")
+        else:
+            where.append("last_seen_source = ?")
+            params.append(last_seen_source)
 
     last_seen_live = filters.get("last_seen_live")
     if last_seen_live == "never":
@@ -423,7 +442,12 @@ def _e(value):
 
 _MCP_CONFIDENCE_OPTIONS = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_OPTIONS = ("OPEN", "AUTH_GATED", "DISABLED", "UNREACHED")
-_LAST_SEEN_SOURCE_OPTIONS = ("PROBE", "SEED")
+# D57: PROBE/SEED alone left the NULL-source rows (last_seen_live_reason
+# named, no date at all) with no way to select them - unlike provenance's
+# own "ABSENT" bucket, this axis was short of the full inventory by exactly
+# that count. ABSENT is handled the same way provenance's is: NULL, not a
+# literal value to equality-match.
+_LAST_SEEN_SOURCE_OPTIONS = ("PROBE", "SEED", "ABSENT")
 _TAKEOVER_OPTIONS = tuple(TAKEOVER_LABELS.items())
 _KIND_OPTIONS = ("name", "ip")
 
@@ -602,6 +626,17 @@ def _select_field(name, options, current, label):
     return f'<label>{_e(label)}<select name="{name}">{"".join(opts)}</select></label>'
 
 
+# D57: a bare `int(raw)` accepts Python-only int syntax the UI can never
+# emit - '5_0' (digit-group underscores) -> 50, Arabic-Indic and other
+# Unicode decimal digits (int() converts any Nd-category codepoint), and a
+# leading '+' - while still (correctly) rejecting '1.5' and '0x10'. `[0-9]`
+# is the literal ASCII range, never `\d`'s Unicode digit class, so this
+# accepts exactly what an HTML form/URL can produce: an optional '-' (kept
+# so an out-of-range negative page still gets the "out of range" note below,
+# not "isn't a number") followed by one or more ASCII digits.
+_PAGE_RE = re.compile(r"^-?[0-9]+$")
+
+
 def _parse_page(raw):
     """Coerce the `page` query param defensively: anything that isn't a
     positive int (missing, 'abc', '-1', '3.5') falls back to page 1 rather
@@ -610,10 +645,9 @@ def _parse_page(raw):
     string when the raw value was rejected, else None."""
     if raw is None:
         return 1, None
-    try:
-        page = int(raw)
-    except ValueError:
+    if not _PAGE_RE.match(raw):
         return 1, f"page {raw!r} isn't a number — showing page 1."
+    page = int(raw)
     if page < 1 or page > MAX_SAFE_PAGE:
         return 1, f"page {page} is out of range — showing page 1."
     return page, None
@@ -884,7 +918,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
     )
     ip_followups = cards.followups_html(
-        IP_KEYED_SUMMARY_SQL,
+        IP_KEYED_BY_SNAPSHOT_SQL,
         [f'Which snapshots contributed the {ip_summary["total"]:,} IP-keyed rows?'],
     )
 

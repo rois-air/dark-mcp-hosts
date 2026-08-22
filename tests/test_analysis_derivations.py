@@ -517,6 +517,19 @@ def test_drill_state_distribution_pct_column_is_a_formatted_percentage(conn):
     assert all(row[2].endswith("%") for row in card.rows)
 
 
+def test_drill_state_distribution_carries_a_meaning_column_matching_state_gloss(conn):
+    # D57: the mockup's #drill state table has a 4th "Meaning" column - it
+    # used to only exist by being concatenated into the State cell by the
+    # renderer (runs.py's `gloss={"state": ...}`), never as real data here.
+    card = derivations.drill_state_distribution(conn, "analysis_snapshot_d06_registry", top_n=4)
+    assert card.columns == ["state", "targets", "pct", "meaning"]
+    for state, _targets, _pct, meaning in card.rows:
+        if state in derive.STATE_GLOSS:
+            assert meaning == derive.STATE_GLOSS[state]
+        else:
+            assert meaning == "expand for the full partition"
+
+
 # --- seedless_state_reconciliation (D40) --------------------------------------
 
 @pytest.fixture

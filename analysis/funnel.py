@@ -999,7 +999,7 @@ def _evidence_tier_card_html(conn):
     )
 
     return cards.render_card(
-        f"{total:,} targets answered HTTP but showed no MCP",
+        f"{total:,} targets answered HTTP but showed no MCP — because a scanner saw a marker, not a server",
         _EVIDENCE_MEANING,
         card,
         headers=_EVIDENCE_HEADERS,

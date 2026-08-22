@@ -36,8 +36,22 @@ class QueryTimeout(Exception):
     """`run_sql` aborted a query that ran past its deadline."""
 
 
-def _deny_attach(action, arg1, arg2, dbname, source):
+# D57: `PRAGMA database_list` discloses the absolute on-disk path of the
+# census db to the untrusted model, and `fts3_tokenizer('simple')` returns a
+# raw heap pointer through this read-only boundary (both confirmed live -
+# neither is blocked by `mode=ro`/`query_only`, since neither is a write).
+# Denied by name at the authorizer rather than by a bespoke SQL-text
+# blocklist, the same way ATTACH/DETACH already are.
+_DENIED_PRAGMAS = {"database_list"}
+_DENIED_FUNCTIONS = {"fts3_tokenizer"}
+
+
+def _authorizer(action, arg1, arg2, dbname, source):
     if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_PRAGMA and (arg1 or "").lower() in _DENIED_PRAGMAS:
+        return sqlite3.SQLITE_DENY
+    if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() in _DENIED_FUNCTIONS:
         return sqlite3.SQLITE_DENY
     return sqlite3.SQLITE_OK
 
@@ -57,7 +71,7 @@ def run_sql(query, db_path=None, row_limit=ROW_LIMIT, deadline_seconds=DEFAULT_D
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         conn.execute("PRAGMA query_only = ON")
-        conn.set_authorizer(_deny_attach)
+        conn.set_authorizer(_authorizer)
         deadline = time_fn() + deadline_seconds
 
         def _progress_handler():

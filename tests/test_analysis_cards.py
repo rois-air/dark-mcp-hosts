@@ -73,6 +73,21 @@ def test_no_topic_code_in_visible_text_but_anchor_id_may_carry_one(conn):
     assert not re.search(r"\bT-[A-Z]\b", _visible_text(rendered))
 
 
+def test_d_family_story_id_in_visible_text_is_rejected():
+    # D57: the guard only ever matched the old T-family (T-A..T-J, T1..T25) -
+    # this layer's own D-family story ids (prd.json's D01..D58) are exactly
+    # as meaningless to a reader without prd.json open, and were never
+    # covered.
+    with pytest.raises(ValueError):
+        cards.assert_no_topic_codes("Fixed in D57 - see the story for detail.")
+    with pytest.raises(ValueError):
+        cards.assert_no_topic_codes("Landed as part of D01.")
+    # A bare "D" followed by anything that isn't exactly two digits must not
+    # false-positive on ordinary prose or codes from another axis.
+    cards.assert_no_topic_codes("D is the fourth letter.")
+    cards.assert_no_topic_codes("HTTP/1.1 and D057 are not story ids.")
+
+
 def test_topic_code_in_caveat_is_rejected(conn):
     card = derivations.evidence_tier_by_target(conn)
     with pytest.raises(ValueError):

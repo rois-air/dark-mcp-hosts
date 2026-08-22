@@ -323,6 +323,82 @@ def test_unknown_route_is_404(tmp_path):
         srv.server_close()
 
 
+def test_head_on_index_returns_200_with_no_body_and_a_matching_content_length(tmp_path):
+    # D57: with no do_HEAD, http.server's own dispatch falls through to a
+    # bare 501 "Unsupported method" - HEAD is mandatory for an HTTP/1.1
+    # server (RFC 7231 SS4.3.2).
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        conn = http.client.HTTPConnection(*srv.server_address)
+        try:
+            conn.request("HEAD", "/")
+            resp = conn.getresponse()
+            status, content_length, body = resp.status, resp.getheader("Content-Length"), resp.read()
+        finally:
+            conn.close()
+        assert status == 200
+        assert body == b""
+        get_status, get_body = _get(srv, "/")
+        assert get_status == 200
+        assert content_length == str(len(get_body.encode("utf-8")))
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_head_on_unknown_route_returns_404(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        conn = http.client.HTTPConnection(*srv.server_address)
+        try:
+            conn.request("HEAD", "/nope")
+            resp = conn.getresponse()
+            status, body = resp.status, resp.read()
+        finally:
+            conn.close()
+        assert status == 404
+        assert body == b""
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_post_to_a_get_only_route_is_405_with_allow_header(tmp_path):
+    # D57: this used to be a bare 404 - the route exists (GET works fine on
+    # it), only POST doesn't, which is what 405 + Allow (RFC 7231 SS6.5.5)
+    # names.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        status, _ = _post(srv, "/funnel", {"q": "anything"})
+        assert status == 405
+        conn = http.client.HTTPConnection(*srv.server_address)
+        try:
+            conn.request("POST", "/targets", body="")
+            resp = conn.getresponse()
+            assert resp.status == 405
+            assert resp.getheader("Allow") == "GET"
+            resp.read()
+        finally:
+            conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_post_to_an_unknown_route_is_still_404_not_405(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        status, _ = _post(srv, "/nope", {"q": "anything"})
+        assert status == 404
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # D29 - a malformed query string or an unhandled render exception must
 # never drop the connection (HTTP 000, no body). do_GET/do_POST wrap every
 # render path in try/except and answer with a named 500 page instead.

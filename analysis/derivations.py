@@ -382,14 +382,36 @@ def _sql_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _state_meaning_case_sql(state_col):
+    """CASE mapping a raw mcp_state to derive.STATE_GLOSS's own text, for
+    the drilldown's 4th 'Meaning' column (mockup.html #drill) - a lazy
+    import since derive.py itself imports this module at load time (a
+    top-level `from . import derive` here would be circular; by the time
+    any caller actually calls this function, both modules are fully
+    loaded). Anything that isn't a real state (the 'N further states'
+    collapsed row) falls to the mockup's own row text for it."""
+    from . import derive
+    branches = " ".join(
+        f"WHEN {state_col} = {_sql_literal(state)} THEN {_sql_literal(meaning)}"
+        for state, meaning in derive.STATE_GLOSS.items()
+    )
+    return f"CASE {branches} ELSE {_sql_literal('expand for the full partition')} END"
+
+
 def drill_state_distribution(conn, snapshot, top_n=4):
     """The single-run drilldown's state partition (mockup.html #drill): the
     `top_n` largest `mcp_state` values for one run, individually, with
     everything else collapsed into one 'N further states' row so the
     partition stays complete rather than truncating it. Self-contained SQL
     (the snapshot is embedded as a literal, quote-escaped) so D05's
-    `sql.run_sql` can reproduce these exact rows with no parameters."""
+    `sql.run_sql` can reproduce these exact rows with no parameters.
+
+    D57: carries a 4th 'meaning' column (the mockup's own "Meaning" header) -
+    it used to be glossed onto the state cell itself by the renderer, which
+    concatenated the gloss into the wrong cell instead of the mockup's own
+    separate column."""
     lit = _sql_literal(snapshot)
+    meaning_case = _state_meaning_case_sql("state")
     query = f"""
 WITH counts AS (
     SELECT mcp_state AS state, count(*) AS n
@@ -414,7 +436,7 @@ combined AS (
     FROM ranked WHERE rn > {top_n}
     HAVING count(*) > 0
 )
-SELECT state, targets, pct FROM combined ORDER BY sort_key
+SELECT state, targets, pct, {meaning_case} AS meaning FROM combined ORDER BY sort_key
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)

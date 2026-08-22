@@ -405,49 +405,69 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            split = urlsplit(self.path)
-            tab = _ROUTES.get(split.path)
-            if tab is None:
-                self._send(404, "not found")
-                return
-            cache_key = self.server.cache_key(self.path)
-            cached = self.server.cached_page(cache_key)
-            if cached is not None:
-                self._send(200, cached)
-                return
-            conn = self.server.get_conn()
-            data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
-            if tab == "targets":
-                # D30: never let this default to the wall clock - the
-                # census is frozen, so the range filters must be anchored
-                # to the census's own latest observation.
-                body = targets.render_body(conn, split.query, now=targets.census_now(conn))
-            elif tab == "funnel":
-                params = dict(parse_qsl(split.query))
-                body = funnel.render_body(
-                    conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
-                )
-            elif tab == "runs":
-                body = runs.render_runs_body(conn)
-            else:
-                params = dict(parse_qsl(split.query))
-                snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
-                chat_html = _chat_panel_html(
-                    question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
-                )
-                extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-                body = runs.render_drilldown_body(conn, snapshot, extra_html=extra, note=note)
-            page = render_page(tab, render_banner(data), body)
-            self.server.store_page(cache_key, page)
-            self._send(200, page)
+            status, body = self._build_get_response()
+            self._send(status, body)
         except Exception as exc:
             self._send_error(exc)
+
+    def do_HEAD(self):
+        # D57: HEAD is mandatory for an HTTP/1.1 server (RFC 7231 SS4.3.2) -
+        # with no do_HEAD, http.server's own dispatch falls through to
+        # send_error(501). Same route logic as GET (including the page
+        # cache), the body is simply never written to the wire.
+        try:
+            status, body = self._build_get_response()
+            self._send(status, body, write_body=False)
+        except Exception as exc:
+            self._send_error(exc)
+
+    def _build_get_response(self):
+        split = urlsplit(self.path)
+        tab = _ROUTES.get(split.path)
+        if tab is None:
+            return 404, "not found"
+        cache_key = self.server.cache_key(self.path)
+        cached = self.server.cached_page(cache_key)
+        if cached is not None:
+            return 200, cached
+        conn = self.server.get_conn()
+        data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
+        if tab == "targets":
+            # D30: never let this default to the wall clock - the census is
+            # frozen, so the range filters must be anchored to the census's
+            # own latest observation.
+            body = targets.render_body(conn, split.query, now=targets.census_now(conn))
+        elif tab == "funnel":
+            params = dict(parse_qsl(split.query))
+            body = funnel.render_body(
+                conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
+            )
+        elif tab == "runs":
+            body = runs.render_runs_body(conn)
+        else:
+            params = dict(parse_qsl(split.query))
+            snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
+            chat_html = _chat_panel_html(
+                question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
+            )
+            extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
+            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra, note=note)
+        page = render_page(tab, render_banner(data), body)
+        self.server.store_page(cache_key, page)
+        return 200, page
 
     def do_POST(self):
         try:
             split = urlsplit(self.path)
-            if _ROUTES.get(split.path) != "drill":
+            route = _ROUTES.get(split.path)
+            if route is None:
                 self._send(404, "not found")
+                return
+            if route != "drill":
+                # D57: this used to be a bare 404 - the route exists (GET
+                # works on it), only the method doesn't, which is exactly
+                # what 405 + Allow (RFC 7231 SS6.5.5) is for.
+                self._send(405, "method not allowed", extra_headers={"Allow": "GET"})
                 return
             raw_length = self.headers.get("Content-Length")
             try:
@@ -484,27 +504,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_error(exc)
 
-    def _send(self, status, body):
+    def _send(self, status, body, extra_headers=None, write_body=True):
         encoded = body.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(encoded)))
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(encoded)
+        # HEAD (RFC 7231 SS4.3.2): identical headers to GET, body withheld.
+        if write_body:
+            self.wfile.write(encoded)
 
-    def _send_error(self, exc):
+    def _error_body(self, exc):
         # A dashboard about honesty must not fail silently at the transport
         # layer (D29): every unhandled render exception becomes a named 500
         # page instead of a dropped keep-alive connection (HTTP 000 to a
         # client). Local-only tool (127.0.0.1 bind) - the exception text is
         # shown, not sanitised, because there is no untrusted audience.
-        body = (
+        return (
             "<!doctype html><html><head><meta charset=\"utf-8\">"
             "<title>500 - dashboard error</title></head><body>"
             f"<h1>500 - {html.escape(type(exc).__name__)}</h1>"
             f"<p>{html.escape(str(exc))}</p></body></html>"
         )
-        self._send(500, body)
+
+    def _send_error(self, exc):
+        self._send(500, self._error_body(exc))
 
 
 class DashboardServer(http.server.ThreadingHTTPServer):

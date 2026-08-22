@@ -285,6 +285,26 @@ def test_provenance_real_value_never_returns_an_absent_row(conn):
     assert rows[0]["host"] == "dark1.example"
 
 
+# --- last_seen_source: ABSENT is a first-class filter value, like provenance ---
+
+def test_last_seen_source_probe_seed_absent_partition_the_full_inventory(conn):
+    # D57: PROBE/SEED alone left the NULL-source rows (no ABSENT option) with
+    # no way to select them - the axis was short of the total by exactly that
+    # count. It must now be a true partition: every row falls into exactly
+    # one of the three buckets.
+    _rows, total = targets.query_targets(conn, {}, now=NOW)
+    _rows, probe = targets.query_targets(conn, {"last_seen_source": "PROBE"}, now=NOW)
+    _rows, seed = targets.query_targets(conn, {"last_seen_source": "SEED"}, now=NOW)
+    _rows, absent = targets.query_targets(conn, {"last_seen_source": "ABSENT"}, now=NOW)
+    assert probe + seed + absent == total
+    assert absent > 0  # the fixture must actually exercise the new bucket
+
+
+def test_last_seen_source_absent_never_returns_a_row_with_a_real_source(conn):
+    rows, _total = targets.query_targets(conn, {"last_seen_source": "ABSENT"}, now=NOW)
+    assert all(row["last_seen_source"] is None for row in rows)
+
+
 # --- takeover cell: five states, never blank -----------------------------------
 
 def test_every_takeover_cell_is_one_of_the_five_named_states(conn):
@@ -553,6 +573,22 @@ def test_rendered_body_shows_port_rows_only_for_the_expanded_host(conn):
     assert body.count('class="sub"') == 2
 
 
+def test_expanding_a_second_row_does_not_collapse_the_first(conn):
+    # D57 was reported as: expanding row B silently collapses row A because
+    # "the last expand parameter wins". `expand` is a comma-separated SET
+    # (not a single value), so two hosts named together must both render
+    # their port sub-rows, and each row's OWN toggle link must carry every
+    # currently-expanded host plus itself (collapse links carry the rest).
+    body = targets.render_body(conn, "expand=multi.example,dark1.example", now=NOW)
+    assert body.count('class="sub"') == 3  # multi.example's 2 ports + dark1.example's 1
+    assert "▾" in body  # both expanded rows show the collapse arrow
+    # A third, not-yet-expanded row's toggle link must add itself to BOTH
+    # already-expanded hosts, never replace them.
+    toggle_hrefs = re.findall(r'href="\?([^"]*)"', body)
+    stale_toggle = next(h for h in toggle_hrefs if h.startswith("expand=dark1.example%2Cmulti.example%2Cstale"))
+    assert stale_toggle  # found - proves the set carries all three, not just the clicked one
+
+
 # --- D31: per-port evidence, not a repeated enum -------------------------------
 
 def test_port_rows_carry_protocol_version_and_endpoint_path(conn):
@@ -619,6 +655,30 @@ def test_caveat_names_both_reason_codes_and_the_ip_keyed_row_figures(conn):
     assert f'{summary["mcp_positive"]} MCP-positive results' in body
     assert f'including {summary["open_count"]} open' in body
     assert inventory.IP_EXCLUSION_REASON in html.unescape(body)
+
+
+def test_ip_keyed_followup_is_seeded_with_a_query_that_actually_names_a_snapshot(tmp_path):
+    # D57: this followup used to be seeded with IP_KEYED_SUMMARY_SQL, which
+    # has no snapshot column at all - a "which snapshots contributed..."
+    # question can't be answered by re-running it. The seeded query must
+    # both appear in the followup href and actually produce a snapshot
+    # column when run through D05's own read-only execution path.
+    from urllib.parse import unquote_plus
+    from analysis import sql as sql_module
+
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    conn = sqlite3.connect(db_path)
+    inventory.ensure_views(conn)
+    derive.ensure_view(conn)
+    body = targets.render_body(conn, "", now=NOW)
+    conn.close()
+
+    match = re.search(r'href="[^"]*sql=([^"&]+)"[^>]*>Which snapshots contributed', body)
+    assert match, "the IP-keyed followup link is missing"
+    seeded_sql = unquote_plus(match.group(1))
+    result = sql_module.run_sql(seeded_sql, db_path=db_path)
+    assert "snapshot" in result.columns
 
 
 def test_caveat_ip_figures_change_when_the_fixture_set_changes(tmp_path):
@@ -1014,6 +1074,19 @@ def test_parse_page_accepts_a_missing_value_silently():
 def test_parse_page_accepts_a_valid_value_silently():
     page, note = targets._parse_page("2")
     assert (page, note) == (2, None)
+
+
+def test_parse_page_rejects_python_only_int_syntax_the_ui_cannot_emit():
+    # D57: bare int() accepts digit-group underscores, any Unicode decimal
+    # digit (not just ASCII 0-9), and a leading '+' - none of which an HTML
+    # form or a typed URL can ever produce, so accepting them only widens
+    # the parser past what it's actually defending.
+    assert targets._parse_page("5_0") == (1, "page '5_0' isn't a number — showing page 1.")
+    assert targets._parse_page("٥")[0] == 1  # Arabic-Indic digit five
+    assert targets._parse_page("+5") == (1, "page '+5' isn't a number — showing page 1.")
+    # Still correctly rejected (never accidentally let through by the fix).
+    assert targets._parse_page("1.5")[0] == 1
+    assert targets._parse_page("0x10")[0] == 1
 
 
 def test_render_body_with_non_numeric_page_renders_page_1_not_an_exception(conn):
