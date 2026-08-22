@@ -331,10 +331,6 @@ class FunnelPooledPercentageError(Exception):
 _ALLOWED_PCT_PATTERNS = (
     re.compile(r"[\d.]+% of the [\w+]+ arm\b"),
     re.compile(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%"),
-    # D41: the takeoverable rung's own fallback headline, when no watcher
-    # run exists - the same single coverage statistic as the pattern above,
-    # just in the `.big` figure rather than the caveat sentence.
-    re.compile(r"Coverage: [\d,]+ of [\d,]+ names — [\d.]+%"),
     re.compile(r"For [\d.]+% of this inventory"),
     # The composition strip's own inline CSS bar widths (D36) - a rendering
     # detail of the visualisation, never a rate over this census's data.
@@ -456,6 +452,25 @@ _VERDICTS_FALLBACK_CAVEAT = (
     "{unregistered} UNREGISTERED / {inconclusive} INCONCLUSIVE — because the peer "
     "watcher has not written a run for this rung to read instead: {reason}"
 )
+
+
+def _overstatement_caveat_html(hosts):
+    """D51/D14: the takeoverable count's own most severe caveat, DERIVED from
+    `derivations.overstatement_candidates` rather than naming a fixed host -
+    a census with no qualifying row renders nothing rather than a stale
+    example (coppertruth.net just happens to be the real one, today)."""
+    if not hosts:
+        return ""
+    named = ", ".join(f"<code>{_e(h)}</code>" for h in hosts[:-1])
+    named = f"{named} and <code>{_e(hosts[-1])}</code>" if named else f"<code>{_e(hosts[-1])}</code>"
+    verb, pronoun = ("carries", "it") if len(hosts) == 1 else ("carry", "they")
+    return (
+        f" And the count above overstates what is actionable: {named} {verb} a "
+        f"takeoverable verdict yet this census's own probe currently finds "
+        f"{pronoun} resolving and answering HTTP — not the abandoned target the "
+        f"verdict implies. Registering {pronoun} would intercept no client, "
+        f"since nothing points there any more."
+    )
 
 
 def _band_html(label, band):
@@ -580,7 +595,12 @@ def _fallback_coverage_stage_html(conn, total_names, reason, composition_html):
     question from the same DB. `reason` (one of the three watcher-absence
     causes) is still named, because the watcher run and the in-snapshot
     fallback are two different sources and a reader must be told which one
-    produced the number on screen."""
+    produced the number on screen.
+
+    D51: this rung previously showed the RDAP coverage figure ALONE, with no
+    takeoverable count at all, captioned "read from the watcher" though it
+    never reads the watcher - both fixed here, and the caption instead names
+    the table it actually reads."""
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     checked = fallback["checked"]
     pct = round(100 * checked / total_names, 1) if total_names else 0.0
@@ -590,10 +610,16 @@ def _fallback_coverage_stage_html(conn, total_names, reason, composition_html):
         registered=_n(fallback["registered"]), unregistered=_n(fallback["unregistered"]),
         inconclusive=_n(fallback["inconclusive"]), reason=reason,
     )
+    caveat += _overstatement_caveat_html(derivations.overstatement_candidates(conn))
+
+    takeover = derivations.takeoverable_from_verdicts(conn)
     return (
         '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
-        '<div class="s">read from the watcher</div></div><div class="val">'
-        f'<div class="big">Coverage: {_n(checked)} of {_n(total_names)} names — {pct}%</div>'
+        '<div class="s">read from this snapshot\'s own verdicts, not the watcher'
+        '</div></div><div class="val">'
+        '<div class="big"><a href="/targets?takeover=takeoverable">'
+        f'{_n(takeover["takeoverable"])}</a> <small>of {_n(takeover["judged"])} '
+        'judged</small></div>'
         f'{composition_html}'
         f'<div class="caveat danger">{caveat}</div></div></div>'
     )

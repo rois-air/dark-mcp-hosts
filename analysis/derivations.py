@@ -605,3 +605,53 @@ def rdap_coverage_from_verdicts(conn):
         "unregistered": unregistered,
         "inconclusive": inconclusive,
     }
+
+
+# D51: the funnel's takeoverable rung, in-snapshot fallback (no watcher run
+# to read instead). Same D47 grain rule as RDAP_COVERAGE_FROM_VERDICTS_SQL
+# above - counted over `inventory` (the port grain), never
+# `inventory_host_derived`'s state-strength rollup, which can silently drop
+# the one port a takeover verdict actually landed on. A host counts as
+# takeoverable if ANY of its ports was judged so.
+TAKEOVERABLE_FROM_VERDICTS_SQL = """
+WITH judged AS (
+    SELECT host, MAX(verdict_takeoverable) AS any_takeoverable
+    FROM inventory
+    WHERE kind != 'ip' AND verdict_takeoverable IS NOT NULL
+    GROUP BY host
+)
+SELECT count(*), coalesce(sum(any_takeoverable), 0) FROM judged
+""".strip()
+
+
+def takeoverable_from_verdicts(conn):
+    """{judged, takeoverable} at the NAME grain - `judged` counts every name
+    (kind != 'ip') stage 4 ever recorded a verdict for, on at least one port;
+    `takeoverable` counts those where at least one port's verdict was
+    positive. Reads only the already-materialised `inventory` table (D18);
+    computes no verdict and opens no socket."""
+    judged, takeoverable = conn.execute(TAKEOVERABLE_FROM_VERDICTS_SQL).fetchone()
+    return {"judged": judged, "takeoverable": takeoverable}
+
+
+# D51: the takeoverable count's own most severe caveat (D14), derived rather
+# than naming a fixed host. The shape: a verdict of takeoverable=1 recorded
+# against a resolution_status this census's OWN probe currently calls ALIVE -
+# a name judged from a stale/historic dark reading that has since come back,
+# so registering it would intercept no client. The real-world example this
+# shape was written for is coppertruth.net (judged takeoverable from a PTR-
+# label reading, but ALIVE_NOT_MCP in every snapshot since) - nothing here
+# names it specifically, so a census carrying no such row renders no caveat.
+OVERSTATEMENT_CANDIDATES_SQL = """
+SELECT DISTINCT host FROM inventory
+WHERE kind != 'ip' AND verdict_takeoverable = 1
+  AND resolution_status IN ('ALIVE_MCP', 'ALIVE_NOT_MCP')
+ORDER BY host
+""".strip()
+
+
+def overstatement_candidates(conn):
+    """Hosts carrying a takeoverable verdict whose CURRENT resolution_status
+    (this census's own probe, not the verdict's historic one) is alive -
+    see OVERSTATEMENT_CANDIDATES_SQL. Empty on a census with no such row."""
+    return [row[0] for row in conn.execute(OVERSTATEMENT_CANDIDATES_SQL).fetchall()]

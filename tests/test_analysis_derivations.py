@@ -457,6 +457,39 @@ def test_rdap_coverage_never_counts_ip_literal_rows(d47_conn):
     assert coverage == {"checked": 3, "registered": 2, "unregistered": 0, "inconclusive": 1}
 
 
+# --- takeoverable_from_verdicts / overstatement_candidates (D51) --------------
+
+def test_takeoverable_from_verdicts_counts_by_host_any_port_wins(d47_conn):
+    # dual-verdict.example is takeoverable on :80 but not :443 - a host-grain
+    # MAX must count it takeoverable once, not lose it to whichever port a
+    # rollup happens to represent it by (the same D47 grain rule as RDAP
+    # coverage above). plain-dark.example is takeoverable outright,
+    # hidden-verdict.example is judged but not takeoverable.
+    stats = derivations.takeoverable_from_verdicts(d47_conn)
+    assert stats == {"judged": 3, "takeoverable": 2}
+
+
+def test_takeoverable_from_verdicts_matches_an_independent_name_grain_count(d47_conn):
+    independent_judged = d47_conn.execute(
+        "SELECT count(DISTINCT host) FROM inventory WHERE kind != 'ip' AND verdict_takeoverable IS NOT NULL"
+    ).fetchone()[0]
+    assert derivations.takeoverable_from_verdicts(d47_conn)["judged"] == independent_judged
+
+
+def test_overstatement_candidates_finds_a_takeoverable_verdict_with_a_live_resolution(d47_conn):
+    # dual-verdict.example:80 - verdict_takeoverable=1, resolution_status
+    # ALIVE_NOT_MCP: judged takeoverable, yet this census's own probe finds
+    # it alive today. plain-dark.example is also takeoverable but its
+    # resolution_status is NO_DNS - not a candidate.
+    assert derivations.overstatement_candidates(d47_conn) == ["dual-verdict.example"]
+
+
+def test_overstatement_candidates_empty_when_no_row_has_the_shape(conn):
+    # The D06 fixture pair carries no verdicts at all - a census with no
+    # qualifying row must derive an empty list, never a stale example.
+    assert derivations.overstatement_candidates(conn) == []
+
+
 # --- drill_state_distribution (D21) ---------------------------------------------
 
 def test_drill_state_distribution_partitions_the_run_and_reproduces_via_d05(conn, db_path):

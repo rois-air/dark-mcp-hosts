@@ -92,14 +92,38 @@ def _e(value):
     return html_lib.escape(str(value)) if value is not None else ""
 
 
-_OVERSTATEMENT_CAVEAT = (
-    "And the count above overstates what is actionable: <code>coppertruth.net</code> "
-    "has been judged takeoverable at high confidence since 08-10 and is worth almost "
-    "nothing — it entered the seed as a scanner PTR label on an IP, aliased with the "
-    "name actually serving MCP there, and never resolved forward. Registering it would "
-    "intercept no client. Filter by <b>provenance</b> below to separate published names "
-    "from scanner artefacts."
-)
+_WIDE_DARK_STATUSES = {"NO_DNS", "DANGLING_CNAME", "DEAD_A_RECORD"}
+
+
+def _overstatement_candidates(dark_rows):
+    """D51: verdict.takeoverable=True rows whose OWN resolution_status is
+    not one of the three wide-dark reasons - a name judged takeoverable from
+    a stale/historic dark reading that this row itself no longer calls dark
+    (coppertruth.net is the real-world worked example, but nothing here
+    names it specifically - a run with no such row renders no caveat rather
+    than a stale name)."""
+    return sorted({
+        r["host"] for r in dark_rows
+        if (r.get("verdict") or {}).get("takeoverable")
+        and r.get("resolution_status") not in _WIDE_DARK_STATUSES
+    })
+
+
+def _overstatement_caveat_html(dark_rows):
+    hosts = _overstatement_candidates(dark_rows)
+    if not hosts:
+        return ""
+    named = ", ".join(f"<code>{_e(h)}</code>" for h in hosts[:-1])
+    named = f"{named} and <code>{_e(hosts[-1])}</code>" if named else f"<code>{_e(hosts[-1])}</code>"
+    verb, pronoun = ("has", "it") if len(hosts) == 1 else ("have", "they")
+    plural_verb = "carries" if len(hosts) == 1 else "carry"
+    return (
+        f" And the count above overstates what is actionable: {named} {verb} been "
+        f"judged takeoverable, yet {pronoun} {plural_verb} a resolution_status this "
+        f"run does not itself call dark — registering {pronoun} would intercept no "
+        f"client. Filter by <b>provenance</b> below to separate published names from "
+        f"scanner artefacts."
+    )
 
 
 def render_takeoverable_stage(run, total_names, provenance=None, composition_html="",
@@ -143,13 +167,13 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
         '<div class="lab"><div class="t">Takeoverable</div>'
         '<div class="s">read from the watcher</div></div>'
         '<div class="val">'
-        f'<div class="big">{len(takeoverable):,} <small>of {dark:,} dark names judged · '
-        f'{watched:,} watched</small></div>'
+        f'<div class="big"><a href="/targets?takeover=takeoverable">{len(takeoverable):,}</a> '
+        f'<small>of {dark:,} dark names judged · {watched:,} watched</small></div>'
         f'{composition_html}'
         '<div class="caveat danger">'
         f'<b>Coverage first: RDAP has run on {checked:,} of {total:,} names — {pct}%.</b> '
         f'For {absent_pct}% of this inventory there is no registration data at all. '
-        f'{_OVERSTATEMENT_CAVEAT}{precedence_note}'
+        f'{_overstatement_caveat_html(dark_rows)}{precedence_note}'
         '</div></div></div>'
     )
 

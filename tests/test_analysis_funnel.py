@@ -292,8 +292,9 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     # the percentages that DO render are all named single-source figures:
     # the caveat's per-arm example (2) plus D41's watch-absent fallback
     # coverage, which now renders unconditionally at watch_dir=None (the
-    # ".big" figure, the "RDAP has run on" sentence, and "For N% of this
-    # inventory" - 3 more).
+    # "RDAP has run on" sentence and "For N% of this inventory" - 2 more;
+    # D51 moved the takeoverable count into the ".big" figure, which no
+    # longer carries a percentage of its own).
     body = funnel.render_body(conn, watch_dir=None)
     stage_card = body.split('id="funnel-findings"')[0]
     assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
@@ -301,7 +302,7 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     # ("width:27.5%") repeat under every stage - a rendering detail of the
     # bars, never a data rate, so they're excluded before counting.
     data_only = re.sub(r"width:[\d.]+%", "", stage_card)
-    assert data_only.count("%") == 5
+    assert data_only.count("%") == 4
 
 
 def test_no_pooled_percentage_even_with_the_percent_emitting_stage_present(conn):
@@ -436,7 +437,7 @@ def test_not_configured_falls_back_to_verdicts_coverage_and_names_the_cause(conn
     body = funnel.render_body(conn, watch_dir=None)
     # D06/D09 fixtures' verdicts: 1 REGISTERED / 1 UNREGISTERED / 1 INCONCLUSIVE
     # out of the 21-name denominator (see test_header_counts_both_grains).
-    assert "Coverage: 3 of 21 names — 14.3%" in body
+    assert "RDAP has run on 3 of 21 names — 14.3%" in body
     assert "Not configured" in body
     assert "unmeasured" not in body.lower()
     assert "Coverage: UNKNOWN" not in body
@@ -447,7 +448,7 @@ def test_not_configured_falls_back_to_verdicts_coverage_and_names_the_cause(conn
 def test_watch_dir_absent_from_disk_falls_back_and_names_the_path(conn, tmp_path):
     absent_dir = str(tmp_path / "never-created")
     body = funnel.render_body(conn, watch_dir=absent_dir)
-    assert "Coverage: 3 of 21 names — 14.3%" in body
+    assert "RDAP has run on 3 of 21 names — 14.3%" in body
     assert "Directory absent" in body
     assert absent_dir in html.unescape(body)
     assert "unmeasured" not in body.lower()
@@ -457,7 +458,7 @@ def test_watch_dir_configured_but_empty_falls_back_and_names_the_cause(conn, tmp
     empty_dir = str(tmp_path / "empty-watch")
     os.makedirs(empty_dir)
     body = funnel.render_body(conn, watch_dir=empty_dir)
-    assert "Coverage: 3 of 21 names — 14.3%" in body
+    assert "RDAP has run on 3 of 21 names — 14.3%" in body
     assert "Configured but empty" in body
     assert "unmeasured" not in body.lower()
 
@@ -477,6 +478,53 @@ def test_fallback_coverage_names_the_registration_status_breakdown(conn):
     assert "1 REGISTERED" in body
     assert "1 UNREGISTERED" in body
     assert "1 INCONCLUSIVE" in body
+
+
+# --- D51: the fallback rung must show the takeoverable count itself, name
+# the source it actually reads, link to the filtered targets view, and
+# derive its overstatement caveat rather than hardcoding a name -----------
+
+def test_fallback_shows_the_takeoverable_count_and_judged_denominator(conn):
+    body = funnel.render_body(conn, watch_dir=None)
+    # dark1.example takeoverable, dark2.example + dead1.example judged not -
+    # 1 of 3 judged (see test_fallback_coverage_names_the_registration_status_breakdown).
+    assert "1</a> <small>of 3 judged</small>" in body
+
+
+def test_fallback_caption_names_the_source_it_actually_reads(conn):
+    body = funnel.render_body(conn, watch_dir=None)
+    stage_pos = body.index("Takeoverable</div>")
+    stage_snippet = body[stage_pos:stage_pos + 200]
+    assert "read from the watcher" not in stage_snippet
+    assert "verdicts" in stage_snippet
+
+
+def test_fallback_takeoverable_count_links_to_filtered_targets(conn):
+    body = funnel.render_body(conn, watch_dir=None)
+    assert '<a href="/targets?takeover=takeoverable">1</a>' in body
+
+
+def test_fallback_overstatement_caveat_absent_when_no_row_qualifies(conn):
+    # dark1.example is takeoverable but NO_DNS, not alive - no row in this
+    # fixture has the overstatement shape, so nothing should be asserted.
+    body = funnel.render_body(conn, watch_dir=None)
+    assert "overstates what is actionable" not in body
+
+
+def test_fallback_overstatement_caveat_derived_when_a_row_qualifies(tmp_path):
+    # analysis_snapshot_d47_rollup's dual-verdict.example:80 is
+    # verdict_takeoverable=1 with resolution_status ALIVE_NOT_MCP - the
+    # overstatement shape, named here rather than a hardcoded example.
+    fixture = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
+    db_path = str(tmp_path / "d47.sqlite")
+    load.load_snapshot(fixture, db_path)
+    c = sqlite3.connect(db_path)
+    try:
+        body = funnel.render_body(c, watch_dir=None)
+        assert "overstates what is actionable" in body
+        assert "dual-verdict.example" in body
+    finally:
+        c.close()
 
 
 def test_fallback_coverage_denominator_is_the_name_count(conn):

@@ -11,6 +11,7 @@ from analysis import watch_reader
 
 HERE = os.path.dirname(__file__)
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
+WATCH_OVERSTATEMENT_DIR = os.path.join(HERE, "fixtures", "watch_overstatement")
 
 
 # --- discovery + selection ----------------------------------------------------
@@ -68,7 +69,7 @@ def test_all_dark_rows_includes_both_takeoverable_and_judged_not():
 def test_render_shows_the_takeoverable_count_and_watched_total():
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
     body = watch_reader.render_takeoverable_stage(run, total_names=1000)
-    assert ">1 <small>of 3 dark names judged · 100 watched</small><" in body
+    assert "1</a> <small>of 3 dark names judged · 100 watched</small><" in body
 
 
 def test_render_states_coverage_as_a_first_class_number():
@@ -78,14 +79,34 @@ def test_render_states_coverage_as_a_first_class_number():
     assert "RDAP has run on 2 of 1,000 names" in body
 
 
-def test_overstatement_caveat_is_present_adjacent_to_the_count():
+def test_overstatement_caveat_absent_when_no_row_has_the_shape():
+    # D51: the caveat is DERIVED, not hardcoded - every row in the 2026-08-16
+    # fixture is one of the three wide-dark statuses (NO_DNS/DEAD_A_RECORD),
+    # so no row has the "takeoverable yet not dark" shape and nothing renders.
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
+    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
+    assert "overstates what is actionable" not in body
+    assert "<div class=\"big\">" in body
+
+
+def test_overstatement_caveat_derived_when_a_row_has_the_shape():
+    # revived.example: verdict.takeoverable=True, resolution_status
+    # ALIVE_NOT_MCP - not one of the three wide-dark reasons - the shape
+    # the caveat exists to catch, named here rather than a fixed example.
+    run = watch_reader.load_run(WATCH_OVERSTATEMENT_DIR, date="2026-08-19")
     body = watch_reader.render_takeoverable_stage(run, total_names=1000)
     stage_start = body.index('<div class="stage">')
     stage_end = body.index("</div></div></div>") + len("</div></div></div>")
     stage_html = body[stage_start:stage_end]
-    assert "coppertruth.net" in stage_html
+    assert "overstates what is actionable" in stage_html
+    assert "revived.example" in stage_html
     assert "<div class=\"big\">" in stage_html
+
+
+def test_takeoverable_count_links_to_the_filtered_targets_view():
+    run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
+    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
+    assert '<a href="/targets?takeover=takeoverable">1</a>' in body
 
 
 def test_provenance_filter_narrows_the_table_not_the_headline():
@@ -95,8 +116,8 @@ def test_provenance_filter_narrows_the_table_not_the_headline():
         run, total_names=1000, provenance="PUBLISHED_LISTING")
 
     # Headline count is identical regardless of the filter.
-    assert ">1 <small>of 3 dark names judged · 100 watched</small><" in unfiltered
-    assert ">1 <small>of 3 dark names judged · 100 watched</small><" in filtered
+    assert "1</a> <small>of 3 dark names judged · 100 watched</small><" in unfiltered
+    assert "1</a> <small>of 3 dark names judged · 100 watched</small><" in filtered
 
     # The table narrows: only the PUBLISHED_LISTING row survives.
     assert "old-gone.example" in filtered

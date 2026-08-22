@@ -11,7 +11,7 @@ Two scans, because one alone misses the defect class:
    caveat/gloss strings in analysis/*.py follow (grep confirms it:
    _TOP_CAVEAT, _CONFIDENCE_GLOSS, _DARK_WIDE_GLOSS,
    _DARK_FIELD_DISAGREEMENT_CAVEAT, _EMPTY_DATE_CAVEAT, _ARM_CAVEAT,
-   _OVERSTATEMENT_CAVEAT, _PAAS_ZONE_MEANING, _PAAS_ZONE_CAVEAT,
+   _VERDICTS_FALLBACK_CAVEAT, _PAAS_ZONE_MEANING, _PAAS_ZONE_CAVEAT,
    _EVIDENCE_MEANING, _STATE_GLOSS, _REASON_GLOSS).
 2. D43: scan (1) is blind to a literal that is never assigned to a named
    constant at all - a render function that builds
@@ -39,8 +39,10 @@ literal text itself is not.
 
 Two narrow, explicit exceptions, because a blanket "no digit run" ban has
 false positives that are not counts:
-- A calendar date embedded in a specific, named, already-approved example
-  (watch_reader's "since 08-10" - the coppertruth.net case) - `\\d{2}-\\d{2}`.
+- A calendar date (`\\d{2}-\\d{2}`) - no caveat/gloss currently embeds one
+  (D51 removed the one that did, watch_reader's hardcoded "since 08-10"
+  coppertruth.net example, in favour of a derived caveat), but a future
+  named, already-approved worked example may need to.
 - "RFC 9728" (funnel's confidence gloss) - a protocol/spec number, not a
   measurement of this census.
 Anything else with two or more consecutive digits is treated as a count and

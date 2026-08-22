@@ -1,0 +1,15 @@
+{
+  "date": "2026-08-19",
+  "names_watched": 50,
+  "dark": 1,
+  "sources": {
+    "revived.example": ["2026-01-03-gamma"]
+  },
+  "takeoverable": [
+    {"host": "revived.example", "resolution_status": "ALIVE_NOT_MCP", "rdap_status": "UNREGISTERED",
+     "verdict": {"takeoverable": true, "method": "RDAP_UNREGISTERED", "platform": null,
+                 "confidence": "high", "review": false},
+     "provenance": "SCANNER_PTR_LABEL", "checked_at": "2026-08-19T00:00:00Z"}
+  ],
+  "dark_not_takeoverable": []
+}
