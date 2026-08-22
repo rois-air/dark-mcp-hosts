@@ -303,6 +303,43 @@ def _port_select_sql():
     return f"SELECT *, {_TAKEOVER_CASE_SQL} AS takeover_code FROM inventory_derived"
 
 
+def probe_target_orphans_and_hidden(conn, filters, now):
+    """D68: `query_targets`'s `total` (host grain) and `probe_target_total`'s
+    `port_total` (port grain) apply the SAME filter independently at each
+    grain, so neither figure contains the other. `orphans` - port rows that
+    match the filter whose host's OWN representative port didn't, so the
+    host is absent from the host-grain result entirely (e.g. a host whose
+    only OPEN port lost the host-grain rollup to a stronger AUTH_GATED port
+    on the same host still contributes that OPEN port row here). `hidden` -
+    ports of a host that DOES survive the host-grain filter, but that
+    themselves don't match it, so the port-grain figure excludes them even
+    though their host is listed above. Both are computed over the FULL
+    filtered population, never the current page."""
+    where_sql, params = _apply_filters(filters, now)
+    # No DISTINCT needed: `_select_sql()`'s two UNION ALL halves are each
+    # already one row per host (the host-grain rollup's own ROW_NUMBER()=1
+    # filter), and the halves partition on `kind`, so `host` values across
+    # them never collide - a DISTINCT here would be exactly D32's guarded-
+    # against full-union rescan for a constant the rollup already holds.
+    sql = f"""
+WITH host_filtered AS (
+    SELECT host FROM ({_select_sql()}){where_sql}
+),
+port_filtered AS (
+    SELECT host FROM ({_port_select_sql()}){where_sql}
+)
+SELECT
+    (SELECT COUNT(*) FROM port_filtered
+     WHERE host NOT IN (SELECT host FROM host_filtered)),
+    (SELECT COUNT(*) FROM inventory_derived
+     WHERE host IN (SELECT host FROM host_filtered))
+    - (SELECT COUNT(*) FROM port_filtered
+       WHERE host IN (SELECT host FROM host_filtered))
+"""
+    orphans, hidden = conn.execute(sql, [*params, *params]).fetchone()
+    return {"orphans": orphans, "hidden": hidden}
+
+
 def probe_target_total(conn, filters, now):
     """The port grain, counted AT the port grain - the active filter run
     directly against `inventory_derived` (one row per host:port) rather than
@@ -789,6 +826,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
     port_total = probe_target_total(conn, filters, resolved_now)
+    orphans_hidden = probe_target_orphans_and_hidden(conn, filters, resolved_now)
 
     def _opt_pairs(values):
         return [(v, v) for v in values]
@@ -958,12 +996,29 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         + next_link + "</div>"
     )
 
+    # D68: `total` and `port_total` each apply the active filter independently
+    # at its own grain, so neither is a subset of the other - a host absent
+    # from the `total` host rows can still contribute a port row to
+    # `port_total` (orphaned), and a host present in `total` can have ports
+    # of its own that don't match the filter and so are missing from
+    # `port_total` (hidden). Stated only when one is nonzero, so the
+    # unfiltered render (both zero by construction) stays unchanged.
+    grain_gap_note = ""
+    if orphans_hidden["orphans"] or orphans_hidden["hidden"]:
+        grain_gap_note = (
+            " Neither figure contains the other: "
+            f'{orphans_hidden["orphans"]:,} of the probe targets belong to a host '
+            f'absent from the {total:,} host rows above, and '
+            f'{orphans_hidden["hidden"]:,} ports of those listed hosts are excluded '
+            "from the probe-target count."
+        )
     form_html = (
         f'<form class="filters" method="get">{filter_html}'
         f'<div class="count">{total:,} host row{"s" if total != 1 else ""} under the active '
         f'filter &middot; {port_total:,} probe target{"s" if port_total != 1 else ""} '
         f'(host row = host grain, probe target = port grain, counted directly against '
-        f'the port grain - never derived from a host row\'s port_count)</div>'
+        f'the port grain - never derived from a host row\'s port_count)'
+        f'{grain_gap_note}</div>'
         "</form>"
     )
     caveats_html = (

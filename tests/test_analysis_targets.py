@@ -1066,6 +1066,119 @@ def test_targets_and_funnel_routes_agree_on_the_confirmed_probe_target_figure_ov
         srv.server_close()
 
 
+# --- D68: 'N host rows' / 'M probe targets' apply the active filter
+# independently at each grain, so neither figure contains the other - the
+# count line must say so whenever the gap is nonzero -------------------------
+
+def _ground_truth_orphans_hidden(conn, filters):
+    """Independent of `targets.probe_target_orphans_and_hidden`: builds the
+    host-grain and port-grain filtered host sets with `_apply_filters` (the
+    shared filter builder the D49 tests above already exercise directly),
+    then counts the mismatch with plain Python set membership rather than
+    the production function's own SQL."""
+    where_sql, params = targets._apply_filters(filters, NOW)
+    host_ids = {
+        r[0] for r in conn.execute(
+            f"SELECT DISTINCT host FROM ({targets._select_sql()}){where_sql}", params
+        ).fetchall()
+    }
+    port_hosts = [
+        r[0] for r in conn.execute(
+            f"SELECT host FROM ({targets._port_select_sql()}){where_sql}", params
+        ).fetchall()
+    ]
+    orphans = sum(1 for h in port_hosts if h not in host_ids)
+    if host_ids:
+        placeholders = ",".join("?" * len(host_ids))
+        total_ports_listed = conn.execute(
+            f"SELECT COUNT(*) FROM inventory_derived WHERE host IN ({placeholders})",
+            list(host_ids),
+        ).fetchone()[0]
+    else:
+        total_ports_listed = 0
+    matched_ports_listed = sum(1 for h in port_hosts if h in host_ids)
+    hidden = total_ports_listed - matched_ports_listed
+    return orphans, hidden
+
+
+def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonzero(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA):
+        load.load_snapshot(fixture, db_path)
+
+    # Ground truth computed and the connection closed BEFORE the server
+    # opens its own, matching test_every_enum_token_...'s own precedent -
+    # never a concurrent writer/reader race on the same sqlite file.
+    check_conn = sqlite3.connect(db_path)
+    inventory.ensure_views(check_conn)
+    derive.ensure_view(check_conn)
+    ground_truth = {}
+    for key in (
+        "mcp_confidence", "access", "last_seen_source", "provenance",
+        "arm", "snapshot", "domain_class", "paas_zone", "kind",
+    ):
+        for (value,) in check_conn.execute(
+            f"SELECT DISTINCT {key} FROM inventory_derived WHERE {key} IS NOT NULL"
+        ).fetchall():
+            ground_truth[(key, value)] = _ground_truth_orphans_hidden(check_conn, {key: value})
+    for takeover_value in targets.TAKEOVER_LABELS:
+        ground_truth[("takeover", takeover_value)] = _ground_truth_orphans_hidden(
+            check_conn, {"takeover": takeover_value}
+        )
+    check_conn.close()
+
+    assert len(ground_truth) >= 12  # the story's own "all 12 filter dropdowns"
+
+    nonzero_cases = {k: v for k, v in ground_truth.items() if v[0] or v[1]}
+    # Must not be vacuous - some real filter value on this fixture set must
+    # actually produce a nonzero gap, or every assertion below is skipped.
+    assert nonzero_cases, ground_truth
+
+    srv = _running_server(db_path)
+    try:
+        for (key, value), (orphans, hidden) in ground_truth.items():
+            status, body = _get(srv, f"/targets?{key}={value}")
+            assert status == 200
+            if orphans or hidden:
+                assert "Neither figure contains the other" in body, (key, value, body)
+                assert (
+                    f"{orphans:,} of the probe targets belong to a host absent from"
+                    in body
+                ), (key, value, body)
+                assert (
+                    f"and {hidden:,} ports of those listed hosts are excluded"
+                    in body
+                ), (key, value, body)
+            else:
+                assert "Neither figure contains the other" not in body, (key, value, body)
+
+        # The unfiltered render's own gap is zero by construction - the note
+        # must not appear there, so an implementation that always prints it
+        # (satisfying the filtered cases vacuously) is still caught.
+        status, unfiltered_body = _get(srv, "/targets")
+        assert status == 200
+        assert "Neither figure contains the other" not in unfiltered_body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_probe_target_orphans_and_hidden_matches_the_stated_bug_shape(combined_conn):
+    # D49's own trap reproduced for D68: multi.example has a CONFIRMED port
+    # and a NONE port. Under mcp_confidence=NONE, multi.example's host-grain
+    # row is CONFIRMED (its representative port wins on strength), so it is
+    # ABSENT from the host-grain NONE result while its NONE port still
+    # matches the port-grain filter - exactly the "orphan" shape the story
+    # names. Pins the mechanism, not just presence of nonzero numbers.
+    conn = combined_conn
+    result = targets.probe_target_orphans_and_hidden(conn, {"mcp_confidence": "NONE"}, NOW)
+    assert result["orphans"] >= 1
+    rows, _ = targets.query_targets(conn, {"mcp_confidence": "CONFIRMED"}, now=NOW)
+    assert "multi.example" in _hosts(rows)  # confirms multi.example's rollup is CONFIRMED
+    rows_none, _ = targets.query_targets(conn, {"mcp_confidence": "NONE"}, now=NOW)
+    assert "multi.example" not in _hosts(rows_none)  # so it's absent from the NONE host list
+
+
 # --- server wiring -------------------------------------------------------------
 
 def _running_server(db_path):
