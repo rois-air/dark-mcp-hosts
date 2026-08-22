@@ -25,9 +25,18 @@ Every stage that claims to partition a total is checked against a caller-
 supplied `expected_*` value and raises `FunnelPartitionError`, naming the
 stage, if the bands don't sum to it - mirroring cards.PartitionSpec's
 raise-instead-of-render-wrong convention (D10). The composition strip is
-deliberately NOT checked this way: it is the RAW per-run seed count ("every
-target any run reached"), and runs overlap by only ~3% of the deduplicated
-union, so it is never claimed to sum to the union total.
+checked the same way, against the SAME `probe_targets` total the header
+above it counts: it reads `inventory_derived` (D18's own materialised,
+deduplicated table - never `state` directly; D18's own guard forbids that),
+grouped by (snapshot, arm), which attributes every one of the header's own
+rows to exactly one run, so its total is always exactly the header's
+`probe_targets`, never a claim that legitimately drifts. That is NOT the
+same figure the `runs` screen prints for a given run, though: `runs` counts
+that run's own raw `state` rows, so a target shared by more than one loaded
+run is attributed here to whichever run's observation the dedup kept, and
+counted there under every run that saw it - D38's on-page note names this
+explicitly rather than letting a reader assume the two screens always
+agree.
 
 The takeoverable rung is read from D14 (watch_reader) and computes no
 verdict of its own; a watch directory with no runs yet renders that absence
@@ -108,15 +117,32 @@ def header_counts(conn):
 
 
 COMPOSITION_SQL = (
-    "SELECT snapshot, arm, count(*) FROM seed GROUP BY snapshot, arm ORDER BY snapshot"
+    # D38: was `seed`, the raw per-run seed count - it sums to MORE than the
+    # deduplicated union (67,817 vs the header's 65,659 on the real census)
+    # with no reconciliation on the page, and (separately) undercounts any
+    # run against what `runs` prints for it whenever `state` adds a row
+    # `seed` never had (a redirect's final host, D23). `inventory_derived`
+    # is the materialised, deduplicated table D18 already requires every
+    # funnel query to read instead of a raw base table (never `state`
+    # directly - test_rendering_the_funnel_twice_issues_no_base_table_scans
+    # enforces it) - grouping it by (snapshot, arm) attributes every one of
+    # the header's own rows to exactly one run, so this now sums to EXACTLY
+    # the header's own probe_targets, always, not just on a fixture that
+    # happens to have no cross-run overlap.
+    "SELECT snapshot, arm, count(*) FROM inventory_derived GROUP BY snapshot, arm ORDER BY snapshot"
 )
 
 
 def composition(conn):
-    """Per-run raw seed counts - 'every target any run reached'. NOT deduped
-    and NOT asserted to sum to the union total: these are near-disjoint
-    populations (DASHBOARD.md measures 3.3% overlap on the real census), so
-    the raw per-run contributions legitimately sum to more than the union."""
+    """Per-run counts of the deduplicated union, at the SAME grain as the
+    seed/confidence stages' own `probe_targets` denominator - a partition of
+    it, asserted to sum to it (render_body passes header_counts'
+    probe_targets in as `expected_total`). NOT the same figure /runs prints
+    for a run: /runs counts that run's own raw `state` rows, so a target
+    shared by more than one loaded run is attributed here to whichever run's
+    observation the dedup kept, and to every run that saw it over there -
+    `render_body` states this in words next to the strip rather than leaving
+    a reader to assume the two screens always agree."""
     rows = conn.execute(COMPOSITION_SQL).fetchall()
     return [{"snapshot": r[0], "arm": r[1], "targets": r[2]} for r in rows]
 
@@ -357,17 +383,37 @@ def _band_html(label, band):
 _STRIP_COLORS = ("b1", "b2", "b3", "b4")
 
 
-def _composition_strip_html(rows):
+_COMPOSITION_NOTE = (
+    'Per-run counts of the <b>deduplicated union</b> — the same '
+    '{total} probe targets the header above counts, split by which run\'s '
+    'observation the dedup kept for each one. <b>Not a re-partition of this '
+    'stage\'s own (differently-scoped) total</b>, and not always the figure '
+    'the <code>runs</code> screen prints for a given run either: a target '
+    'seen by more than one loaded run is counted here under whichever run '
+    'won the dedup, and under every run that saw it there — see '
+    '<code>/runs</code> for each run\'s own raw count.'
+)
+
+
+def _composition_strip_html(rows, expected_total):
     """The mockup's `.strip` colour bars + `.legend` swatches (mockup.html
-    lines 166-175), keyed to the SAME per-run seed composition on every
-    funnel stage (D08/D36: 'a per-run composition strip under EACH stage') -
-    a constant reminder of which runs are behind the numbers on this page,
-    not a re-partition of each stage's own (differently-scoped) total."""
+    lines 166-175), keyed to the SAME per-run composition on every funnel
+    stage (D08/D36: 'a per-run composition strip under EACH stage') - a
+    constant reminder of which runs are behind the numbers on this page.
+    D38: the legend is followed by an explicit sentence naming the grain and
+    stating outright that this is not a re-partition of the stage it sits
+    under (and not always what /runs prints for the same run, when a target
+    is shared across runs), and the printed total is checked against
+    `expected_total` (the header's own `probe_targets`) so a stale/hand-
+    edited total can never render silently - `FunnelPartitionError` names
+    the gap instead."""
     if not rows:
         return ""
-    total = sum(r["targets"] for r in rows) or 1
+    total = sum(r["targets"] for r in rows)
+    _assert_sum("composition", total, expected_total)
+    bar_total = total or 1
     bars = "".join(
-        f'<i style="width:{100 * r["targets"] / total:.1f}%;'
+        f'<i style="width:{100 * r["targets"] / bar_total:.1f}%;'
         f'background:var(--{_STRIP_COLORS[i % len(_STRIP_COLORS)]})"></i>'
         for i, r in enumerate(rows)
     )
@@ -379,7 +425,11 @@ def _composition_strip_html(rows):
         )
         for i, r in enumerate(rows)
     )
-    return f'<div class="strip">{bars}</div><div class="legend">{legend}</div>'
+    note = _COMPOSITION_NOTE.format(total=_n(total))
+    return (
+        f'<div class="strip">{bars}</div><div class="legend">{legend}</div>'
+        f'<p class="gloss">{note}</p>'
+    )
 
 
 def _stage_html(title, subtitle, val_html):
@@ -462,7 +512,7 @@ def render_body(conn, watch_dir=None, provenance=None):
     disagreement_gap = disagreement.get("disagreement", _empty_band)
     disagreement_impossible = disagreement.get("impossible_handshake_marked_dark", _empty_band)
 
-    composition_html = _composition_strip_html(composition(conn))
+    composition_html = _composition_strip_html(composition(conn), probe_targets)
 
     seed_val = (
         f'<div class="big">{_n(names)} names <small>&middot; {_n(ip_hosts)} IP-keyed hosts '
@@ -503,7 +553,7 @@ def render_body(conn, watch_dir=None, provenance=None):
 
     query_details = (
         "<details><summary>show the query</summary><pre>"
-        f"{_e(HEADER_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
+        f"{_e(HEADER_SQL)};\n{_e(COMPOSITION_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
         f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)}"
         "</pre></details>"

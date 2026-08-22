@@ -712,7 +712,13 @@ def _counts(body):
         "tfoot": body.count("<tfoot"),
         "followups": body.count('class="followups"'),
         "followup_links": body.count('href="/drill?'),
-        "strips": body.count('class="legend"'),
+        # D38: this key used to count 'class="legend"', which is the swatch
+        # list beside the bar, not the bar itself - renamed to count the
+        # actual '<div class="strip">' the criterion is about, plus a
+        # separate chip count (the per-run colour swatches inside the
+        # legend, '<em style="background:var(--...">').
+        "strips": body.count('class="strip"'),
+        "chips": body.count('<em style="background:var(--'),
         "cards": body.count('class="card"'),
     }
 
@@ -728,7 +734,7 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
             # the five funnel stages (seed/confidence/access/dark/takeoverable),
             # not just the first.
             "h2": 2, "h3": 2, "table": 2, "tfoot": 1, "followups": 2,
-            "followup_links": 2, "strips": 5, "cards": 3,
+            "followup_links": 2, "strips": 5, "chips": 10, "cards": 3,
         }
         # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
         assert _get(srv, "/")[1] == funnel_body
@@ -737,7 +743,7 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
         assert status == 200
         assert _counts(targets_body) == {
             "h2": 1, "h3": 0, "table": 1, "tfoot": 0, "followups": 0,
-            "followup_links": 0, "strips": 0, "cards": 0,
+            "followup_links": 0, "strips": 0, "chips": 0, "cards": 0,
         }
 
         status, drill_body = _get(srv, "/drill")
@@ -746,7 +752,7 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
         # fixture combination exercises cards.PartitionSpec's tfoot.
         assert _counts(drill_body) == {
             "h2": 1, "h3": 1, "table": 1, "tfoot": 1, "followups": 1,
-            "followup_links": 1, "strips": 0, "cards": 1,
+            "followup_links": 1, "strips": 0, "chips": 0, "cards": 1,
         }
     finally:
         srv.shutdown()
@@ -761,7 +767,7 @@ def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_pat
         assert status == 200
         assert _counts(body) == {
             "h2": 1, "h3": 4, "table": 3, "tfoot": 0, "followups": 0,
-            "followup_links": 0, "strips": 0, "cards": 4,
+            "followup_links": 0, "strips": 0, "chips": 0, "cards": 4,
         }
         # The two cards this fixture pair exists to exercise (D33) - proof
         # this is the live route's bytes, not a coincidental count match.

@@ -11,7 +11,7 @@ import sqlite3
 
 import pytest
 
-from analysis import derivations, funnel, inventory, load, sql
+from analysis import derivations, funnel, inventory, load, runs, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
@@ -19,6 +19,8 @@ FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_D09 = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
 FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
 FIXTURE_D22 = os.path.join(HERE, "fixtures", "analysis_snapshot_d22_extra")
+FIXTURE_RUN1 = os.path.join(HERE, "fixtures", "analysis_snapshot_3")
+FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
 
 
@@ -47,7 +49,7 @@ def test_header_counts_both_grains(conn):
     assert header == {"names": 21, "ip_hosts": 2, "host_rows": 23, "probe_targets": 24}
 
 
-# --- composition: raw per-run seed counts, never claimed to sum to the union ---
+# --- composition: per-run counts of the DEDUPLICATED union ------------------
 
 def test_composition_lists_every_loaded_snapshot_with_its_arm(conn):
     rows = {r["snapshot"]: (r["arm"], r["targets"]) for r in funnel.composition(conn)}
@@ -55,11 +57,86 @@ def test_composition_lists_every_loaded_snapshot_with_its_arm(conn):
     assert rows["analysis_snapshot_d06_web"] == ("censys_web", 6)
     assert rows["analysis_snapshot_d09"] == ("censys+censys_web+registry+shodan", 9)
     assert rows["analysis_snapshot_d08_extra"] == ("shodan", 2)
-    # Raw seed rows (24) sum higher than the deduped union's probe_targets
-    # (also 24 here, but the two are computed from different tables on
-    # purpose - the loop below only pins that composition never silently
-    # drops a loaded run).
-    assert sum(v[1] for v in rows.values()) == 24
+    # D38: this must sum EXACTLY to the header's own probe_targets - it is a
+    # partition of inventory_derived, the same materialised table the header
+    # counts, not a raw per-run seed/state scan that can legitimately drift
+    # from it.
+    header = funnel.header_counts(conn)
+    assert sum(v[1] for v in rows.values()) == header["probe_targets"] == 24
+
+
+def test_composition_sums_to_the_header_where_the_old_seed_grain_did_not(tmp_path):
+    # D38's actual defect, reproduced: analysis_snapshot_3 and _4 share
+    # shared.example:443 (D03's own overlap fixture) - _4's later observation
+    # wins the dedup. Raw seed rows sum to 5 (4 + 1), but the header's own
+    # probe_targets is 4 (the shared target counted once). The prior
+    # `seed`-grain composition would have rendered "5" beneath a "4" headline
+    # with no reconciliation - exactly the "sums to 2,158 more than the
+    # headline" defect. inventory_derived-grain composition sums to exactly 4.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_RUN1, db_path)
+    load.load_snapshot(FIXTURE_RUN2, db_path)
+    c = sqlite3.connect(db_path)
+    try:
+        seed_sum = c.execute("SELECT count(*) FROM seed").fetchone()[0]
+        assert seed_sum == 5
+        header = funnel.header_counts(c)
+        assert header["probe_targets"] == 4
+        rows = funnel.composition(c)
+        assert sum(r["targets"] for r in rows) == 4 == header["probe_targets"]
+        # And this run pair is exactly where composition legitimately
+        # diverges from /runs' own raw per-run total: analysis_snapshot_3
+        # loses its one shared target to _4's dedup win.
+        composition_by_run = {r["snapshot"]: r["targets"] for r in rows}
+        runs_by_run = {r["snapshot"]: r["targets"] for r in runs.list_runs(c)}
+        assert composition_by_run["analysis_snapshot_3"] == 3
+        assert runs_by_run["analysis_snapshot_3"] == 4
+    finally:
+        c.close()
+
+
+def test_composition_matches_runs_screen_for_every_loaded_run(conn):
+    # None of this DB's loaded fixtures share a target across runs, so the
+    # deduplicated-union grain and the /runs screen's own raw `state` grain
+    # coincide for every one of them - this is the case D38's fix restores
+    # (it broke on 3 of 4 real runs when composition read `seed`, which
+    # under-counts independently of any cross-run overlap). Where a target
+    # IS shared across runs the two grains can legitimately differ - that
+    # is what the on-page note next to the strip explains, not a claim this
+    # test makes.
+    composition_totals = {
+        (r["snapshot"], r["arm"]): r["targets"] for r in funnel.composition(conn)
+    }
+    runs_totals = {
+        (r["snapshot"], r["arm"]): r["targets"] for r in runs.list_runs(conn)
+    }
+    assert composition_totals == runs_totals
+    assert composition_totals  # non-empty: the equality above isn't vacuous
+
+
+def test_composition_raises_named_error_on_injected_mismatch(conn):
+    rows = funnel.composition(conn)
+    real_total = sum(r["targets"] for r in rows)
+    with pytest.raises(funnel.FunnelPartitionError) as excinfo:
+        funnel._composition_strip_html(rows, real_total + 1)
+    assert "composition" in str(excinfo.value)
+
+
+def test_composition_note_states_the_grain_and_disclaims_repartition(conn):
+    body = funnel.render_body(conn)
+    assert "deduplicated union" in body
+    assert "Not a re-partition of this stage" in body
+    assert "/runs" in body
+
+
+def test_composition_never_reads_state_directly(conn):
+    executed = []
+    conn.set_trace_callback(executed.append)
+    try:
+        funnel.render_body(conn)
+    finally:
+        conn.set_trace_callback(None)
+    assert not any("FROM state" in sql or "JOIN state" in sql for sql in executed)
 
 
 # --- mcp_confidence: partitions BOTH grains, host grain never double-counts ----
