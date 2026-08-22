@@ -581,6 +581,10 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         "<details><summary>show the query</summary><pre>"
         f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
     )
+    ip_followups = cards.followups_html(
+        IP_KEYED_SUMMARY_SQL,
+        [f'Which snapshots contributed the {ip_summary["total"]:,} IP-keyed rows?'],
+    )
 
     notes = [n for n in (page_note, size_note, zone_note) if n]
     page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
@@ -615,5 +619,6 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{pager_html}"
         f"{table_html}"
         f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
+        f"{cards.followups_html(IP_KEYED_SUMMARY_SQL, [f'Which snapshots contributed the {ip_summary[\"total\"]:,} IP-keyed rows?'])}"
         "</section>"
     )

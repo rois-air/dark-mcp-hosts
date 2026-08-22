@@ -1,5 +1,6 @@
 import html
 import http.client
+import inspect
 import json
 import os
 import re
@@ -166,7 +167,8 @@ def test_render_body_pager_shows_prev_next_and_a_showing_line(conn):
     assert 'class="pager"' in body
     assert "page=1" in body  # prev target
     assert "page=3" in body  # next target
-    assert "&laquo; prev" in body or "prev" in body
+    assert "&laquo; prev" in body
+    assert "next &raquo;" in body
 
 
 def test_render_body_pager_carries_the_active_filter_into_prev_and_next(conn):
@@ -720,7 +722,10 @@ def _recording_conn(db_path):
 
 
 def test_domain_class_options_are_classifys_constant_tuple_in_branch_order():
-    assert targets._select_sql  # sanity: still used by query_targets itself
+    # Not `assert targets._select_sql` (a function object is truthy no
+    # matter what it does) - the actual claim is that query_targets still
+    # calls it, so the source is checked for the call itself.
+    assert "_select_sql()" in inspect.getsource(targets.query_targets)
     assert classify.DOMAIN_CLASSES == (
         "IP_LITERAL", "DYNAMIC_DNS", "PAAS_TENANT", "PROVIDER_RDNS", "CUSTOM_DOMAIN",
     )

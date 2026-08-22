@@ -84,7 +84,11 @@ def test_disagreement_card_names_the_host_and_both_signatures(conn):
     html = retractions.render_retracted_cards_html(conn)
     assert "disagree.example" in html
     assert "disagreeing verdicts within a single snapshot" in html
-    assert "UNREGISTERED" in html and "REGISTERED" in html
+    # "REGISTERED" in html is true whenever "UNREGISTERED" is (it's a
+    # substring of it), so the two-clause `and` never checked anything the
+    # first clause didn't already cover. The joined-signature cell is the
+    # real, independently-failing claim: both labels present, distinct.
+    assert "REGISTERED / UNREGISTERED" in html
 
 
 # --- rendering ---------------------------------------------------------------

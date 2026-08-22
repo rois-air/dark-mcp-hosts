@@ -36,13 +36,15 @@ def _envelope(result_text):
 
 
 def _fake_run(replies):
-    """Returns (run_fn, calls). `calls` collects each argv so a test can
-    assert on it; `replies[i]` is the raw stdout for the i-th call, the
+    """Returns (run_fn, calls). `calls` collects each (argv, kwargs) pair so
+    a test can inspect what was actually sent - including the prompt, which
+    travels as `kwargs["input"]`, never argv (see chat.py) - not just that a
+    call happened; `replies[i]` is the raw stdout for the i-th call, the
     last reply repeats if more calls happen than replies given."""
     calls = []
 
     def fn(argv, **kwargs):
-        calls.append(argv)
+        calls.append((argv, kwargs))
         idx = min(len(calls) - 1, len(replies) - 1)
         return _FakeCompleted(replies[idx])
 
@@ -291,8 +293,12 @@ def test_evidence_row_limit_is_independent_of_the_display_row_limit(db_path):
     rows_step = next(s for s in turn["steps"] if s["kind"] == "rows")
     assert rows_step["evidence_capped"] is True
     assert len(rows_step["result"].rows) == 12  # the reader still sees every row
-    narr_call_kwargs = calls[1]
-    assert narr_call_kwargs  # sanity: a second call happened
+    # `assert narr_call_kwargs` (a non-empty dict) was true regardless of
+    # what evidence_row_limit did - argv is the same constant list every
+    # call, the prompt travels on stdin. The real claim is IN that stdin
+    # text: the narration call was handed only the capped 2 rows, not all 12.
+    _narr_argv, narr_call_kwargs = calls[1]
+    assert "only the first 2 rows were sent to you as evidence" in narr_call_kwargs["input"]
 
 
 def test_truncated_display_rows_are_reported_to_the_reader(db_path):
@@ -423,10 +429,12 @@ def test_no_test_spawns_the_claude_binary():
     import ast
 
     tree = ast.parse(pathlib.Path(__file__).read_text())
-    imported = {
-        alias.name.split(".")[0]
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            # `import subprocess` alone was checked before; `from subprocess
+            # import run` walks past an ast.Import-only scan untouched.
+            imported.add(node.module.split(".")[0])
     assert "subprocess" not in imported

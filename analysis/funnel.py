@@ -291,8 +291,15 @@ class FunnelPooledPercentageError(Exception):
 # patterns (already-verified, never pooled) and the caveat's own per-arm
 # MCP_OPEN example above. Anything else matching '%' is a pooled rate this
 # screen must never render.
+# D43: `[^<]+? arm` matched ANY text ending in the word "arm", pooled or
+# not - "MCP_OPEN is 32.0% of the pooled census across every arm" passed it
+# clean. An arm name is always a single token, but not always a single WORD
+# - load._derive_arm joins multi-family arms with "+" (e.g. "censys+shodan")
+# - so the anchor is "one token, no spaces" (`[\w+]+`), not "one \w+ word".
+# A pooled phrase always has spaces between "the" and "arm", so it still
+# can't match.
 _ALLOWED_PCT_PATTERNS = (
-    re.compile(r"[\d.]+% of the [^<]+? arm"),
+    re.compile(r"[\d.]+% of the [\w+]+ arm\b"),
     re.compile(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%"),
     # D41: the takeoverable rung's own fallback headline, when no watcher
     # run exists - the same single coverage statistic as the pattern above,
@@ -305,8 +312,26 @@ _ALLOWED_PCT_PATTERNS = (
 )
 
 
+# D43: widening the guard to the whole page (findings section included)
+# surfaced two real false positives that are '%' but never a rate:
+# `paas_zone_by_watchlist`'s own SQL uses `LIKE '%.' || zone`, HTML-escaped
+# into every card's collapsed <details>; and every followup link's
+# `urlencode`d href carries percent-encoding for its `q`/`sql` params
+# (`%3F`, `%28`, ...) - and because hex digits are half the alphabet of a
+# percent-escape, one escape's trailing digit routinely sits right next to
+# the next escape's '%' (".../%28%27azure...": the '8' from %28 touches the
+# next '%'), so anchoring on "digit touches %" still false-positives on
+# these. Both sources are structural, not prose a reader sees as a rate:
+# SQL text always sits in a <details>, and a URL always sits in an href
+# attribute value - neither is ever displayed as a percentage figure, so
+# both are stripped before the scan and the check goes back to bare '%'.
+_DETAILS_RE = re.compile(r"<details>.*?</details>", re.DOTALL)
+_HREF_RE = re.compile(r'href="[^"]*"')
+
+
 def _assert_no_pooled_percentage(stage_html):
-    remaining = stage_html
+    remaining = _DETAILS_RE.sub("", stage_html)
+    remaining = _HREF_RE.sub("", remaining)
     for pattern in _ALLOWED_PCT_PATTERNS:
         remaining = pattern.sub("", remaining)
     if "%" in remaining:
@@ -620,15 +645,19 @@ def render_body(conn, watch_dir=None, provenance=None):
         + _takeoverable_stage_html(conn, watch_dir, provenance, composition_html)
         + query_details
     )
-    _assert_no_pooled_percentage(body)
-
     funnel_section = (
         '<section id="funnel"><h2>The funnel '
         '<span class="n">deduplicated union &middot; latest observation wins &middot; counts only</span></h2>'
         + body
         + "</section>"
     )
-    return funnel_section + _findings_section_html(conn)
+    page = funnel_section + _findings_section_html(conn)
+    # D43: this used to run over `body` (the stage card) only, so a pooled
+    # rate landing in the findings section below it - PaaS zone / evidence
+    # tier cards, both hand-built HTML this same module renders - would
+    # sail through unseen. Checked over the whole page now.
+    _assert_no_pooled_percentage(page)
+    return page
 
 
 _PAAS_ZONE_MEANING = (

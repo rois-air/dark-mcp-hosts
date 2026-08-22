@@ -980,10 +980,12 @@ def test_no_test_spawns_the_claude_binary():
     import pathlib
 
     tree = ast.parse(pathlib.Path(__file__).read_text())
-    imported = {
-        alias.name.split(".")[0]
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Import)
-        for alias in node.names
-    }
+    imported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            # `import subprocess` alone was checked before; `from subprocess
+            # import run` walks past an ast.Import-only scan untouched.
+            imported.add(node.module.split(".")[0])
     assert "subprocess" not in imported

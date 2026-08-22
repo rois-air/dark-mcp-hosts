@@ -334,6 +334,37 @@ def test_pooled_percentage_guard_permits_the_named_patterns():
     )
 
 
+def test_pooled_percentage_guard_rejects_the_documented_pooled_phrasing(conn):
+    # D43: the old pattern `[^<]+? arm` matched ANY text ending in the word
+    # "arm" - this exact pooled phrasing from the round-2 audit passed it
+    # clean, because "of the pooled census across every arm" still ends in
+    # "arm". An arm name is always one word, so it must be rejected now.
+    with pytest.raises(funnel.FunnelPooledPercentageError):
+        funnel._assert_no_pooled_percentage(
+            "MCP_OPEN is 32.0% of the pooled census across every arm."
+        )
+    # The two real per-arm rates - one word between "the" and "arm" - still
+    # pass, in the same call.
+    funnel._assert_no_pooled_percentage(
+        "MCP_OPEN is 32.0% of the host arm against 43.0% of the registry arm."
+    )
+
+
+def test_pooled_percentage_guard_runs_over_the_findings_section_too(conn, monkeypatch):
+    # D43: production code used to call the guard on the stage card (`body`)
+    # only, before the findings section (PaaS zone / evidence tier cards)
+    # was appended - a pooled rate landing there would never be caught.
+    # Proven by actually breaking it: patch a pooled rate into the findings
+    # HTML and confirm render_body raises rather than rendering it silently.
+    real_findings = funnel._findings_section_html
+    monkeypatch.setattr(
+        funnel, "_findings_section_html",
+        lambda conn: real_findings(conn) + "<p>38% of everything probed.</p>",
+    )
+    with pytest.raises(funnel.FunnelPooledPercentageError):
+        funnel.render_body(conn)
+
+
 def test_mcp_open_rate_by_arm_is_computed_not_literal(conn):
     rates = {arm: pct for arm, _open, _total, pct in funnel.mcp_open_rate_by_arm(conn)}
     assert rates["registry"] == 57.1

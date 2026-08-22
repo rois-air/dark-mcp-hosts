@@ -298,6 +298,7 @@ def _overlap_card_html(conn):
         f"{_seedless_caveat_html(conn)}"
         "<details><summary>show the query</summary><pre>"
         f"{_e(OVERLAP_SQL)};\n{_e(derivations.SEEDLESS_STATE_SQL)}</pre></details>"
+        f"{cards.followups_html(OVERLAP_SQL, [f'Which {_n(multi)} targets are shared across more than one run?'])}"
     )
 
 

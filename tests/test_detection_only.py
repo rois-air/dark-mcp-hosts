@@ -18,6 +18,7 @@ second package added after this guard was written - was never read by it.
 Both packages are scanned from the ONE source list below, so a future
 package needs no separate guard file to be covered.
 """
+import ast
 import pathlib
 import subprocess
 import re
@@ -154,6 +155,190 @@ def test_tree_scan_would_fail_outside_acquire_py_but_pass_inside_it():
     assert _flagged_outside_acquire("watch.py", text) == ["register_domain("]
     assert _flagged_outside_acquire("freeze.py", text) == ["register_domain("]
     assert _flagged_outside_acquire("acquire.py", text) == []
+
+
+# D43: `_ALLOWED` above is a literal-substring scan of seven fixed strings -
+# proven, by injection, to pass a bare `import httpx`, `httpx.get(...)`,
+# `requests.get(...)`, `urllib.request.urlopen(...)` and
+# `socket.create_connection(...)` clean, because none of those five shapes
+# contains any of the seven substrings. This is an AST check instead: any
+# import of a network-capable module outside the files that own that lane,
+# plus any call whose dotted func name resolves to one of those modules -
+# so a bare import with no primitive call, and a call with no matching
+# import (the injected-shape case, aliasing or otherwise), are both caught.
+# `urllib.request` is the one entry keyed to a submodule, not a bare module
+# name - `urllib.parse` (string parsing only, used throughout this repo) is
+# not network-capable and must never be flagged.
+#
+# Calls are checked against a STRICTER allowed set than bare imports:
+# darkhosts/cli.py imports both `httpx` and `dns.resolver` legitimately, but
+# only to construct typed doubles for its own in-process `--dry-run` harness
+# (`httpx.ConnectError(...)`, `httpx.URL(...)`, `dns.resolver.NXDOMAIN()`,
+# `dns.resolver.NoAnswer()`) - never a call that could touch a socket. It is
+# allowed to IMPORT these modules; it is not allowed to CALL the actual
+# outbound-capable members (AsyncClient/get/post/stream/send/resolve) any
+# more than any other unguarded module is.
+_BANNED_IMPORT_MODULES = {
+    "httpx": {"s2_probe.py", "s4_takeover.py", "cli.py"},
+    "requests": set(),
+    "aiohttp": set(),
+    "urllib.request": set(),
+    "socket": set(),
+    "dns": {"s2_probe.py", "s4_takeover.py", "rdap.py", "cli.py"},
+}
+_BANNED_CALL_MODULES = {
+    "httpx": {"s2_probe.py", "s4_takeover.py"},
+    "requests": set(),
+    "aiohttp": set(),
+    "urllib.request": set(),
+    "socket": set(),
+    "dns": {"s2_probe.py", "s4_takeover.py", "rdap.py"},
+}
+
+# A call is only outbound-capable if it names one of these members - this is
+# what keeps `httpx.ConnectError(...)` / `httpx.URL(...)` / `dns.resolver.
+# NXDOMAIN()` (cli.py's dry-run doubles: exceptions and data types, not
+# sockets) from being flagged as a call, while still catching every real
+# outbound primitive module-qualified the way the round-2 audit's five
+# shapes were.
+_NETWORK_CALL_ATTRS = {
+    "httpx": {"AsyncClient", "Client", "get", "post", "put", "delete", "request", "stream", "send"},
+    "requests": {"get", "post", "put", "delete", "request", "Session"},
+    "aiohttp": {"ClientSession", "request"},
+    "urllib.request": {"urlopen", "Request"},
+    "socket": {"create_connection", "socket", "connect"},
+    "dns": {"resolve"},
+}
+
+
+def _banned_root(dotted, table):
+    for banned in table:
+        if dotted == banned or dotted.startswith(banned + "."):
+            return banned
+    return None
+
+
+def _dotted_name(node):
+    """The full dotted chain of a Name/Attribute expression, e.g. the `func`
+    of `urllib.request.urlopen(...)` -> "urllib.request.urlopen". None if
+    the chain doesn't bottom out in a plain Name (e.g. `foo()().bar`)."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _local_import_bindings(tree):
+    """{local_name: dotted_module} for every import in this AST, resolving
+    `import x.y as z` / `from x import y as z` alike to the module they
+    actually bind - e.g. `import dns.resolver` -> {"dns": "dns.resolver"},
+    `from urllib import request` -> {"request": "urllib.request"}."""
+    bindings = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bindings[alias.asname or alias.name.split(".")[0]] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                bindings[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+    return bindings
+
+
+def _network_import_violations(bindings):
+    return {banned for dotted in bindings.values() if (banned := _banned_root(dotted, _BANNED_IMPORT_MODULES))}
+
+
+def _network_call_violations(tree, bindings):
+    """Call-site violations, resolved through the file's OWN import bindings
+    - never a bare name match. Without this, a local variable that happens
+    to be named `dns` or `socket` (analysis/load.py has exactly a `dns`
+    dict, from the seed's own `dns` field) would false-positive on
+    `dns.get(...)`, which is dict access, not a network call."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            dotted = _dotted_name(node.func)
+            if not dotted:
+                continue
+            root, _, rest = dotted.partition(".")
+            resolved = bindings.get(root)
+            if not resolved:
+                continue
+            full = f"{resolved}.{rest}" if rest else resolved
+            banned = _banned_root(full, _BANNED_CALL_MODULES)
+            if banned and full.rsplit(".", 1)[-1] in _NETWORK_CALL_ATTRS[banned]:
+                found.add(banned)
+    return found
+
+
+def _network_module_violations(path, text):
+    """{banned module name} actually used in `text` and not allowed for a
+    file named `path.name` - the union of import-level and call-level use,
+    both resolved through this file's own import bindings so a same-named
+    local variable can never be mistaken for the module. Imports and calls
+    are checked against separate allowed-file tables (see above)."""
+    tree = ast.parse(text, filename=str(path))
+    bindings = _local_import_bindings(tree)
+    import_violations = {
+        b for b in _network_import_violations(bindings) if path.name not in _BANNED_IMPORT_MODULES[b]
+    }
+    call_violations = {
+        b for b in _network_call_violations(tree, bindings) if path.name not in _BANNED_CALL_MODULES[b]
+    }
+    return import_violations | call_violations
+
+
+def test_no_banned_network_module_use_outside_its_lane():
+    for path in _source_files():
+        violations = _network_module_violations(path, path.read_text())
+        assert not violations, f"{path} uses banned network module(s) {violations} outside its allowed files"
+
+
+def test_urllib_parse_is_never_flagged():
+    # Proof the "urllib.request" entry is keyed to the submodule, not the
+    # bare "urllib" package - urllib.parse (pure string parsing) is used
+    # throughout this repo and must never trip the guard.
+    tree = ast.parse(
+        "from urllib.parse import urlsplit, urlencode\nurlsplit('http://x')\n"
+    )
+    bindings = _local_import_bindings(tree)
+    assert not (_network_import_violations(bindings) | _network_call_violations(tree, bindings))
+
+
+def test_a_same_named_local_variable_is_never_mistaken_for_the_module():
+    # analysis/load.py has exactly this shape (`dns = row.get("dns") or
+    # {}`); this is the case that made a bare dotted-name match on `dns.*`
+    # unusable and forced resolution through actual import bindings.
+    tree = ast.parse('dns = {"status": "ok"}\nx = dns.get("status")\n')
+    bindings = _local_import_bindings(tree)
+    assert not (_network_import_violations(bindings) | _network_call_violations(tree, bindings))
+
+
+@pytest.mark.parametrize("shape", [
+    "import httpx\n",
+    "import httpx\nhttpx.get('http://x')\n",
+    "import requests\nrequests.get('http://x')\n",
+    "import urllib.request\nurllib.request.urlopen('http://x')\n",
+    "import socket\nsocket.create_connection(('h', 80))\n",
+])
+def test_ast_scan_would_fail_for_each_of_the_five_injected_shapes(shape, tmp_path):
+    # Round-2 audit: all five of these passed the old substring scan clean.
+    # Each is injected into a throwaway file (never real source, so this
+    # test can never itself commit a violation) named like an unguarded
+    # analysis module, mirroring `test_outbound_primitive_scan_would_fail_
+    # for_a_rogue_analysis_module`'s own established pattern. The call
+    # shapes carry their own accompanying import (the shape a real
+    # violation would actually take - call resolution is import-bindings-
+    # aware, precisely so a same-named local variable is never flagged;
+    # see the two tests above).
+    rogue = tmp_path / "funnel.py"
+    rogue.write_text(shape)
+    violations = _network_module_violations(rogue, rogue.read_text())
+    assert violations, f"{shape!r} was not caught"
 
 
 def test_no_port_scanning_or_brute_force_primitives():

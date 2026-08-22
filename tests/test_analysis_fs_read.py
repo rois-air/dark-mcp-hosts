@@ -75,9 +75,12 @@ def test_missing_file_denial_says_refused_not_no_such_file(root):
 def test_reading_analysis_classify_py_in_the_real_repo_succeeds():
     # The D16 acceptance criterion names this exact file - exercised
     # against the real repo root (no injected `root`), not a fixture.
+    # `truncated in (True, False)` is tautological (a bool is always one of
+    # the two); classify.py is well under READ_CAP, so the real claim is
+    # that it was read whole, not clipped.
     content, truncated = fs_read.read_file("analysis/classify.py")
     assert "def " in content
-    assert truncated in (True, False)
+    assert truncated is False
 
 
 def test_hard_link_to_env_is_denied(root):

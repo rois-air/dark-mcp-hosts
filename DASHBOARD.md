@@ -472,6 +472,14 @@ implementer had silently picked one side. Each is a decision now, not a guess:
    32/43 pair does. The guard (`funnel._assert_no_pooled_percentage`) was narrowed from "no
    `%` anywhere" to "no `%` outside the named per-arm/per-run patterns" — it still raises on
    an actual pooled rate.
+   **D43 correction:** that last sentence was false as shipped. The per-arm pattern was
+   `[\d.]+% of the [^<]+? arm`, which matches *any* text ending in the word "arm" — "MCP_OPEN
+   is 32.0% of the pooled census across every arm" passed it clean, because an arm name was
+   never required to be a single token. Fixed by anchoring to `\w+ arm` (an arm name is
+   always one word); the guard also only ever scanned the stage card, never the findings
+   section below it, so a pooled rate landing there was invisible to it — now scanned too.
+   Both are covered by `test_pooled_percentage_guard_rejects_the_documented_pooled_phrasing`
+   and `test_pooled_percentage_guard_runs_over_the_findings_section_too`.
 2. **The fifth takeover state.** The mockup renders `not dark` for three live-host rows;
    D09's own prose enumerated four states and the code matched the prd, so every live host
    with no stage-4 verdict read `never checked` — telling the reader the pipeline had

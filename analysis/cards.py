@@ -178,13 +178,7 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
         caveat_html = f'<div class="caveat{variant}">{caveat}</div>'
 
     sql_html = f'<details><summary>show the query</summary><pre>{_e(card.sql)}</pre></details>'
-
-    followups_html = ""
-    if followups:
-        links = "".join(
-            f'<a href="/drill?{urlencode({"q": q, "sql": card.sql})}">{_e(q)}</a>' for q in followups
-        )
-        followups_html = f'<div class="followups"><div class="lbl">Ask about this</div>{links}</div>'
+    followups_block = followups_html(card.sql, followups)
 
     anchor_attr = f' id="{_e(anchor)}"' if anchor else ""
     return (
@@ -194,9 +188,24 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
         f"{table_html}"
         f"{caveat_html}"
         f"{sql_html}"
-        f"{followups_html}"
+        f"{followups_block}"
         "</div>"
     )
+
+
+def followups_html(sql, questions):
+    """The `<div class="followups">` block on its own - `render_card`'s own
+    followups are built from this (one place emits the markup); callers
+    whose content isn't `Card`-shaped (D43: `render_raw_card` callers like
+    runs.py's overlap matrix) call this directly with their own real SQL,
+    so a followup link never points at manufactured or absent SQL."""
+    if not questions:
+        return ""
+    _reject_topic_codes(*questions)
+    links = "".join(
+        f'<a href="/drill?{urlencode({"q": q, "sql": sql})}">{_e(q)}</a>' for q in questions
+    )
+    return f'<div class="followups"><div class="lbl">Ask about this</div>{links}</div>'
 
 
 def render_raw_card(inner_html, anchor=None):
