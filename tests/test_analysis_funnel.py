@@ -1114,3 +1114,31 @@ def test_evidence_tier_gloss_and_code_over_http(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D57: evidence-tier heading restores mockup.html:283's causal half -----
+
+def test_evidence_tier_heading_states_both_the_count_and_the_cause_over_http(db_path, conn):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route. The
+    # heading's <h3> - and only the <h3>, not the caveat/SQL/followups below
+    # it - must carry both the measured count (computed from the DB, not
+    # copied from the mockup's frozen 2,113) and the scanner-marker cause
+    # mockup.html:283 states as the finding.
+    total = derivations.evidence_tier_target_total(conn)
+    assert total > 0
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        section = body.split('id="evidence-tiers"')[1]
+        heading = re.search(r"<h3>(.*?)</h3>", section, re.DOTALL).group(1)
+        assert f"{total:,}" in heading
+        assert "because a scanner saw a marker, not a server" in heading
+        # AC2: the heading's own count must equal the table's own partition
+        # total - `_render_table` already raises PartitionMismatch on any
+        # drift between the two, so a passing render is itself the proof.
+        tfoot_cell = re.search(r"<tfoot>.*?<td[^>]*>([\d,]+)</td>", section, re.DOTALL).group(1)
+        assert int(tfoot_cell.replace(",", "")) == total
+    finally:
+        srv.shutdown()
+        srv.server_close()
