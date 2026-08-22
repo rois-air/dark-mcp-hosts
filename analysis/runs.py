@@ -607,6 +607,7 @@ def _drill_state_card_html(conn, snapshot, run_total):
             f"Which sources contributed the most {top_state} targets in the {arm} arm?",
         ],
         anchor=f"drill-state-{snapshot}",
+        snapshot=snapshot,
     )
 
 

@@ -258,6 +258,18 @@ def test_drilldown_body_shows_a_followup_link(conn):
     assert '<div class="followups">' in body
 
 
+def test_drilldown_followup_links_carry_their_own_snapshot(conn):
+    # D77: cards.followups_html used to build every href as
+    # /drill?q=...&sql=... with no snapshot, so a link scraped from one
+    # run's drilldown silently opened whatever run /drill falls back to
+    # (the latest) instead of the run the question and its SQL are about.
+    body = runs.render_drilldown_body(conn, "analysis_snapshot_2")
+    hrefs = re.findall(r'href="(/drill\?q=[^"]*)"', body)
+    assert hrefs
+    for href in hrefs:
+        assert "snapshot=analysis_snapshot_2" in href, href
+
+
 # --- server wiring -------------------------------------------------------------
 
 def _running_server(db_path):
@@ -435,6 +447,30 @@ def test_header_count_and_drill_partition_total_agree_for_every_loaded_run(conn,
             header_count = int(header_match.group(1).replace(",", ""))
             tfoot_total = int(tfoot_match.group(1).replace(",", ""))
             assert header_count == tfoot_total == run["targets"], run["snapshot"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_followup_links_stay_on_their_own_run_over_http(conn, db_path):
+    # D77 acceptance criteria, verified against rendered bytes over HTTP: for
+    # every loaded run S, every /drill?q= follow-up link scraped from
+    # GET /drill?snapshot=S must, when fetched, land back on a document whose
+    # <h2> names S and whose run-picker <option> for S carries `selected` -
+    # never on whatever run /drill falls back to when no snapshot is given
+    # (the latest). A card added later that forgets to thread `snapshot`
+    # through would produce a link this loop finds and fails on.
+    srv = _running_server(db_path)
+    try:
+        for run in runs.list_runs(conn):
+            snapshot = run["snapshot"]
+            _, body = _get(srv, f"/drill?snapshot={snapshot}")
+            hrefs = re.findall(r'href="(/drill\?q=[^"]*)"', body)
+            assert hrefs, f"{snapshot}: no /drill?q= follow-up links found"
+            for href in hrefs:
+                _, followup_body = _get(srv, href)
+                assert f"<h2>{html.escape(snapshot)} " in followup_body, (snapshot, href)
+                assert f'value="{html.escape(snapshot)}" selected' in followup_body, (snapshot, href)
     finally:
         srv.shutdown()
         srv.server_close()

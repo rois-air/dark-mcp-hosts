@@ -227,8 +227,16 @@ def _render_table(card, headers, numeric_columns, gloss, partition, mono_columns
 def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
                  gloss=None, partition=None, caveat=None, overstate=False,
                  followups=None, anchor=None, mono_columns=(), pill=None,
-                 details_note=None, extra_html="", raw=None):
+                 details_note=None, extra_html="", raw=None, snapshot=None):
     """Render one finding card from a `derivations.Card`.
+
+    `snapshot` (D77), when given, is threaded onto every follow-up link this
+    card renders - a card built from one run's own data (e.g. the drill
+    screen's state-distribution card) must send a follow-up back to THAT
+    run, not to whichever run `/drill` falls back to when `snapshot` is
+    absent from the request (the latest). Omit it for a card whose question
+    genuinely isn't about one run (the pooled funnel/targets cards), where
+    falling back to the latest run is correct, not a bug.
 
     Raises `ValueError` if the visible-text checks fail (no number in the
     heading, or a topic code leaking into heading/meaning/caveat/followups/
@@ -273,7 +281,7 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
         f'<details><summary>show the query</summary><pre>{_e(card.sql)}</pre>'
         f'{note_html}</details>'
     )
-    followups_block = followups_html(card.sql, followups)
+    followups_block = followups_html(card.sql, followups, snapshot=snapshot)
 
     anchor_attr = f' id="{_e(anchor)}"' if anchor else ""
     return (
@@ -289,17 +297,25 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
     )
 
 
-def followups_html(sql, questions):
+def followups_html(sql, questions, snapshot=None):
     """The `<div class="followups">` block on its own - `render_card`'s own
     followups are built from this (one place emits the markup); callers
     whose content isn't `Card`-shaped (D43: `render_raw_card` callers like
     runs.py's overlap matrix) call this directly with their own real SQL,
-    so a followup link never points at manufactured or absent SQL."""
+    so a followup link never points at manufactured or absent SQL.
+
+    `snapshot` (D77), when given, is added to the link's query string, so
+    a follow-up built from a run-scoped card reopens `/drill` on THAT run
+    rather than silently falling back to the latest one - `/drill`'s own
+    `resolve_snapshot` degrades an explicit-but-unknown snapshot with a
+    visible note, but a follow-up link that never named one at all used to
+    switch runs with no note whatsoever."""
     if not questions:
         return ""
     _reject_topic_codes(*questions)
+    extra = {"snapshot": snapshot} if snapshot else {}
     links = "".join(
-        f'<a href="/drill?{urlencode({"q": q, "sql": sql})}">{_e(q)}</a>' for q in questions
+        f'<a href="/drill?{urlencode({"q": q, "sql": sql, **extra})}">{_e(q)}</a>' for q in questions
     )
     return f'<div class="followups"><div class="lbl">Ask about this</div>{links}</div>'
 
