@@ -15,12 +15,25 @@ anywhere in this module.
 """
 import collections
 import sqlite3
+import time
 
 from . import load
 
 ROW_LIMIT = 1000
 
+# D55: a WITH RECURSIVE query with no terminating condition hangs the thread
+# that runs it - a SIGALRM cannot fire inside `sqlite3_step` (it's a C call
+# holding the GIL), so the usual timeout-by-signal trick doesn't reach it.
+# sqlite3's own progress handler DOES fire between opcodes, mid-query - this
+# is the one hook that can actually abort a runaway query from inside it.
+DEFAULT_DEADLINE_SECONDS = 5.0
+_PROGRESS_HANDLER_OPCODE_INTERVAL = 1000
+
 QueryResult = collections.namedtuple("QueryResult", ["columns", "rows", "truncated"])
+
+
+class QueryTimeout(Exception):
+    """`run_sql` aborted a query that ran past its deadline."""
 
 
 def _deny_attach(action, arg1, arg2, dbname, source):
@@ -29,20 +42,36 @@ def _deny_attach(action, arg1, arg2, dbname, source):
     return sqlite3.SQLITE_OK
 
 
-def run_sql(query, db_path=None, row_limit=ROW_LIMIT):
+def run_sql(query, db_path=None, row_limit=ROW_LIMIT, deadline_seconds=DEFAULT_DEADLINE_SECONDS, time_fn=time.monotonic):
     """Run `query` read-only against `db_path` (default: the census db).
 
     Fetches one row past `row_limit` to detect truncation without needing a
     second COUNT(*) query, then trims back to `row_limit`.
+
+    `time_fn` is injectable (CLAUDE.md: never sleep on real time in a test)
+    - a query that runs past `deadline_seconds`, measured by `time_fn`, is
+    interrupted via sqlite3's progress handler and raises `QueryTimeout`
+    rather than hanging the thread indefinitely.
     """
     db_path = db_path or load.DB_PATH
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
         conn.execute("PRAGMA query_only = ON")
         conn.set_authorizer(_deny_attach)
-        cur = conn.execute(query)
-        columns = [d[0] for d in cur.description] if cur.description else []
-        rows = cur.fetchmany(row_limit + 1)
+        deadline = time_fn() + deadline_seconds
+
+        def _progress_handler():
+            return 1 if time_fn() >= deadline else 0
+
+        conn.set_progress_handler(_progress_handler, _PROGRESS_HANDLER_OPCODE_INTERVAL)
+        try:
+            cur = conn.execute(query)
+            columns = [d[0] for d in cur.description] if cur.description else []
+            rows = cur.fetchmany(row_limit + 1)
+        except sqlite3.OperationalError as exc:
+            if "interrupted" in str(exc).lower():
+                raise QueryTimeout(f"query aborted after exceeding its {deadline_seconds}s deadline") from exc
+            raise
         truncated = len(rows) > row_limit
         if truncated:
             rows = rows[:row_limit]

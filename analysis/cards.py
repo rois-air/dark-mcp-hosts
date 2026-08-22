@@ -299,3 +299,35 @@ def render_section(section_id, title, subtitle, card_html_list):
     _reject_topic_codes(title, subtitle)
     sub = f' <span class="n">{subtitle}</span>' if subtitle else ""
     return f'<section id="{_e(section_id)}"><h2>{title}{sub}</h2>' + "".join(card_html_list) + "</section>"
+
+
+class BarePercentageError(Exception):
+    """A '%' rendered on a route outside a pattern the caller has already
+    vetted as a single-population rate (DASHBOARD.md: "percentages only
+    ever within a single run/population"). funnel.py's own
+    `FunnelPooledPercentageError`/`_assert_no_pooled_percentage` predates
+    this and keeps its own name and its own extra per-arm validation; this
+    is the generic version so /targets and /runs can run the same class of
+    check (D55: the guard used to run over the funnel page only)."""
+
+
+_DETAILS_RE = re.compile(r"<details>.*?</details>", re.DOTALL)
+_HREF_RE = re.compile(r'href="[^"]*"')
+
+
+def assert_no_bare_percentage(page_name, html_text, allowed_patterns=()):
+    """Strip `<details>` (SQL text can contain a literal '%', e.g. a LIKE
+    clause), every `href="..."` (a followup link's urlencoded SQL carries
+    percent-escapes like %3F), then every caller-supplied ALREADY-VETTED
+    pattern - each one naming a specific, single-population rate this route
+    is known to render, never a bare "strip all '%'" - and raise if a '%'
+    survives, naming the route so a failure points at the offending page."""
+    remaining = _DETAILS_RE.sub("", html_text)
+    remaining = _HREF_RE.sub("", remaining)
+    for pattern in allowed_patterns:
+        remaining = pattern.sub("", remaining)
+    if "%" in remaining:
+        raise BarePercentageError(
+            f"{page_name}: a '%' rendered outside the named, already-vetted "
+            f"patterns this route allows: ...{remaining[max(remaining.index('%') - 40, 0):remaining.index('%') + 10]}..."
+        )

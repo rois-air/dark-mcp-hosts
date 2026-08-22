@@ -258,3 +258,157 @@ def test_the_inline_scan_found_at_least_one_real_site():
             source = f.read()
         total += len(list(_inline_caveat_gloss_literals(source)))
     assert total >= 5
+
+
+# --- D55: the scan's own blind spots - cards.py's caveat= wrapper and headings ---
+#
+# Both scans above look for a class="caveat"/"gloss"/"means" MARKER inside
+# the literal text itself. cards.py's own render_card wraps a caveat=/
+# gloss=/meaning=/details_note= argument in that div AFTER it receives the
+# value - the literal at the CALL SITE never carries the marker. And a
+# heading is REQUIRED to carry a digit (cards.py's own findings-led rule,
+# enforced by _check_visible_text) but the scan never looked at heading text
+# either. A count hardcoded straight into either, with no CAVEAT-named
+# variable and no marker, was invisible to both scans above. Scan (3): walk
+# every render_card(...) call and inspect its heading/caveat/gloss/meaning/
+# details_note literals directly - inline, or a Name traced back to its
+# nearest assignment in the same function.
+
+_RENDER_CARD_TEXT_KWARGS = ("caveat", "gloss", "meaning", "details_note")
+
+
+def _call_dotted_name(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _is_render_card_call(node):
+    if not isinstance(node, ast.Call):
+        return False
+    dotted = _call_dotted_name(node.func)
+    return dotted is not None and dotted.rsplit(".", 1)[-1] == "render_card"
+
+
+def _literal_texts(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        yield node.value
+    elif isinstance(node, ast.JoinedStr):
+        parts = [v.value for v in node.values if isinstance(v, ast.Constant) and isinstance(v.value, str)]
+        yield "".join(parts)
+
+
+def _render_card_text_arguments(func_node):
+    """(label, value_node) for the heading (1st positional argument) and
+    each of caveat=/gloss=/meaning=/details_note= on every render_card(...)
+    call inside `func_node` - a Name argument is traced back to its nearest
+    preceding assignment IN THIS SAME FUNCTION."""
+    assignments = {}
+    for node in ast.walk(func_node):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments[target.id] = node.value
+        elif _is_render_card_call(node):
+            candidates = []
+            if node.args:
+                candidates.append(("heading", node.args[0]))
+            for kw in node.keywords:
+                if kw.arg in _RENDER_CARD_TEXT_KWARGS:
+                    candidates.append((kw.arg, kw.value))
+            for label, value_node in candidates:
+                if isinstance(value_node, ast.Name):
+                    value_node = assignments.get(value_node.id)
+                if value_node is not None:
+                    yield label, value_node
+
+
+def _render_card_text_literals(source_text):
+    tree = ast.parse(source_text)
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for label, value_node in _render_card_text_arguments(func):
+            for text in _literal_texts(value_node):
+                yield func.name, label, text
+
+
+def test_no_hardcoded_counts_in_render_card_heading_or_caveat_kwargs():
+    offenders = []
+    for fname in sorted(os.listdir(ANALYSIS_DIR)):
+        if not fname.endswith(".py"):
+            continue
+        path = os.path.join(ANALYSIS_DIR, fname)
+        with open(path) as f:
+            source = f.read()
+        for func_name, label, text in _render_card_text_literals(source):
+            digit_runs = _digit_run_offenders(text)
+            if digit_runs:
+                offenders.append((fname, func_name, label, digit_runs, text[:160]))
+    assert not offenders, (
+        "hardcoded count(s) found in a render_card heading/caveat/gloss/"
+        f"meaning/details_note argument - the wrapper-argument blind spot the "
+        f"other two scans in this module cannot see: {offenders}"
+    )
+
+
+def test_the_render_card_kwarg_scan_actually_finds_something_when_reintroduced():
+    # D55's own blind spot, reproduced: a `caveat` built with NO CAVEAT-
+    # matching name (call it `note`) and NO class="caveat" marker at all -
+    # invisible to both scans above, since cards.py's render_card is what
+    # wraps it in that div, one call away from this literal.
+    source = (
+        "def _card_html(conn):\n"
+        "    note = '1,479 IP-keyed hosts are kept, never dropped.'\n"
+        "    return cards.render_card(heading, meaning, card, caveat=note)\n"
+    )
+    offenders = []
+    for _func_name, _label, text in _render_card_text_literals(source):
+        offenders.extend(_digit_run_offenders(text))
+    assert offenders == ["479"]
+
+
+def test_the_render_card_kwarg_scan_catches_a_hardcoded_heading():
+    # Headings are REQUIRED to carry a digit (cards.py's findings-led rule)
+    # - exactly what makes a hardcoded one dangerous: it looks like every
+    # other correct heading, and neither scan above ever inspected heading
+    # text at all.
+    source = (
+        "def _card_html(conn):\n"
+        "    return cards.render_card('1,479 hosts are IP-keyed', meaning, card)\n"
+    )
+    offenders = []
+    for _func_name, _label, text in _render_card_text_literals(source):
+        offenders.extend(_digit_run_offenders(text))
+    assert offenders == ["479"]
+
+
+def test_the_render_card_kwarg_scan_permits_a_placeholder_only_literal():
+    source = (
+        "def _card_html(conn, total):\n"
+        "    return cards.render_card(f'{total:,} targets answered', meaning, card)\n"
+    )
+    offenders = []
+    for _func_name, _label, text in _render_card_text_literals(source):
+        offenders.extend(_digit_run_offenders(text))
+    assert offenders == []
+
+
+def test_the_render_card_kwarg_scan_found_at_least_one_real_site():
+    # Confirms the AST walk matches real production code (funnel.py's
+    # evidence-tier card passes exactly this shape: `caveat=caveat`, a Name
+    # traced back to an f-string assignment) - not just the injected
+    # fixtures above.
+    total = 0
+    for fname in sorted(os.listdir(ANALYSIS_DIR)):
+        if not fname.endswith(".py"):
+            continue
+        with open(os.path.join(ANALYSIS_DIR, fname)) as f:
+            source = f.read()
+        total += len(list(_render_card_text_literals(source)))
+    assert total >= 5

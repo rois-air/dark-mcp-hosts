@@ -178,6 +178,14 @@ def test_tree_scan_would_fail_outside_acquire_py_but_pass_inside_it():
 # allowed to IMPORT these modules; it is not allowed to CALL the actual
 # outbound-capable members (AsyncClient/get/post/stream/send/resolve) any
 # more than any other unguarded module is.
+# D55: round-4 adversarial pass added http.client/asyncio/smtplib/telnetlib/
+# pycurl/os/subprocess. `asyncio` and `os` are legitimate imports everywhere
+# in this repo (Lock/Semaphore/sleep/gather/run, path/environ handling) -
+# only their specific socket/shell-spawning MEMBERS are outbound-capable, so
+# they are banned as CALLS only, never as bare imports (see
+# _BANNED_CALL_MODULES/_NETWORK_CALL_ATTRS below). `subprocess` is banned as
+# both - its two legitimate callers (s5_llm.py, chat.py) already have a
+# named exception, same shape as httpx/dns above.
 _BANNED_IMPORT_MODULES = {
     "httpx": {"s2_probe.py", "s4_takeover.py", "cli.py"},
     "requests": set(),
@@ -185,6 +193,11 @@ _BANNED_IMPORT_MODULES = {
     "urllib.request": set(),
     "socket": set(),
     "dns": {"s2_probe.py", "s4_takeover.py", "rdap.py", "cli.py"},
+    "http.client": set(),
+    "smtplib": set(),
+    "telnetlib": set(),
+    "pycurl": set(),
+    "subprocess": {"s5_llm.py", "chat.py"},
 }
 _BANNED_CALL_MODULES = {
     "httpx": {"s2_probe.py", "s4_takeover.py"},
@@ -193,6 +206,13 @@ _BANNED_CALL_MODULES = {
     "urllib.request": set(),
     "socket": set(),
     "dns": {"s2_probe.py", "s4_takeover.py", "rdap.py"},
+    "http.client": set(),
+    "asyncio": set(),
+    "smtplib": set(),
+    "telnetlib": set(),
+    "pycurl": set(),
+    "os": set(),
+    "subprocess": {"s5_llm.py", "chat.py"},
 }
 
 # A call is only outbound-capable if it names one of these members - this is
@@ -208,7 +228,56 @@ _NETWORK_CALL_ATTRS = {
     "urllib.request": {"urlopen", "Request"},
     "socket": {"create_connection", "socket", "connect"},
     "dns": {"resolve"},
+    "http.client": {"HTTPConnection", "HTTPSConnection"},
+    "asyncio": {"open_connection", "start_server", "open_unix_connection", "start_unix_server"},
+    "smtplib": {"SMTP", "SMTP_SSL", "LMTP"},
+    "telnetlib": {"Telnet"},
+    "pycurl": {"Curl"},
+    "os": {"system", "popen"},
+    "subprocess": {"run", "Popen", "check_output", "call", "check_call"},
 }
+
+# D55: four bypasses no import/call table above can see, because none of
+# them names a banned module at the call site at all - they reach an
+# already-imported module (or the interpreter itself) dynamically. Flagged
+# everywhere, unconditionally: nothing in this repo has a legitimate reason
+# to dynamic-import, exec/eval, or reach into `sys.modules`.
+_DYNAMIC_BYPASS_BARE_NAMES = {"__import__", "exec", "eval"}
+
+
+def _dynamic_bypass_violations(tree, bindings):
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name):
+                if func.id in _DYNAMIC_BYPASS_BARE_NAMES:
+                    found.add(func.id)
+                    continue
+                resolved = bindings.get(func.id)
+                if resolved == "importlib.import_module":
+                    found.add("importlib.import_module")
+                continue
+            dotted = _dotted_name(func)
+            if not dotted:
+                continue
+            root, _, rest = dotted.partition(".")
+            resolved = bindings.get(root)
+            if not resolved:
+                continue
+            full = f"{resolved}.{rest}" if rest else resolved
+            if full == "importlib.import_module" or full.endswith(".import_module") and resolved.split(".")[0] == "importlib":
+                found.add("importlib.import_module")
+        elif isinstance(node, ast.Subscript):
+            dotted = _dotted_name(node.value)
+            if not dotted:
+                continue
+            root, _, rest = dotted.partition(".")
+            resolved = bindings.get(root, root)
+            full = f"{resolved}.{rest}" if rest else resolved
+            if full == "sys.modules":
+                found.add("sys.modules")
+    return found
 
 
 def _banned_root(dotted, table):
@@ -277,10 +346,13 @@ def _network_call_violations(tree, bindings):
 
 def _network_module_violations(path, text):
     """{banned module name} actually used in `text` and not allowed for a
-    file named `path.name` - the union of import-level and call-level use,
-    both resolved through this file's own import bindings so a same-named
-    local variable can never be mistaken for the module. Imports and calls
-    are checked against separate allowed-file tables (see above)."""
+    file named `path.name` - the union of import-level, call-level and
+    dynamic-bypass use, all resolved through this file's own import
+    bindings so a same-named local variable can never be mistaken for the
+    module. Imports and calls are checked against separate allowed-file
+    tables (see above); a dynamic bypass (D55: import_module/__import__/
+    exec/eval/sys.modules) has no allowed file at all - nothing in this
+    repo legitimately needs one."""
     tree = ast.parse(text, filename=str(path))
     bindings = _local_import_bindings(tree)
     import_violations = {
@@ -289,7 +361,8 @@ def _network_module_violations(path, text):
     call_violations = {
         b for b in _network_call_violations(tree, bindings) if path.name not in _BANNED_CALL_MODULES[b]
     }
-    return import_violations | call_violations
+    dynamic_violations = _dynamic_bypass_violations(tree, bindings)
+    return import_violations | call_violations | dynamic_violations
 
 
 def test_no_banned_network_module_use_outside_its_lane():
@@ -335,6 +408,31 @@ def test_ast_scan_would_fail_for_each_of_the_five_injected_shapes(shape, tmp_pat
     # violation would actually take - call resolution is import-bindings-
     # aware, precisely so a same-named local variable is never flagged;
     # see the two tests above).
+    rogue = tmp_path / "funnel.py"
+    rogue.write_text(shape)
+    violations = _network_module_violations(rogue, rogue.read_text())
+    assert violations, f"{shape!r} was not caught"
+
+
+# D55: round-4 adversarial pass - eleven shapes, verified by calling the
+# scan's own helper, that all passed the round-3 guard clean. Each is its
+# own parametrised case (never real source - see the five-shape test above
+# for why a throwaway file is used) so a regression names the exact shape
+# that stopped being caught.
+@pytest.mark.parametrize("shape", [
+    "import importlib\nimportlib.import_module('httpx')\n",
+    "__import__('httpx')\n",
+    "from importlib import import_module\ngetattr(import_module('httpx'), 'get')\n",
+    "import http.client\nhttp.client.HTTPSConnection('x')\n",
+    "import asyncio\nasyncio.open_connection('h', 80)\n",
+    "import smtplib\n",
+    "import telnetlib\n",
+    "import os\nos.system('curl http://x')\n",
+    "import subprocess\nsubprocess.Popen(['claude', '-p', 'x'])\n",
+    "import subprocess\nsubprocess.check_output(['claude'])\n",
+    "import sys\nsys.modules['httpx']\n",
+])
+def test_ast_scan_would_fail_for_each_of_the_eleven_round4_shapes(shape, tmp_path):
     rogue = tmp_path / "funnel.py"
     rogue.write_text(shape)
     violations = _network_module_violations(rogue, rogue.read_text())

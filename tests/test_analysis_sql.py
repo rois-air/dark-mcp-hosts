@@ -65,6 +65,45 @@ def test_row_cap_not_signalled_when_under_limit(db_path):
     assert result.truncated is False
 
 
+def _exceeded_deadline_clock():
+    """A `time_fn` that reports the deadline already passed on its SECOND
+    call - the first call sets the deadline (`time_fn() + deadline_seconds`
+    in run_sql), the second is the progress handler's very first check. No
+    real sleep anywhere (CLAUDE.md: never sleep on real time in a test)."""
+    calls = [0.0, 10_000.0]
+
+    def _fn():
+        return calls.pop(0) if calls else 10_000.0
+
+    return _fn
+
+
+def test_a_runaway_recursive_query_is_aborted_by_the_deadline_not_hung(db_path):
+    # D55: a WITH RECURSIVE query with no terminating condition previously
+    # hung the calling thread forever - a SIGALRM cannot interrupt a
+    # sqlite3_step call. The progress handler can, and does here: the fake
+    # clock reports the deadline already exceeded on the handler's first
+    # check, so this returns almost immediately rather than spinning.
+    with pytest.raises(sql.QueryTimeout):
+        sql.run_sql(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) "
+            "SELECT x FROM cnt",
+            db_path=db_path,
+            time_fn=_exceeded_deadline_clock(),
+        )
+
+
+def test_a_query_that_finishes_before_the_deadline_is_unaffected(db_path):
+    # A real clock (or a fake one that never reaches the deadline) must
+    # never abort an ordinary, fast query.
+    result = sql.run_sql(
+        "SELECT target_id FROM state ORDER BY target_id",
+        db_path=db_path,
+        deadline_seconds=60.0,
+    )
+    assert len(result.rows) > 0
+
+
 def test_formatter_distinguishes_null_from_empty_string():
     result = sql.QueryResult(columns=["a", "b"], rows=[(None, ""), ("x", "y")], truncated=False)
     text = sql.format_table(result)

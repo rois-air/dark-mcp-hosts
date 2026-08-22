@@ -328,13 +328,25 @@ class FunnelPooledPercentageError(Exception):
 # - so the anchor is "one token, no spaces" (`[\w+]+`), not "one \w+ word".
 # A pooled phrase always has spaces between "the" and "arm", so it still
 # can't match.
+# D55: that anchor alone still let a single FAKE token through - "the pooled
+# arm", "the whole arm", "the census arm" are each one token with no spaces,
+# so they matched clean too. The pattern below now captures the token and
+# `_assert_no_pooled_percentage` only strips a match whose captured token is
+# an arm this DB actually has loaded - a made-up single-word stand-in for
+# "everything" is never stripped, so it survives to trip the bare-'%' check.
+_PER_ARM_PCT_RE = re.compile(r"[\d.]+% of the ([\w+]+) arm\b")
 _ALLOWED_PCT_PATTERNS = (
-    re.compile(r"[\d.]+% of the [\w+]+ arm\b"),
     re.compile(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%"),
     re.compile(r"For [\d.]+% of this inventory"),
     # The composition strip's own inline CSS bar widths (D36) - a rendering
     # detail of the visualisation, never a rate over this census's data.
-    re.compile(r"width:[\d.]+%"),
+    # D55: was a bare `width:[\d.]+%`, which strips ANY occurrence of that
+    # text anywhere in the page - including prose a pooled-rate sentence
+    # could be dressed up with (`"...width:38.0% of the pooled arm..."`).
+    # Anchored to the one shape the composition strip actually emits
+    # (funnel.py's own `<i style="width:N%;` bar) so the exemption can only
+    # ever match real CSS, never page text.
+    re.compile(r'<i style="width:[\d.]+%;'),
 )
 
 
@@ -358,9 +370,21 @@ _DETAILS_RE = re.compile(r"<details>.*?</details>", re.DOTALL)
 _HREF_RE = re.compile(r'href="[^"]*"')
 
 
-def _assert_no_pooled_percentage(stage_html):
+def _assert_no_pooled_percentage(stage_html, loaded_arms=None):
+    """`loaded_arms` is the set of arm names this DB actually has loaded
+    (funnel.render_body passes `set(_arm_run_counts(conn))`) - a per-arm
+    rate naming any other token is left in place so it trips the bare-'%'
+    check below, rather than being stripped as if it were real. Callers with
+    no arm set to check against (direct unit-test calls exercising the
+    other patterns) get the pre-D55 behaviour: any single token passes."""
     remaining = _DETAILS_RE.sub("", stage_html)
     remaining = _HREF_RE.sub("", remaining)
+    if loaded_arms is None:
+        remaining = _PER_ARM_PCT_RE.sub("", remaining)
+    else:
+        remaining = _PER_ARM_PCT_RE.sub(
+            lambda m: "" if m.group(1) in loaded_arms else m.group(0), remaining
+        )
     for pattern in _ALLOWED_PCT_PATTERNS:
         remaining = pattern.sub("", remaining)
     if "%" in remaining:
@@ -746,7 +770,7 @@ def render_body(conn, watch_dir=None, provenance=None):
     # rate landing in the findings section below it - PaaS zone / evidence
     # tier cards, both hand-built HTML this same module renders - would
     # sail through unseen. Checked over the whole page now.
-    _assert_no_pooled_percentage(page)
+    _assert_no_pooled_percentage(page, loaded_arms=set(_arm_run_counts(conn)))
     return page
 
 
@@ -913,12 +937,22 @@ def _paas_zone_card_html(conn):
 
 def _evidence_tier_card_html(conn):
     card = derivations.evidence_tier_by_target(conn)
-    total = sum(row[-1] for row in card.rows)
+    # D55: `total` used to be `sum(row[-1] for row in card.rows)` - the same
+    # rows the partition check below re-sums, so the two sides moved
+    # together and the check could never fail for any data. Queried
+    # independently now, so a future dropped bucket (D26's own published
+    # defect) makes the partition raise instead of comparing a query
+    # against itself.
+    total = derivations.evidence_tier_target_total(conn)
     high_targets = sum(row[-1] for row in card.rows if row[-2] == "high")
     per_source_total = derivations.evidence_tier_per_source_total(conn)
 
     followups = [f"How come {total:,} NOT_MCP_UNVERIFIED appear in the seed in the first place?"]
     caveat = None
+    total_query_html = (
+        "<details><summary>show the total's own query</summary><pre>"
+        f"{_e(derivations.EVIDENCE_TIER_TARGET_TOTAL_SQL)}</pre></details>"
+    )
     path_distribution_query_html = ""
     if high_targets:
         distribution_card = derivations.residue_path_count_distribution(conn)
@@ -958,7 +992,7 @@ def _evidence_tier_card_html(conn):
         partition=cards.PartitionSpec(column="targets", expected_total=total, label="Highest tier per target"),
         caveat=caveat,
         details_note=details_note,
-        extra_html=path_distribution_query_html,
+        extra_html=total_query_html + path_distribution_query_html,
         followups=followups,
         anchor="evidence-tiers",
     )

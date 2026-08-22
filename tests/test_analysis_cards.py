@@ -371,3 +371,160 @@ def test_cards_opens_no_path_and_no_network():
                 assert alias.name not in ("socket", "httpx", "requests", "urllib", "subprocess", "sqlite3")
         if isinstance(node, ast.ImportFrom):
             assert node.module not in ("socket", "httpx", "requests", "urllib", "subprocess", "sqlite3")
+
+
+# --- D55: no PartitionSpec may check itself -----------------------------------
+#
+# `cards._render_table`'s partition check sums the SAME `card.rows` the
+# PartitionSpec's `expected_total` was given by the caller - so if a caller
+# derives that `expected_total` from those same rows (`sum(row[idx] for row
+# in card.rows)`), both sides of the comparison move together and the check
+# can never fail for any data. This is exactly what funnel.py's evidence-tier
+# card did (`total = sum(row[-1] for row in card.rows)`, then
+# `PartitionSpec(expected_total=total, ...)`) until this story fixed it to
+# query the total independently (`derivations.evidence_tier_target_total`).
+# This is the generic, structural form of that one fix: it walks every
+# `render_card(...)` call in analysis/*.py and fails if any PartitionSpec's
+# `expected_total` traces back to a `sum(...)` over the SAME name passed as
+# that call's own `card` argument.
+
+ANALYSIS_DIR = os.path.join(os.path.dirname(HERE), "analysis")
+
+
+def _call_dotted_name(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _is_render_card_call(node):
+    if not isinstance(node, ast.Call):
+        return False
+    dotted = _call_dotted_name(node.func)
+    return dotted is not None and dotted.rsplit(".", 1)[-1] == "render_card"
+
+
+def _card_arg_name(call):
+    """The Name bound to the `card` argument (3rd positional, or the
+    `card=` keyword) - None if it isn't a plain local name."""
+    if len(call.args) >= 3 and isinstance(call.args[2], ast.Name):
+        return call.args[2].id
+    for kw in call.keywords:
+        if kw.arg == "card" and isinstance(kw.value, ast.Name):
+            return kw.value.id
+    return None
+
+
+def _partition_expected_total_name(call):
+    for kw in call.keywords:
+        if kw.arg != "partition" or not isinstance(kw.value, ast.Call):
+            continue
+        for inner_kw in kw.value.keywords:
+            if inner_kw.arg == "expected_total" and isinstance(inner_kw.value, ast.Name):
+                return inner_kw.value.id
+    return None
+
+
+def _assignment_is_tautological_sum(func_node, var_name, card_name):
+    """True if `var_name = sum(<genexp> for ... in card_name.rows ...)`
+    appears anywhere in `func_node` - the exact shape that makes a
+    PartitionSpec's expected_total check itself."""
+    for node in ast.walk(func_node):
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1):
+            continue
+        target = node.targets[0]
+        if not (isinstance(target, ast.Name) and target.id == var_name):
+            continue
+        value = node.value
+        if not (isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "sum"):
+            continue
+        if not value.args or not isinstance(value.args[0], ast.GeneratorExp):
+            continue
+        for generator in value.args[0].generators:
+            iterable = generator.iter
+            if (isinstance(iterable, ast.Attribute) and iterable.attr == "rows"
+                    and isinstance(iterable.value, ast.Name) and iterable.value.id == card_name):
+                return True
+    return False
+
+
+def _tautological_partitions(source_text):
+    tree = ast.parse(source_text)
+    offenders = []
+    for func in ast.walk(tree):
+        if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for call in ast.walk(func):
+            if not _is_render_card_call(call):
+                continue
+            card_name = _card_arg_name(call)
+            total_name = _partition_expected_total_name(call)
+            if not card_name or not total_name:
+                continue
+            if _assignment_is_tautological_sum(func, total_name, card_name):
+                offenders.append((func.name, total_name, card_name))
+    return offenders
+
+
+def test_no_partition_expected_total_is_derived_from_its_own_rows():
+    offenders = []
+    for fname in sorted(os.listdir(ANALYSIS_DIR)):
+        if not fname.endswith(".py"):
+            continue
+        with open(os.path.join(ANALYSIS_DIR, fname)) as f:
+            source = f.read()
+        for func_name, total_name, card_name in _tautological_partitions(source):
+            offenders.append((fname, func_name, total_name, card_name))
+    assert not offenders, (
+        "a PartitionSpec's expected_total is derived from the same card.rows "
+        f"its own partition check re-sums, so it can never fail: {offenders}"
+    )
+
+
+def test_the_tautology_scan_actually_finds_something_when_reintroduced():
+    # Proof the scan isn't vacuous: this is exactly funnel.py's pre-fix
+    # evidence-tier card shape, reproduced in a throwaway snippet.
+    source = (
+        "def _evidence_tier_card_html(conn):\n"
+        "    card = derivations.evidence_tier_by_target(conn)\n"
+        "    total = sum(row[-1] for row in card.rows)\n"
+        "    return cards.render_card(\n"
+        "        heading, meaning, card,\n"
+        "        partition=cards.PartitionSpec(column='targets', expected_total=total, label='Total'),\n"
+        "    )\n"
+    )
+    offenders = _tautological_partitions(source)
+    assert offenders == [("_evidence_tier_card_html", "total", "card")]
+
+
+def test_the_tautology_scan_permits_an_independently_queried_total():
+    # paas_zone's own card (D48) and the fixed evidence-tier card both take
+    # this shape: expected_total comes from a SEPARATE query, never a sum
+    # over the same card's rows.
+    source = (
+        "def _card_html(conn):\n"
+        "    card = derivations.by_target(conn)\n"
+        "    total = derivations.independent_total(conn)\n"
+        "    return cards.render_card(\n"
+        "        heading, meaning, card,\n"
+        "        partition=cards.PartitionSpec(column='targets', expected_total=total, label='Total'),\n"
+        "    )\n"
+    )
+    assert _tautological_partitions(source) == []
+
+
+def test_the_evidence_tier_cards_total_is_queried_independently(conn):
+    # The real fix, pinned as a value: funnel.py's evidence-tier card total
+    # must equal the independent query, and the query text itself must be
+    # the dedicated derivations function - never `card.rows` summed.
+    from analysis import funnel
+    independent_total = derivations.evidence_tier_target_total(conn)
+    card = derivations.evidence_tier_by_target(conn)
+    assert sum(row[-1] for row in card.rows) == independent_total
+    html_out = funnel.render_body(conn, watch_dir=None)
+    assert f"{independent_total:,} targets answered HTTP but showed no MCP" in html_out

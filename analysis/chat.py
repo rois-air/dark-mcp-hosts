@@ -55,6 +55,12 @@ COST_PER_CALL = 0.08  # measured: ~37k cached system-prompt tokens/invocation
 # thousands of rows and paying to send them is wasted cost.
 EVIDENCE_ROW_LIMIT = 50
 
+# D55: the `claude` subprocess call had no timeout at all, so a hung/slow
+# call (a stalled network path on the anthropic API side, a bad terminal)
+# pinned this thread indefinitely - the same failure class run_sql's own
+# deadline guards against. A chat turn makes at most two of these calls.
+CLAUDE_TIMEOUT_SECONDS = 60
+
 _NOT_CHECKED_NO_QUERY = (
     "the model did not name a query or file to check, so nothing here is "
     "verified against the data"
@@ -85,14 +91,16 @@ def _e(value):
 def _run_claude(prompt, run_fn):
     """Run one `claude -p -` call with `prompt` on stdin (never argv - see
     module docstring). Raises ClaudeCallError - never anything else - for a
-    missing binary, a non-zero exit or a None stdout, always carrying
-    stderr when there is any."""
+    missing binary, a non-zero exit, a timeout or a None stdout, always
+    carrying stderr when there is any."""
     run_fn = run_fn or subprocess.run
     argv = ["claude", "-p", "-", "--model", "sonnet", "--output-format", "json"]
     try:
-        proc = run_fn(argv, input=prompt, capture_output=True, text=True)
+        proc = run_fn(argv, input=prompt, capture_output=True, text=True, timeout=CLAUDE_TIMEOUT_SECONDS)
     except FileNotFoundError as exc:
         raise ClaudeCallError(f"the claude binary could not be found: {exc}") from None
+    except subprocess.TimeoutExpired as exc:
+        raise ClaudeCallError(f"claude did not respond within {CLAUDE_TIMEOUT_SECONDS}s: {exc}") from None
     returncode = getattr(proc, "returncode", 0) or 0
     if returncode:
         stderr = (getattr(proc, "stderr", "") or "").strip()
@@ -273,7 +281,7 @@ def ask(question, db_path=None, run_fn=None, row_limit=None, evidence_row_limit=
         steps.append({"kind": "sql", "sql": query})
         try:
             result = sql_mod.run_sql(query, db_path=db_path, row_limit=row_limit or sql_mod.ROW_LIMIT)
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, sql_mod.QueryTimeout) as exc:
             steps.append({"kind": "error", "message": str(exc)})
             return {
                 "question": question,

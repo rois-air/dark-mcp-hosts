@@ -183,6 +183,21 @@ WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
     return conn.execute(query).fetchone()[0]
 
 
+EVIDENCE_TIER_TARGET_TOTAL_SQL = "SELECT count(*) FROM inventory WHERE mcp_state = 'NOT_MCP_UNVERIFIED'"
+
+
+def evidence_tier_target_total(conn):
+    """Independent external total for the evidence-tier card's partition
+    (D55): a target-grain count of NOT_MCP_UNVERIFIED rows queried directly
+    from `inventory`, never summed from `evidence_tier_by_target`'s own
+    breakdown rows. Before this, funnel.py computed `expected_total` as
+    `sum(row[-1] for row in card.rows)` - the SAME rows the partition check
+    then re-sums and compares against itself, so no data shape could ever
+    make the check fail (the untiered-bucket defect D26 already published
+    once is exactly the kind of silent drop this couldn't have caught)."""
+    return conn.execute(EVIDENCE_TIER_TARGET_TOTAL_SQL).fetchone()[0]
+
+
 def residue_path_count_distribution(conn):
     """D50: how many DISTINCT paths `captures` actually records for the
     winning observation of each 'high' evidence-tier NOT_MCP_UNVERIFIED

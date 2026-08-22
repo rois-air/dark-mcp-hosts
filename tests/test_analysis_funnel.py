@@ -335,7 +335,8 @@ def test_pooled_percentage_guard_permits_the_named_patterns():
     funnel._assert_no_pooled_percentage(
         "MCP_OPEN is 32.0% of the host arm against 43.0% of the registry arm. "
         "RDAP has run on 2 of 21 names — 9.5%. For 90.5% of this inventory there "
-        "is no registration data at all."
+        "is no registration data at all.",
+        loaded_arms={"host", "registry"},
     )
 
 
@@ -346,12 +347,48 @@ def test_pooled_percentage_guard_rejects_the_documented_pooled_phrasing(conn):
     # "arm". An arm name is always one word, so it must be rejected now.
     with pytest.raises(funnel.FunnelPooledPercentageError):
         funnel._assert_no_pooled_percentage(
-            "MCP_OPEN is 32.0% of the pooled census across every arm."
+            "MCP_OPEN is 32.0% of the pooled census across every arm.",
+            loaded_arms={"host", "registry"},
         )
     # The two real per-arm rates - one word between "the" and "arm" - still
     # pass, in the same call.
     funnel._assert_no_pooled_percentage(
-        "MCP_OPEN is 32.0% of the host arm against 43.0% of the registry arm."
+        "MCP_OPEN is 32.0% of the host arm against 43.0% of the registry arm.",
+        loaded_arms={"host", "registry"},
+    )
+
+
+def test_pooled_percentage_guard_rejects_a_single_token_fake_arm_name():
+    # D55: "the pooled arm", "the whole arm" and "the census arm" are each
+    # ONE token with no spaces, so the old anchor - "one token, no spaces
+    # between 'the' and 'arm'" - let them all through as if they were real
+    # per-arm rates. Only a token that is an actually-loaded arm may be
+    # stripped now; a made-up single-word stand-in for "everything" must
+    # still trip the bare-'%' check.
+    for fake in ("pooled", "whole", "census"):
+        with pytest.raises(funnel.FunnelPooledPercentageError):
+            funnel._assert_no_pooled_percentage(
+                f"MCP_OPEN is 38.0% of the {fake} arm.",
+                loaded_arms={"host", "registry"},
+            )
+
+
+def test_pooled_percentage_guard_rejects_a_width_prefixed_pooled_rate():
+    # D55: the old exemption was a bare `width:[\d.]+%` substring match, so
+    # prefixing ANY pooled rate with the literal text "width:" erased it
+    # from the scan regardless of where it appeared - never mind that it was
+    # never inside a real `<i style="width:...">` bar. Anchored to the exact
+    # markup shape the composition strip emits now, so this text - which
+    # LOOKS like the exemption but isn't real CSS - still trips the guard.
+    with pytest.raises(funnel.FunnelPooledPercentageError):
+        funnel._assert_no_pooled_percentage(
+            "<p>MCP_OPEN is width:38.0% of the pooled arm.</p>",
+            loaded_arms={"host", "registry"},
+        )
+    # The real CSS shape is still exempt.
+    funnel._assert_no_pooled_percentage(
+        '<i style="width:38.0%;background:var(--a)"></i>',
+        loaded_arms={"host", "registry"},
     )
 
 

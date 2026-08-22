@@ -325,6 +325,21 @@ def test_missing_claude_binary_renders_a_named_failure_without_raising(db_path):
     assert "could not" in turn["narration"].lower() or "not found" in turn["narration"].lower() or "claude" in turn["narration"].lower()
 
 
+def test_claude_timeout_renders_a_named_failure_without_raising(db_path):
+    # D55: the claude subprocess call had no timeout at all - a hung call
+    # pinned the thread indefinitely. Reached via chat.subprocess (already
+    # imported by chat.py itself) rather than importing subprocess in this
+    # file - test_no_test_spawns_the_claude_binary below forbids that, and
+    # this raises the exception type without ever spawning anything.
+    def fn(argv, **kwargs):
+        raise chat.subprocess.TimeoutExpired(cmd=argv, timeout=chat.CLAUDE_TIMEOUT_SECONDS)
+
+    turn = chat.ask("anything", db_path=db_path, run_fn=fn)
+
+    assert turn["steps"][-1]["kind"] == "error"
+    assert "timeout" in turn["steps"][-1]["message"].lower() or str(chat.CLAUDE_TIMEOUT_SECONDS) in turn["steps"][-1]["message"]
+
+
 def test_non_zero_returncode_renders_a_named_failure_without_raising(db_path):
     class _Failed:
         stdout = ""
@@ -407,6 +422,24 @@ def test_not_checked_is_never_silently_none_when_the_rows_settle_nothing(db_path
     run_fn2, _ = _fake_run([write_reply])
     turn2 = chat.ask("q", db_path=db_path, run_fn=run_fn2)
     assert turn2["not_checked"] is not None
+
+
+def test_a_deadline_timeout_is_reported_like_any_other_sql_error(db_path, monkeypatch):
+    # D55: sql.run_sql now aborts a runaway query with sql.QueryTimeout - a
+    # plain Exception subclass, not sqlite3.Error - so chat.ask must catch
+    # it explicitly or a slow/pathological query would crash the whole chat
+    # turn instead of being reported like any other failed query.
+    from analysis import sql as sql_mod
+
+    def _raise_timeout(*args, **kwargs):
+        raise sql_mod.QueryTimeout("query aborted after exceeding its 5.0s deadline")
+
+    monkeypatch.setattr(sql_mod, "run_sql", _raise_timeout)
+    sql_reply = _envelope(json.dumps({"sql": "WITH RECURSIVE cnt(x) AS (SELECT 1) SELECT x FROM cnt"}))
+    run_fn, _ = _fake_run([sql_reply])
+    turn = chat.ask("q", db_path=db_path, run_fn=run_fn)
+    assert turn["not_checked"] is not None
+    assert "could not run" in turn["narration"]
 
 
 def test_cost_note_is_rendered_in_the_transcript(db_path):

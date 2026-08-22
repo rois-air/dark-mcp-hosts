@@ -24,6 +24,7 @@ html. No file I/O, no network.
 """
 import datetime
 import html as html_lib
+import re
 from urllib.parse import parse_qsl, urlencode
 
 from . import cards, classify, derive, inventory
@@ -776,7 +777,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         + next_link + "</div>"
     )
 
-    return (
+    page = (
         '<section id="targets"><h2>Every probed target '
         '<span class="n">host grain · expand a row for its ports</span></h2>'
         f'<form class="filters" method="get">{filter_html}'
@@ -794,3 +795,11 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{ip_followups}"
         "</section>"
     )
+    # D55: the pooled-% guard used to run over the funnel page only - this
+    # route renders no percentage of its own, so the only allowance is for
+    # an ECHOED filter value (the host search box reflects whatever the
+    # visitor typed into its `value="..."` attribute, including a literal
+    # '%' - real user data, never developer prose); anything else is a bug
+    # this route has never had a way to catch.
+    cards.assert_no_bare_percentage("targets", page, allowed_patterns=(re.compile(r'value="[^"]*"'),))
+    return page

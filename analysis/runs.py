@@ -30,6 +30,7 @@ network - `code_commit` and `source_counts` come from the `provenance` table
 D01's loader already populates from MANIFEST.json, never a fresh file read.
 """
 import html as html_lib
+import re
 
 from . import cards, derivations, derive, diff, funnel, load, retractions
 
@@ -405,10 +406,18 @@ def render_runs_body(conn):
         _overlap_card_html(conn) + diff.render_diff_cards_html(conn)
         + retractions.render_retracted_cards_html(conn) + _funnels_card_html(conn)
     )
-    return (
+    page = (
         '<section id="runs"><h2>How the runs relate '
         '<span class="n">arms are not versions</span></h2>' + body + "</section>"
     )
+    # D55: the pooled-% guard used to run over the funnel page only. This
+    # route's only percentage is the overlap headline - DASHBOARD.md's own
+    # exception, "a property of the union, not a measurement rate" - so it
+    # is the one allowed pattern.
+    cards.assert_no_bare_percentage(
+        "runs", page, allowed_patterns=(re.compile(r"\([\d.]+%\) appear in more than one run"),)
+    )
+    return page
 
 
 # --- rendering: single-run drilldown -------------------------------------------
@@ -572,6 +581,24 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
     commit = _short_commit(run["code_commit"])
     subtitle = f'arm: {run["arm"]} &middot; {_n(run["targets"])} targets &middot; code_commit {_e(commit)}'
     card_html = _drill_state_card_html(conn, snapshot, run["targets"])
+    # D55: checked on `card_html` alone, before `extra_html` (the chat panel)
+    # is appended - the chat renders arbitrary query results the model
+    # chose, not developer-authored copy, and a text column legitimately
+    # containing a literal '%' would otherwise be a false positive this
+    # route has no business raising. On a single run every percentage is
+    # legitimate (DASHBOARD.md: "the denominator is one run and means
+    # something"), so every shape this card renders is allowed here.
+    cards.assert_no_bare_percentage(
+        "drill",
+        card_html,
+        allowed_patterns=(
+            re.compile(r"— [\d.]+% of everything it probed"),
+            re.compile(r"arm sees \w+ at [\d.]+% overall,"),
+            re.compile(r"against [\d.]+% here"),
+            re.compile(r"% of run"),
+            re.compile(r'<td class="n">[\d.]+%</td>'),
+        ),
+    )
     return (
         f'<section id="drill"><h2>{_e(snapshot)} <span class="n">{subtitle}</span></h2>'
         f"{note_html}{card_html}{extra_html}</section>"
