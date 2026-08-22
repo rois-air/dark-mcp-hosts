@@ -11,6 +11,8 @@ FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registr
 FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_UNTIERED = os.path.join(HERE, "fixtures", "analysis_snapshot_d26_untiered")
 FIXTURE_D22 = os.path.join(HERE, "fixtures", "analysis_snapshot_d22_extra")
+FIXTURE_D40_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt")
+FIXTURE_D40_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt_2")
 
 
 @pytest.fixture
@@ -232,6 +234,57 @@ def test_drill_state_distribution_with_fewer_states_than_top_n_has_no_further_ro
 def test_drill_state_distribution_pct_column_is_a_formatted_percentage(conn):
     card = derivations.drill_state_distribution(conn, "analysis_snapshot_d06_registry")
     assert all(row[2].endswith("%") for row in card.rows)
+
+
+# --- seedless_state_reconciliation (D40) --------------------------------------
+
+@pytest.fixture
+def d40_db_path(tmp_path):
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_D40_A, path)
+    load.load_snapshot(FIXTURE_D40_B, path)
+    return path
+
+
+@pytest.fixture
+def d40_conn(d40_db_path):
+    c = sqlite3.connect(d40_db_path)
+    yield c
+    c.close()
+
+
+def test_seedless_state_reconciliation_splits_corrupted_from_unexplained(d40_conn):
+    rec = derivations.seedless_state_reconciliation(d40_conn)
+    # 3 rows (one per run that saw a seed-less target - the corrupted one is
+    # repeated across both D40 fixtures), 2 distinct (host,port) pairs.
+    assert rec["total"] == 3
+    assert rec["distinct_count"] == 2
+    assert rec["by_snapshot"] == {
+        "analysis_snapshot_d40_corrupt": 2, "analysis_snapshot_d40_corrupt_2": 1,
+    }
+    assert rec["corrupted"] == ["fixturehost.examplemcp:443"]
+    assert rec["unexplained"] == ["d40-unexplained.example:443"]
+
+
+def test_seedless_state_reconciliation_reproduces_its_own_sql_via_d05(d40_conn, d40_db_path):
+    result = sql.run_sql(derivations.SEEDLESS_STATE_SQL, db_path=d40_db_path)
+    assert len(result.rows) == 3
+
+
+def test_seedless_state_reconciliation_never_scans_state_or_seed_directly(d40_conn):
+    # D40's reconciliation feeds funnel.py's render path, which is guarded
+    # against base-table scans (D18/D34) - it must read the small
+    # materialised `seedless_state` table inventory.py builds at load time,
+    # never `state`/`seed` directly.
+    executed = []
+    d40_conn.set_trace_callback(executed.append)
+    try:
+        derivations.seedless_state_reconciliation(d40_conn)
+    finally:
+        d40_conn.set_trace_callback(None)
+    for stmt in executed:
+        assert "FROM state" not in stmt and "JOIN state" not in stmt
+        assert "FROM seed " not in stmt and "JOIN seed" not in stmt
 
 
 # --- source-level guard --------------------------------------------------------

@@ -1,0 +1,22 @@
+{
+  "code_commit": "d40d40d40d40d40d40d40d40d40d40d40d40d40d",
+  "code_commit_subject": "fixture: D40 seed-less state row split",
+  "seed": {
+    "source_counts": {
+      "shodan:d40": 2
+    },
+    "sources": [
+      "shodan:d40"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d40_corrupt",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "D40 fixture: seed-less `state` rows split between an upstream capture defect (glued host+path, NXDOMAIN) and an unexplained remainder - scrubbed by construction (.example hostnames)."
+}

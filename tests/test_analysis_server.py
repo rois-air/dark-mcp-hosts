@@ -22,6 +22,11 @@ FIXTURE_DIR_2 = os.path.join(HERE, "fixtures", "analysis_snapshot_2")
 # and a run's own raw `state` count are provably NOT the same number.
 FIXTURE_RUN1 = os.path.join(HERE, "fixtures", "analysis_snapshot_3")
 FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
+# D40's own pair: each carries a seed-less `state` row, one shaped like the
+# real census's upstream host+path concatenation defect (repeated across
+# both runs, so total != distinct - the real 19-vs-16 shape), one that isn't.
+FIXTURE_D40_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt")
+FIXTURE_D40_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt_2")
 
 
 def _db_with(tmp_path, *snapshot_dirs):
@@ -888,6 +893,80 @@ def test_every_partitioning_table_across_all_routes_aligns_total_under_its_heade
                 assert headers[total_index].strip().lower() == "targets", (path, table)
                 checked += 1
         assert checked >= 2  # non-vacuous: /funnel and /drill each contribute one
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_funnel_and_runs_probe_targets_figures_name_their_grain_and_reconcile(tmp_path):
+    # D40: the funnel's header prints "probe targets" over `inventory`
+    # (which requires a matching seed row) while /runs' overlap card counts
+    # a wider grain (every (host,port) any run actually probed, seed or
+    # not). Neither page named its own grain, and nothing reconciled the
+    # gap - this fixture pair makes the two figures GENUINELY differ (one
+    # seed-less target repeated across two runs, one seen once), so the
+    # comparison below isn't vacuous.
+    db_path = _db_with(tmp_path, FIXTURE_D40_A, FIXTURE_D40_B)
+    srv = _running_server(db_path)
+    try:
+        _, funnel_body = _get(srv, "/funnel")
+        _, runs_body = _get(srv, "/runs")
+
+        # Both pages name their own grain in words, not just a number.
+        assert "inventory" in funnel_body and "matching" in funnel_body
+        assert "<code>state</code> grain" in runs_body
+
+        gloss_match = re.search(
+            r"loaded run actually probed, ([\d,]+) in total.{0,40}?"
+            r"([\d,]+) more than here",
+            funnel_body,
+        )
+        assert gloss_match, "funnel gloss did not name the reconciled state-grain total"
+        state_distinct_on_funnel = int(gloss_match.group(1).replace(",", ""))
+        gap_on_funnel = int(gloss_match.group(2).replace(",", ""))
+
+        overlap_match = re.search(r"Only [\d,]+ of ([\d,]+) targets", runs_body)
+        assert overlap_match, "/runs overlap header not found"
+        state_distinct_on_runs = int(overlap_match.group(1).replace(",", ""))
+
+        # The gap is real (not the vacuous zero every OTHER fixture pair in
+        # this file would give) and the two pages agree on its size.
+        assert gap_on_funnel == 2
+        assert state_distinct_on_funnel == state_distinct_on_runs
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_seedless_caveat_names_the_upstream_defect_with_examples_not_a_redirect(tmp_path):
+    # D40: this caveat used to assert "a redirect's final host/path,
+    # discovered mid-probe" for EVERY seed-less row - a plausible-sounding
+    # mechanism the data does not support. It must now name the actual
+    # upstream capture defect (host+path glued with no separator) with its
+    # own example, leave the genuinely unexplained row unexplained rather
+    # than folding it into the same story, and state both the per-
+    # observation total (3) and the distinct (host,port) count (2) with
+    # what each counts.
+    db_path = _db_with(tmp_path, FIXTURE_D40_A, FIXTURE_D40_B)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/runs")
+
+        for retracted_phrase in (
+            "discovered mid-probe", "redirect's final host", "seed export never listed",
+        ):
+            assert retracted_phrase not in body
+
+        assert "fixturehost.examplemcp:443" in body  # the corrupted example
+        assert "d40-unexplained.example:443" in body  # the unexplained one
+        assert "upstream capture defect" in body
+        assert "cause not established" in body
+        assert "NXDOMAIN" in body
+
+        # 3 (per-observation, D23's own grain) and 2 (distinct host:port
+        # pairs) both appear, each with what it counts.
+        assert re.search(r"\b3\b.{0,40}?no matching <code>seed</code> row", body)
+        assert re.search(r"\(2 distinct host:port pairs", body)
     finally:
         srv.shutdown()
         srv.server_close()

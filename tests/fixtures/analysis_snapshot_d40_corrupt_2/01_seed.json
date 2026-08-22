@@ -1,0 +1,21 @@
+[
+  {
+    "aliases": [],
+    "authority": "d40c.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "fixture",
+        "observed_at": null,
+        "query": null,
+        "source": "shodan:d40"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d40c.example:443"
+  }
+]

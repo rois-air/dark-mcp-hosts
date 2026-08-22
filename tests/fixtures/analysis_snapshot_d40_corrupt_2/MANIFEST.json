@@ -1,0 +1,22 @@
+{
+  "code_commit": "d40d40d40d40d40d40d40d40d40d40d40d40d40e",
+  "code_commit_subject": "fixture: D40 seed-less row repeated in a second run",
+  "seed": {
+    "source_counts": {
+      "shodan:d40": 1
+    },
+    "sources": [
+      "shodan:d40"
+    ],
+    "targets": 1
+  },
+  "snapshot": "analysis_snapshot_d40_corrupt_2",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "D40 fixture: the same corrupted seed-less target_id reappearing in a second run - total (per-observation) and distinct (host,port) diverge, exactly like the real census's 19 vs 16."
+}

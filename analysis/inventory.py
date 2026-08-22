@@ -188,11 +188,25 @@ FROM inventory
 WHERE kind = 'ip'
 """
 
+# D40: `state` rows with no matching `seed` row (D23) - a handful (19 on the
+# real census), so unlike the three tables above this needs no throwaway
+# view/window function, just a materialised copy of the anti-join. Exists so
+# funnel.py's render path (guarded by test_composition_never_reads_state_
+# directly / ..._issues_no_base_table_scans against `state` directly) can
+# read this gap without a `state` scan at render time - the ONE join against
+# `state` happens here, once, at load time.
+SEEDLESS_STATE_TABLE_SQL = (
+    "CREATE TABLE seedless_state AS "
+    "SELECT st.snapshot AS snapshot, st.target_id AS target_id, st.host AS host "
+    "FROM state st LEFT JOIN seed s ON s.target_id = st.target_id AND s.snapshot = st.snapshot "
+    "WHERE s.target_id IS NULL"
+)
+
 # The three materialised tables, and the throwaway view each is built from -
 # same order both ways (drop derived-on-inventory before inventory itself;
 # rebuild inventory first so the other two see its fresh rows).
 _TABLES = ("inventory_host", "inventory_ip_host", "inventory")
-_ALL_NAMES = ("inventory_excluded_ip",) + _TABLES
+_ALL_NAMES = ("inventory_excluded_ip", "seedless_state") + _TABLES
 _BUILD_VIEWS = (
     _INVENTORY_RECURSIVE_VIEW, _INVENTORY_HOST_RECURSIVE_VIEW, _INVENTORY_IP_HOST_RECURSIVE_VIEW,
 )
@@ -235,6 +249,7 @@ def ensure_views(conn):
     conn.execute(f"DROP VIEW {_INVENTORY_IP_HOST_RECURSIVE_VIEW}")
 
     conn.execute(INVENTORY_EXCLUDED_IP_VIEW_SQL)
+    conn.execute(SEEDLESS_STATE_TABLE_SQL)
     assert_snapshots_seen(conn)
 
 

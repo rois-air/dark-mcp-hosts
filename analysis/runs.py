@@ -64,24 +64,23 @@ RUN_LIST_SQL = "SELECT snapshot, arm, count(*) FROM state GROUP BY snapshot, arm
 CODE_COMMIT_SQL = "SELECT snapshot, value FROM provenance WHERE kind='manifest' AND key='code_commit'"
 SOURCE_COUNT_SQL = "SELECT snapshot, key, value FROM provenance WHERE kind='source_count'"
 
-# D23: `state` carries every target this run actually probed, including a
-# redirect's final host/path discovered mid-probe with no seed record of its
-# own - `seed` never carries a row `state` lacks (checked at load time by
-# every fixture and by the real census), so this is a one-directional gap,
-# never a mismatch in the other direction.
-SEEDLESS_STATE_SQL = (
-    "SELECT st.snapshot, count(*) FROM state st "
-    "LEFT JOIN seed s ON s.target_id = st.target_id AND s.snapshot = st.snapshot "
-    "WHERE s.target_id IS NULL GROUP BY st.snapshot"
-)
+# D23: `state` carries every target this run actually probed, including
+# (D40) 16 distinct (host,port) pairs with no seed record of its own -
+# `seed` never carries a row `state` lacks (checked at load time by every
+# fixture and by the real census), so this is a one-directional gap, never a
+# mismatch in the other direction. The reconciliation itself (which of these
+# are an upstream capture defect vs. genuinely unexplained) lives in
+# derivations.seedless_state_reconciliation, shared with funnel.py's own
+# probe-targets gloss so the two screens can never name a different cause or
+# a different count for the same gap.
 
 
 def seedless_state_rows(conn):
     """({snapshot: count}, total) - targets in `state` with no matching
     `seed` row, named here rather than silently absorbed into a bigger
     number by choosing the `state` grain (D23's requirement 2)."""
-    counts = dict(conn.execute(SEEDLESS_STATE_SQL).fetchall())
-    return counts, sum(counts.values())
+    rec = derivations.seedless_state_reconciliation(conn)
+    return rec["by_snapshot"], rec["total"]
 
 
 def dedup_contribution(conn):
@@ -106,9 +105,10 @@ def list_runs(conn):
     every other per-run count on this screen uses (per_run_bands,
     state_distribution, overlap_matrix) so a run's header can never disagree
     with its own drilldown partition (D23). `state` is a superset of `seed`
-    for every run measured so far - some runs resolve a redirect to a final
-    host/path with no seed record of its own (see seedless_state_rows) - so
-    switching grains only ever grows a run's count, never shrinks it.
+    for every run measured so far - some runs carry a `state` row with no
+    matching `seed` row (see seedless_state_rows; D40: most of these are an
+    upstream capture defect, not a discovered redirect) - so switching
+    grains only ever grows a run's count, never shrinks it.
     Also carries code_commit (None if the manifest never carried one),
     per-source counts from the manifest (absence -> an empty dict, never an
     error), and dedup_targets - this run's contribution to the deduplicated
@@ -220,16 +220,48 @@ _ARM_CAVEAT = (
 
 
 def _seedless_caveat_html(conn):
-    counts, total = seedless_state_rows(conn)
+    """D40: the previous version of this caveat asserted "a redirect's final
+    host/path, discovered mid-probe" - a plausible-sounding mechanism the
+    data does not support. 14 of the 16 distinct seed-less (host,port)
+    pairs on the real census are a hostname with a probed path word glued
+    on with no separator (e.g. "guutit.app" + "mcp" -> "guutit.appmcp"),
+    every one resolving NXDOMAIN - an upstream capture defect, named here
+    with its own examples rather than the retracted redirect story. The
+    remaining pairs don't fit that shape; their cause is not established.
+    Reconciled against /funnel's own probe-targets total, which is short by
+    exactly the distinct count here since its `inventory` table requires a
+    matching seed row."""
+    rec = derivations.seedless_state_reconciliation(conn)
+    total, distinct = rec["total"], rec["distinct_count"]
     if total == 0:
         return ""
-    breakdown = "; ".join(f"{_e(s)}: {_n(n)}" for s, n in sorted(counts.items()))
+    breakdown = "; ".join(f"{_e(s)}: {_n(n)}" for s, n in sorted(rec["by_snapshot"].items()))
+    causes = []
+    if rec["corrupted"]:
+        examples = ", ".join(f"<code>{_e(t)}</code>" for t in rec["corrupted"][:3])
+        causes.append(
+            f"An upstream capture defect accounts for {_n(len(rec['corrupted']))} "
+            "of them: a probed path word glued onto the hostname with no "
+            f"separator (e.g. {examples}), each resolving NXDOMAIN — not a "
+            "real host."
+        )
+    if rec["unexplained"]:
+        examples = ", ".join(f"<code>{_e(t)}</code>" for t in rec["unexplained"])
+        causes.append(
+            f"The remaining {_n(len(rec['unexplained']))} ({examples}) do not "
+            "match that shape — cause not established."
+        )
+    probe_targets = funnel.header_counts(conn)["probe_targets"]
     return (
         '<div class="caveat">'
         f"Counted at the <code>state</code> grain — every target a run actually "
         f"probed. {_n(total)} of these targets have no matching <code>seed</code> "
-        "row (a redirect's final host/path, discovered mid-probe, that the "
-        f"seed export never listed): {breakdown}.</div>"
+        f"row ({_n(distinct)} distinct host:port pairs — <code>state</code> "
+        f"counts one per run that saw it): {breakdown}. {' '.join(causes)} "
+        f"<code>/funnel</code>'s {_n(probe_targets)} probe targets is exactly "
+        f"{_n(distinct)} short of this screen's distinct target count, because "
+        "its <code>inventory</code> table requires a matching seed row."
+        "</div>"
     )
 
 
@@ -265,7 +297,7 @@ def _overlap_card_html(conn):
         f'<div class="caveat">{_ARM_CAVEAT}</div>'
         f"{_seedless_caveat_html(conn)}"
         "<details><summary>show the query</summary><pre>"
-        f"{_e(OVERLAP_SQL)}</pre></details>"
+        f"{_e(OVERLAP_SQL)};\n{_e(derivations.SEEDLESS_STATE_SQL)}</pre></details>"
     )
 
 

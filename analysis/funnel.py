@@ -365,7 +365,12 @@ _DARK_FIELD_DISAGREEMENT_CAVEAT = (
 _TARGETS_GLOSS = (
     "A probe-target count is not a count of distinct servers: IP-keyed arms "
     "and hostname-keyed arms use different grains, so one physical machine "
-    "can appear under two target ids."
+    "can appear under two target ids. Counted here over <code>inventory</code> "
+    "(deduplicated union, host+port grain) — every (host,port) with a "
+    "matching <code>seed</code> row. <code>/runs</code> counts a wider grain: "
+    "every (host,port) any loaded run actually probed, {state_distinct} in "
+    "total — {gap} more than here, all of them seed-less rows this figure "
+    "excludes by construction (see /runs for the breakdown and cause)."
 )
 
 
@@ -516,12 +521,20 @@ def render_body(conn, watch_dir=None, provenance=None):
 
     composition_html = _composition_strip_html(composition(conn), probe_targets)
 
+    # /runs counts state's own distinct (host,port) grain, which `inventory`
+    # (this header's own `probe_targets`) is always a strict subset of - the
+    # gap is exactly the seed-less rows (derivations.seedless_state_
+    # reconciliation, itself never scanning `state` directly - see there).
+    seedless_gap = derivations.seedless_state_reconciliation(conn)["distinct_count"]
+    state_distinct = probe_targets + seedless_gap
+    targets_gloss = _TARGETS_GLOSS.format(state_distinct=_n(state_distinct), gap=_n(seedless_gap))
+
     seed_val = (
         f'<div class="big">{_n(names)} names <small>&middot; {_n(ip_hosts)} IP-keyed hosts '
         f'&middot; {_n(probe_targets)} probe targets</small></div>'
         f'{composition_html}'
         f'<p class="gloss">{_IP_EXCLUSION_GLOSS.format(names=_n(names), ip_hosts=_n(ip_hosts), reason=inventory.IP_EXCLUSION_REASON)}</p>'
-        f'<p class="gloss">{_TARGETS_GLOSS}</p>'
+        f'<p class="gloss">{targets_gloss}</p>'
     )
 
     conf_val = (
@@ -557,7 +570,8 @@ def render_body(conn, watch_dir=None, provenance=None):
         "<details><summary>show the query</summary><pre>"
         f"{_e(HEADER_SQL)};\n{_e(COMPOSITION_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
-        f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)}"
+        f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
+        f"{_e(derivations.SEEDLESS_STATE_SQL)}"
         "</pre></details>"
     )
 

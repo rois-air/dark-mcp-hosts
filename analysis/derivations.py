@@ -287,6 +287,61 @@ FROM inventory
     return Card(columns, rows, query)
 
 
+# Reads `seedless_state` (inventory.py's small materialised anti-join
+# against `state`/`seed`, rebuilt once per load) - never `state`/`seed`
+# directly, so this stays safe to call from funnel.py's render path, which
+# is guarded against base-table scans (D18/D34).
+SEEDLESS_STATE_SQL = "SELECT snapshot, target_id FROM seedless_state"
+
+# Trailing path segment of every path the probe ever requests
+# (darkhosts/stages/s2_probe.py's PRIMARY_PATHS + LEGACY_PATHS) - used only
+# to recognise the SHAPE of the D40 corruption below, never imported from
+# darkhosts (this layer has no runtime dependency on the probe).
+_PROBED_PATH_WORDS = ("mcp", "api", "messages", "sse", "v1")
+
+
+def seedless_state_reconciliation(conn):
+    """D40: everything both /funnel's header gloss and /runs' overlap card
+    need to reconcile the SAME gap without contradicting each other. `state`
+    carries every (host,port) a run actually probed; `inventory` (D18's
+    seed-JOIN-state union) only ever carries a (host,port) that also has a
+    matching `seed` row, so it is always <= state's distinct count, never
+    the other way round.
+
+    `total` is the per-observation count (D23's own grain - one per run
+    that saw the target); `distinct_count` is the number of distinct
+    (host,port) pairs this represents, which is the actual size of the gap
+    against `inventory`. `corrupted` are the ones that look like a hostname
+    with a probed path word glued onto the end with no separator (e.g.
+    "guutit.app" + "mcp" -> "guutit.appmcp") - every one measured on the
+    real census resolves NXDOMAIN, consistent with being a bogus string
+    rather than a real host. `unexplained` are seed-less but don't match
+    that shape - cause not established here, and this layer does not guess
+    one (a prior version asserted a redirect mechanism the data does not
+    support - see DASHBOARD.md D40)."""
+    rows = conn.execute(SEEDLESS_STATE_SQL).fetchall()
+    total = len(rows)
+    by_snapshot = {}
+    hosts_by_target = {}
+    for snapshot, target_id in rows:
+        by_snapshot[snapshot] = by_snapshot.get(snapshot, 0) + 1
+        hosts_by_target[target_id] = target_id.rsplit(":", 1)[0]
+    corrupted, unexplained = [], []
+    for target_id, host in sorted(hosts_by_target.items()):
+        word = next(
+            (w for w in _PROBED_PATH_WORDS if host.endswith(w) and "." in host[: -len(w)]),
+            None,
+        )
+        (corrupted if word else unexplained).append(target_id)
+    return {
+        "total": total,
+        "by_snapshot": by_snapshot,
+        "distinct_count": len(hosts_by_target),
+        "corrupted": corrupted,
+        "unexplained": unexplained,
+    }
+
+
 def dark_field_disagreement(conn):
     """D22: `resolution_status` and `dark_hosts` (the per-alias
     `host_dark_reason` list s3_classify.py writes) disagree on which names
