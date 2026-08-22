@@ -975,9 +975,14 @@ def test_targets_and_funnel_routes_agree_on_the_confirmed_probe_target_figure_ov
 
         status, funnel_body = _get(srv, "/funnel")
         assert status == 200
+        # D67: the band no longer prints "N hosts <small>/ M probe targets"
+        # (an impossible single-population reading on four real bands) - the
+        # host figure and target figure are two different classes at two
+        # different grains now, each on its own line.
         funnel_match = re.search(
             r'<div class="k">None</div><div class="v">[\d,]+ hosts '
-            r'<small>/ ([\d,]+) probe targets</small>', funnel_body,
+            r'<small>host grain[^<]*</small><br>([\d,]+) probe targets '
+            r'<small>port grain', funnel_body,
         )
         assert funnel_match, funnel_body
 

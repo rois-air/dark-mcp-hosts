@@ -153,23 +153,45 @@ CONFIDENCE_HOST_ROWS_SQL = (
 CONFIDENCE_TARGETS_SQL = (
     "SELECT mcp_confidence, count(*) FROM inventory_derived GROUP BY mcp_confidence"
 )
+# D67: a THIRD reading of the same rows - "hosts with AT LEAST ONE port in
+# this band", counted at the port grain directly (inventory_derived, never
+# the host_rows rollup). This is NOT the same class as `host_rows` ("host
+# rows whose STRONGEST port is in this band"): a multi-port host whose ports
+# land in two different bands rolls up into exactly one host_rows band but
+# is one of this band's any_port_hosts for EVERY band one of its ports
+# lands in. Never asserted to sum to anything - that would assert a
+# partition this figure does not claim to be.
+CONFIDENCE_ANY_PORT_HOSTS_SQL = (
+    "SELECT mcp_confidence, count(DISTINCT host) FROM inventory_derived GROUP BY mcp_confidence"
+)
 
 
 def confidence_bands(conn, expected_host_rows, expected_targets):
-    """{band: {host_rows, probe_targets}} for every mcp_confidence value,
-    checked to partition exactly the caller-supplied totals - the caller
-    (render_body) passes header_counts' own numbers, so this always
-    partitions the same denominator the header just printed. `host_rows` is
-    counted at the host grain (HOST_GRAIN_UNION_SQL, names + IP literals
-    together) so a multi-port host whose ports land in different bands is
-    never double-counted - it is deliberately NOT called "hostnames": a
-    band's host_rows figure includes whatever IP-keyed share that band
-    carries (D24)."""
+    """{band: {host_rows, probe_targets, any_port_hosts}} for every
+    mcp_confidence value. `host_rows` and `probe_targets` are checked to
+    partition exactly the caller-supplied totals - the caller (render_body)
+    passes header_counts' own numbers, so this always partitions the same
+    denominator the header just printed. `host_rows` is counted at the host
+    grain (HOST_GRAIN_UNION_SQL, names + IP literals together) so a
+    multi-port host whose ports land in different bands is never
+    double-counted - it is deliberately NOT called "hostnames": a band's
+    host_rows figure includes whatever IP-keyed share that band carries
+    (D24). `any_port_hosts` (D67) is a THIRD, unpartitioned reading - see
+    CONFIDENCE_ANY_PORT_HOSTS_SQL - kept alongside `host_rows` and
+    `probe_targets` because `host_rows` and `probe_targets` are two
+    DIFFERENT CLASSES at two different grains, not one population: a band
+    can (and on the real census routinely does) show more probe_targets
+    than host_rows, and `any_port_hosts` is what explains why."""
     host_rows = dict(conn.execute(CONFIDENCE_HOST_ROWS_SQL).fetchall())
     target_rows = dict(conn.execute(CONFIDENCE_TARGETS_SQL).fetchall())
+    any_port_hosts = dict(conn.execute(CONFIDENCE_ANY_PORT_HOSTS_SQL).fetchall())
     bands = {
-        band: {"host_rows": host_rows.get(band, 0), "probe_targets": target_rows.get(band, 0)}
-        for band in set(host_rows) | set(target_rows)
+        band: {
+            "host_rows": host_rows.get(band, 0),
+            "probe_targets": target_rows.get(band, 0),
+            "any_port_hosts": any_port_hosts.get(band, 0),
+        }
+        for band in set(host_rows) | set(target_rows) | set(any_port_hosts)
     }
     _assert_sum(
         "mcp_confidence (host_rows)",
@@ -191,6 +213,11 @@ ACCESS_HOST_ROWS_SQL = (
 ACCESS_TARGETS_SQL = (
     "SELECT access, count(*) FROM inventory_derived WHERE access IS NOT NULL GROUP BY access"
 )
+# D67: see CONFIDENCE_ANY_PORT_HOSTS_SQL - same third reading, over access.
+ACCESS_ANY_PORT_HOSTS_SQL = (
+    "SELECT access, count(DISTINCT host) FROM inventory_derived "
+    "WHERE access IS NOT NULL GROUP BY access"
+)
 
 MCP_POSITIVE_HOST_ROWS_SQL = (
     f"SELECT count(*) FROM ({HOST_GRAIN_UNION_SQL}) WHERE mcp_confidence != 'NONE'"
@@ -201,16 +228,23 @@ MCP_POSITIVE_TARGETS_SQL = (
 
 
 def access_bands(conn, expected_host_rows, expected_targets):
-    """{band: {host_rows, probe_targets}} for every access value - a
-    separate axis over the MCP-positive subset only, checked to partition
-    the caller-supplied MCP-positive host_rows/target counts (access is
-    NULL, by construction, for confidence=NONE rows). `host_rows` includes
-    both names and IP literals, same caveat as confidence_bands."""
+    """{band: {host_rows, probe_targets, any_port_hosts}} for every access
+    value - a separate axis over the MCP-positive subset only. `host_rows`
+    and `probe_targets` are checked to partition the caller-supplied
+    MCP-positive host_rows/target counts (access is NULL, by construction,
+    for confidence=NONE rows). `host_rows` includes both names and IP
+    literals, same caveat as confidence_bands. `any_port_hosts` (D67) is the
+    same unpartitioned third reading - see confidence_bands' own docstring."""
     host_rows = dict(conn.execute(ACCESS_HOST_ROWS_SQL).fetchall())
     target_rows = dict(conn.execute(ACCESS_TARGETS_SQL).fetchall())
+    any_port_hosts = dict(conn.execute(ACCESS_ANY_PORT_HOSTS_SQL).fetchall())
     bands = {
-        band: {"host_rows": host_rows.get(band, 0), "probe_targets": target_rows.get(band, 0)}
-        for band in set(host_rows) | set(target_rows)
+        band: {
+            "host_rows": host_rows.get(band, 0),
+            "probe_targets": target_rows.get(band, 0),
+            "any_port_hosts": any_port_hosts.get(band, 0),
+        }
+        for band in set(host_rows) | set(target_rows) | set(any_port_hosts)
     }
     _assert_sum(
         "access (host_rows)",
@@ -407,19 +441,26 @@ _TOP_CAVEAT = (
 )
 
 _CONFIDENCE_GLOSS = (
-    'Partitions exactly: {host_rows} hosts (names and IP-keyed together), '
-    '{targets} probe targets. <b>Confirmed</b> means protocol-level proof — '
-    'a handshake, or an RFC 9728 challenge on a located endpoint. It does '
-    '<em>not</em> mean reachable; that is the next axis.'
+    'Two different classes, at two different grains — never one population. '
+    '{host_rows} hosts (host grain: names and IP-keyed together, each host '
+    'rolled up by its OWN strongest port) partitions exactly on its own; '
+    '{targets} probe targets (port grain: every port counted once) partitions '
+    'exactly on its own, separately. A band with more targets than hosts is a '
+    'multi-port host with a weaker port sitting in another band, not a '
+    'miscount — see each band\'s own two figures below. <b>Confirmed</b> means '
+    'protocol-level proof — a handshake, or an RFC 9728 challenge on a located '
+    'endpoint. It does <em>not</em> mean reachable; that is the next axis.'
 )
 
 _ACCESS_GLOSS = (
     'A separate axis over the MCP-positive subset only — declared and checked, '
-    'not assumed: {mcp_host_rows} of {total_host_rows} host rows, {mcp_targets} '
-    'of {total_targets} probe targets. The remaining {none_host_rows} host rows '
-    '/ {none_targets} probe targets are <code>mcp_confidence=NONE</code>, where '
-    '<code>access</code> is NULL by construction — there is no access to report '
-    'for a target with no MCP evidence at all.'
+    'not assumed: {mcp_host_rows} of {total_host_rows} host rows (host grain) '
+    'and {mcp_targets} of {total_targets} probe targets (port grain) — the '
+    'same two different grains as the confidence rung above, never one '
+    'population. The remaining {none_host_rows} host rows / {none_targets} '
+    'probe targets are <code>mcp_confidence=NONE</code>, where <code>access'
+    '</code> is NULL by construction — there is no access to report for a '
+    'target with no MCP evidence at all.'
 )
 
 _IP_EXCLUSION_GLOSS = (
@@ -498,12 +539,29 @@ def _overstatement_caveat_html(hosts):
 
 
 def _band_html(label, band):
+    """D67: `host_rows` and `probe_targets` are two DIFFERENT CLASSES at two
+    different grains, never one population - rendering them side by side as
+    "N hosts / M probe targets" (the pre-D67 shape) reads as one count split
+    two ways, and for four real bands M exceeds every port the N hosts even
+    own, which is an impossible reading of a single population. Each number
+    now carries its own grain in words, on its own line, with an explicit
+    "not a subset" disclaimer. `any_port_hosts` - "hosts with at least one
+    port here", counted directly at the port grain, always >= host_rows - is
+    surfaced too whenever it differs from the rollup count, because that gap
+    is exactly what a band with more targets than host_rows means."""
     host_rows = band["host_rows"]
+    any_port_hosts = band["any_port_hosts"]
     targets = band["probe_targets"]
+    any_note = (
+        f' &middot; {_n(any_port_hosts)} hosts have any port here'
+        if any_port_hosts != host_rows else ""
+    )
     return (
         '<div class="band"><div class="k">{label}</div>'
-        '<div class="v">{h} hosts <small>/ {t} probe targets</small></div></div>'
-    ).format(label=_e(label), h=_n(host_rows), t=_n(targets))
+        '<div class="v">{h} hosts <small>host grain — strongest port only'
+        '{any_note}</small><br>{t} probe targets <small>port grain — a '
+        'separate class, not a subset of the hosts above</small></div></div>'
+    ).format(label=_e(label), h=_n(host_rows), any_note=any_note, t=_n(targets))
 
 
 # D36: mockup.html's four fixed swatch tokens (--b1..--b4), cycled if a
@@ -758,7 +816,8 @@ def render_body(conn, watch_dir=None, provenance=None):
     query_details = (
         "<details><summary>show the query</summary><pre>"
         f"{_e(HEADER_SQL)};\n{_e(COMPOSITION_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
-        f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
+        f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(CONFIDENCE_ANY_PORT_HOSTS_SQL)};\n"
+        f"{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n{_e(ACCESS_ANY_PORT_HOSTS_SQL)};\n"
         f"{_e(dark_card.sql)};\n{_e(reason_split_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
         f"{_e(derivations.SEEDLESS_STATE_SQL)};\n{_e(derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL)}"
         "</pre></details>"

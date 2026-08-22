@@ -162,12 +162,23 @@ def test_composition_never_reads_state_directly(conn):
 def test_confidence_bands_partition_both_grains(conn):
     header = funnel.header_counts(conn)
     bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
-    assert bands["CONFIRMED"] == {"host_rows": 12, "probe_targets": 12}
-    assert bands["PROBABLE"] == {"host_rows": 1, "probe_targets": 1}
-    assert bands["INDICATED"] == {"host_rows": 1, "probe_targets": 1}
-    assert bands["NONE"] == {"host_rows": 9, "probe_targets": 10}
+    assert bands["CONFIRMED"] == {"host_rows": 12, "probe_targets": 12, "any_port_hosts": 12}
+    assert bands["PROBABLE"] == {"host_rows": 1, "probe_targets": 1, "any_port_hosts": 1}
+    assert bands["INDICATED"] == {"host_rows": 1, "probe_targets": 1, "any_port_hosts": 1}
+    # D67: multi.example rolls up to CONFIRMED (its strongest port, :443) but
+    # also owns a :8080 port whose OWN state is NONE - so NONE's host_rows
+    # (the rollup) is 9 while its any_port_hosts (any port landing here) is
+    # 10. This is the exact shape the real census shows on a much bigger
+    # scale (D67's own worked example): host_rows and probe_targets are two
+    # different classes at two different grains, and any_port_hosts is what
+    # explains the gap.
+    assert bands["NONE"] == {"host_rows": 9, "probe_targets": 10, "any_port_hosts": 10}
     assert sum(b["host_rows"] for b in bands.values()) == header["host_rows"]
     assert sum(b["probe_targets"] for b in bands.values()) == header["probe_targets"]
+    # any_port_hosts is NOT a partition - multi.example is legitimately
+    # counted once under CONFIRMED and once under NONE, so the sum can (and
+    # here does) exceed the host_rows total.
+    assert sum(b["any_port_hosts"] for b in bands.values()) > header["host_rows"]
 
 
 def test_confidence_host_rows_would_double_count_at_the_port_grain(conn):
@@ -192,16 +203,65 @@ def test_confidence_bands_raise_named_error_on_injected_mismatch(conn):
     assert "mcp_confidence" in str(excinfo.value)
 
 
+# --- D67: host_rows and probe_targets are two classes, two grains, never one --
+
+def test_band_html_never_reads_as_one_population(conn):
+    # The pre-D67 shape was '{h} hosts <small>/ {t} probe targets</small>' -
+    # which reads as one count split two ways. That pattern must be gone
+    # from EVERY band this module renders, not just the one the story's own
+    # worked example (NONE, the multi.example fixture) names - AC2 forbids a
+    # fix that only relabels the band with the mismatch.
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    for band_name, band in bands.items():
+        html = funnel._band_html(band_name, band)
+        assert re.search(r"hosts\s*<small>/\s*[\d,]+\s*probe targets", html) is None
+        assert "host grain" in html
+        assert "port grain" in html
+        assert "not a subset" in html
+
+
+def test_band_html_surfaces_any_port_hosts_only_when_it_differs_from_the_rollup(conn):
+    # NONE: multi.example rolls up to CONFIRMED (its strongest port, :443)
+    # but also owns a :8080 port whose own state is NONE - so NONE's
+    # host_rows (9, the rollup) undercounts "hosts with a port here at all"
+    # (10). The label must name the gap.
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    none_html = funnel._band_html("No confidence", bands["NONE"])
+    assert bands["NONE"]["host_rows"] != bands["NONE"]["any_port_hosts"]
+    assert "10" in none_html and "any port here" in none_html
+
+    # CONFIRMED: host_rows == any_port_hosts in this fixture (no CONFIRMED
+    # host owns a second, non-CONFIRMED port) - the redundant clause must
+    # not appear when there is nothing to distinguish.
+    confirmed_html = funnel._band_html("Confirmed", bands["CONFIRMED"])
+    assert bands["CONFIRMED"]["host_rows"] == bands["CONFIRMED"]["any_port_hosts"]
+    assert "any port here" not in confirmed_html
+
+
+def test_render_body_has_no_impossible_band_reading(conn):
+    # End-to-end: the full funnel page never lets a band's host figure and
+    # target figure sit next to each other as one unqualified population.
+    body = funnel.render_body(conn)
+    assert re.search(r"[\d,]+\s*hosts\s*<small>/\s*[\d,]+\s*probe targets", body) is None
+    # Every band div carries both grain words - not just one relabelled band.
+    band_divs = re.findall(r'<div class="band">.*?</div></div>', body, re.DOTALL)
+    assert len(band_divs) == len(funnel._CONFIDENCE_ORDER) + len(funnel._ACCESS_ORDER)
+    for div in band_divs:
+        assert "host grain" in div and "port grain" in div
+
+
 # --- access: a separate axis over the MCP-positive subset ---------------------
 
 def test_access_bands_partition_the_mcp_positive_subset(conn):
     host_rows = conn.execute(funnel.MCP_POSITIVE_HOST_ROWS_SQL).fetchone()[0]
     targets = conn.execute(funnel.MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
     bands = funnel.access_bands(conn, host_rows, targets)
-    assert bands["OPEN"] == {"host_rows": 9, "probe_targets": 9}
-    assert bands["AUTH_GATED"] == {"host_rows": 3, "probe_targets": 3}
-    assert bands["DISABLED"] == {"host_rows": 1, "probe_targets": 1}
-    assert bands["UNREACHED"] == {"host_rows": 1, "probe_targets": 1}
+    assert bands["OPEN"] == {"host_rows": 9, "probe_targets": 9, "any_port_hosts": 9}
+    assert bands["AUTH_GATED"] == {"host_rows": 3, "probe_targets": 3, "any_port_hosts": 3}
+    assert bands["DISABLED"] == {"host_rows": 1, "probe_targets": 1, "any_port_hosts": 1}
+    assert bands["UNREACHED"] == {"host_rows": 1, "probe_targets": 1, "any_port_hosts": 1}
     assert sum(b["host_rows"] for b in bands.values()) == host_rows
     assert sum(b["probe_targets"] for b in bands.values()) == targets
 
