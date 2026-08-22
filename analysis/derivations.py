@@ -348,7 +348,17 @@ def paas_zone_by_watchlist(conn):
     censys_web 80+443 pair) was counted once per port, so e.g.
     azurewebsites.net read "218 probed / 197 present" when the name counts
     are 113 / 102. This table's own zone scope (the watchlist join) was
-    already correct; only the row-vs-name grain was wrong."""
+    already correct; only the row-vs-name grain was wrong.
+
+    D76: `open_count` used to test `mcp_state = 'MCP_OPEN'` directly, a
+    narrower population than the SAME word "Open" means on this SAME page's
+    Access band and on `/targets?access=OPEN` - both built from derive.py's
+    `access='OPEN'` axis, which is MCP_OPEN OR MCP_OPEN_UNCONFIRMED. Six
+    watchlist zones disagreed on the real census (koyeb.app read 0 under a
+    caveat saying a zero means nobody looked, when the census had in fact
+    found an MCP_OPEN_UNCONFIRMED host there). Now reads the stored `access`
+    column so this table's "Open" is the identical population, at the
+    identical host-name grain, as everywhere else this page uses the word."""
     watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
     query = f"""
 WITH watchlist(zone) AS (VALUES {watchlist_values}),
@@ -356,7 +366,7 @@ per_zone AS (
     SELECT paas_zone AS zone,
            count(DISTINCT host) AS probed,
            count(DISTINCT CASE WHEN mcp_confidence <> 'NONE' THEN host END) AS mcp_present,
-           count(DISTINCT CASE WHEN mcp_state = 'MCP_OPEN' THEN host END) AS open_count
+           count(DISTINCT CASE WHEN access = 'OPEN' THEN host END) AS open_count
     FROM inventory_derived
     WHERE paas_zone IS NOT NULL
     GROUP BY paas_zone

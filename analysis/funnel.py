@@ -856,7 +856,10 @@ _PAAS_ZONE_MEANING = (
 _PAAS_ZONE_CAVEAT = (
     "<b>A zero here means this census never looked</b>, not that the zone is empty. "
     "Zones are always rendered even at zero, because a zone missing from a table reads "
-    "as \"checked, clean\"."
+    "as \"checked, clean\". Every column here is counted by distinct host name (host "
+    "grain, not probe targets), and \"Open\" is the same access='OPEN' population as the "
+    "Access band above and <code>/targets?access=OPEN</code> — MCP_OPEN or "
+    "MCP_OPEN_UNCONFIRMED, never MCP_OPEN alone."
 )
 _PAAS_ZONE_HEADERS = ["Zone", "Probed", "MCP present", "Open", "Seen by"]
 

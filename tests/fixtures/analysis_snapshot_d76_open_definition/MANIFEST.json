@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D76 PaaS-zone watchlist open-definition mismatch",
+  "seed": {
+    "source_counts": {
+      "shodan": 7
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 7
+  },
+  "snapshot": "analysis_snapshot_d76_open_definition",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-23",
+  "why": "Synthetic fixture for D76's PaaS-zone watchlist Open-column definition fix - one MCP_OPEN_UNCONFIRMED host per disagreeing zone, plus one plain-MCP_OPEN control zone."
+}

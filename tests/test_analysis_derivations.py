@@ -299,6 +299,36 @@ def test_paas_zone_mcp_present_by_arm_applies_the_watchlist_filter(d48_conn):
     assert rows == [("shodan", 3, 2)]
 
 
+FIXTURE_D76_OPEN_DEFINITION = os.path.join(HERE, "fixtures", "analysis_snapshot_d76_open_definition")
+
+
+def test_paas_zone_open_count_matches_access_open_not_just_mcp_open(tmp_path):
+    # D76: open_count used to require mcp_state='MCP_OPEN' directly, a
+    # narrower population than access='OPEN' (MCP_OPEN OR
+    # MCP_OPEN_UNCONFIRMED). Each of these six zones carries exactly one
+    # MCP_OPEN_UNCONFIRMED host and zero plain-MCP_OPEN hosts - open_count
+    # must still read 1, not 0.
+    path = str(tmp_path / "d76.sqlite")
+    load.load_snapshot(FIXTURE_D76_OPEN_DEFINITION, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        derive.ensure_view(conn)
+        conn.commit()
+        rows = {row[0]: row[1:] for row in derivations.paas_zone_by_watchlist(conn).rows}
+        for zone in (
+            "koyeb.app", "workers.dev", "up.railway.app",
+            "fly.dev", "zeabur.app", "azurecontainerapps.io",
+        ):
+            _probed, _mcp_present, open_count, _seen_by = rows[zone]
+            assert open_count == 1, zone
+        # the plain-MCP_OPEN control zone must still count as open too.
+        _probed, _mcp_present, open_count, _seen_by = rows["netlify.app"]
+        assert open_count == 1
+    finally:
+        conn.close()
+
+
 def test_paas_zone_watchlist_total_is_independent_of_the_by_zone_breakdown(d48_conn):
     # D48 requirement 5: the two queries are written separately (one is a
     # single aggregate, the other a per-zone GROUP BY) so they can actually

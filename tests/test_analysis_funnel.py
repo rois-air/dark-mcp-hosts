@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-from analysis import derivations, funnel, inventory, load, runs, sql
+from analysis import classify, derivations, funnel, inventory, load, runs, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_D12_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d12_a")
@@ -25,6 +25,7 @@ FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
 FIXTURE_D22 = os.path.join(HERE, "fixtures", "analysis_snapshot_d22_extra")
 FIXTURE_RUN1 = os.path.join(HERE, "fixtures", "analysis_snapshot_3")
 FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
+FIXTURE_D76_OPEN_DEFINITION = os.path.join(HERE, "fixtures", "analysis_snapshot_d76_open_definition")
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
 
 
@@ -1209,3 +1210,65 @@ def test_evidence_tier_heading_states_both_the_count_and_the_cause_over_http(db_
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D76: the PaaS "Open" column must agree with the page's own access axis --
+
+def _paas_zone_open_cell(funnel_body, zone):
+    section = funnel_body.split('id="paas-zone-watchlist"')[1].split("</table>", 1)[0]
+    row = re.search(
+        rf'<td class="mono">{re.escape(zone)}</td>'
+        r'<td class="n">[\d,]+</td><td class="n">[\d,]+</td><td class="n">([\d,]+)</td>',
+        section,
+    )
+    assert row, f"{zone!r} row not found in the rendered zone table"
+    return int(row.group(1).replace(",", ""))
+
+
+def _targets_host_row_total(targets_body):
+    row = re.search(r'([\d,]+) host rows? under the active filter', targets_body)
+    assert row, targets_body
+    return int(row.group(1).replace(",", ""))
+
+
+def test_paas_zone_open_column_matches_the_access_axis_over_http():
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel and /targets
+    # routes rather than calling render_body()/derivations functions
+    # in-process - the claim this story fixes is about what a reader sees on
+    # ONE page cross-checking a number against a filter on ANOTHER page.
+    #
+    # The fixture puts one MCP_OPEN_UNCONFIRMED host (never a plain
+    # MCP_OPEN one) on each of koyeb.app, workers.dev, up.railway.app,
+    # fly.dev, zeabur.app and azurecontainerapps.io - the six zones the real
+    # census disagreed on - plus a plain-MCP_OPEN control host on
+    # netlify.app. Before D76's fix (open_count tested `mcp_state =
+    # 'MCP_OPEN'` only) this test fails on exactly those six zones: their
+    # funnel cell reads 0 while /targets?access=OPEN already reads 1,
+    # because access='OPEN' is MCP_OPEN OR MCP_OPEN_UNCONFIRMED
+    # (derive.py's OPEN_STATES). Every other watchlist zone is either the
+    # netlify.app control (both definitions already agree: 1) or unprobed
+    # (0 vs 0) - neither can mismatch, so this fixture can only ever fail on
+    # those six.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "d76.sqlite")
+        load.load_snapshot(FIXTURE_D76_OPEN_DEFINITION, db_path)
+        srv = _running_server(db_path)
+        try:
+            status, funnel_body = _get(srv, "/funnel")
+            assert status == 200
+            mismatched = []
+            for zone in sorted(classify.ZONE_WATCHLIST):
+                funnel_open = _paas_zone_open_cell(funnel_body, zone)
+                status, targets_body = _get(srv, f"/targets?paas_zone={zone}&access=OPEN")
+                assert status == 200
+                targets_open = _targets_host_row_total(targets_body)
+                if funnel_open != targets_open:
+                    mismatched.append(zone)
+            assert not mismatched, (
+                f"funnel Open cell disagrees with /targets?access=OPEN for: {mismatched}"
+            )
+        finally:
+            srv.shutdown()
+            srv.server_close()
