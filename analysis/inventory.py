@@ -45,6 +45,10 @@ them on a writable connection:
   `inventory` table, not worth its own copy) - the IP-literal rows excluded
   from `inventory_host`, each carrying `exclusion_reason` so the exclusion
   is retrievable rather than silent.
+- `target_path_probe_counts` (TABLE, D50) - one row per (target_id, snapshot)
+  carrying the DISTINCT path count `captures` actually recorded for it, so
+  a render-path derivation that needs "how many paths were probed on this
+  target" can join this small table instead of scanning `captures` itself.
 
 Nothing here computes a rate - counts only, per CLAUDE.md/DASHBOARD.md.
 stdlib sqlite3 only; no network, no file I/O beyond the connection given.
@@ -202,11 +206,23 @@ SEEDLESS_STATE_TABLE_SQL = (
     "WHERE s.target_id IS NULL"
 )
 
+# D50: how many DISTINCT paths `captures` actually records for each
+# (target_id, snapshot) pair - materialised at load time for the same
+# reason `seedless_state` is (funnel.py's render path is guarded against
+# `FROM captures`/`JOIN captures` appearing in ANY statement it issues -
+# D18/D34's own base-table-scan guard - so the one join against `captures`
+# this needs happens here, once, never at render time).
+TARGET_PATH_PROBE_COUNTS_TABLE_SQL = (
+    "CREATE TABLE target_path_probe_counts AS "
+    "SELECT target_id, snapshot, count(DISTINCT path) AS paths_probed "
+    "FROM captures GROUP BY target_id, snapshot"
+)
+
 # The three materialised tables, and the throwaway view each is built from -
 # same order both ways (drop derived-on-inventory before inventory itself;
 # rebuild inventory first so the other two see its fresh rows).
 _TABLES = ("inventory_host", "inventory_ip_host", "inventory")
-_ALL_NAMES = ("inventory_excluded_ip", "seedless_state") + _TABLES
+_ALL_NAMES = ("inventory_excluded_ip", "seedless_state", "target_path_probe_counts") + _TABLES
 _BUILD_VIEWS = (
     _INVENTORY_RECURSIVE_VIEW, _INVENTORY_HOST_RECURSIVE_VIEW, _INVENTORY_IP_HOST_RECURSIVE_VIEW,
 )
@@ -250,6 +266,7 @@ def ensure_views(conn):
 
     conn.execute(INVENTORY_EXCLUDED_IP_VIEW_SQL)
     conn.execute(SEEDLESS_STATE_TABLE_SQL)
+    conn.execute(TARGET_PATH_PROBE_COUNTS_TABLE_SQL)
     assert_snapshots_seen(conn)
 
 

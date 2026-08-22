@@ -765,13 +765,33 @@ _EVIDENCE_HEADERS = ["What the source actually saw", "Tier", "Targets"]
 _EVIDENCE_TIER_PILL = {"low": "m", "medium": "g", "high": "r", "untiered": ""}
 
 
-# T15's own trimmed probe path list (PRIMARY_PATHS in
-# darkhosts/stages/s2_probe.py) has six entries - not imported (that stage
-# pulls in the full MCP-Scanner bridge + httpx, a dependency weight this
-# read-only layer has no reason to carry for one integer), but named here
-# the way an RFC number is: a fixed engineering fact about the pipeline,
-# never a census measurement that could drift with the loaded snapshot set.
-_PRIMARY_PATH_COUNT = "six"
+# D50: the previous version named the probe's path-list length ("six") as
+# "a fixed engineering fact about the pipeline, never a census measurement
+# that could drift" - measured over the real residue cohort, only 116 of
+# 135 targets actually had six distinct paths probed (14 had fewer, 5 had
+# more), and diff.py's own /runs caveat already says the opposite: the
+# prober's lane width CAN change between code commits. A number this layer
+# can measure from `captures` is never defended as a constant; it is
+# measured, every render, over whichever cohort is actually loaded.
+def _residue_path_distribution_sentence(rows):
+    """rows: [(paths_probed, targets), ...] from
+    derivations.residue_path_count_distribution, sorted by paths_probed.
+    Names the MODE (the most common paths-probed value) and, only if they
+    exist, how many targets fell short of it and how many exceeded it -
+    never a single literal, so a cohort where every target probed the same
+    number of paths renders one clause instead of a vacuous "0 had fewer"."""
+    mode_paths, mode_targets = max(rows, key=lambda r: r[1])
+    fewer = [(p, n) for p, n in rows if p < mode_paths]
+    more = [(p, n) for p, n in rows if p > mode_paths]
+    sentence = f"{mode_targets:,} of them had exactly {mode_paths:,} distinct paths probed"
+    clauses = []
+    if fewer:
+        clauses.append(f"{sum(n for _p, n in fewer):,} had fewer (as few as {min(p for p, _n in fewer):,})")
+    if more:
+        clauses.append(f"{sum(n for _p, n in more):,} had more (up to {max(p for p, _n in more):,})")
+    if clauses:
+        sentence += " - " + ", and ".join(clauses)
+    return sentence
 
 
 def _paas_zone_progression_html(rows):
@@ -873,14 +893,23 @@ def _evidence_tier_card_html(conn):
 
     followups = [f"How come {total:,} NOT_MCP_UNVERIFIED appear in the seed in the first place?"]
     caveat = None
+    path_distribution_query_html = ""
     if high_targets:
+        distribution_card = derivations.residue_path_count_distribution(conn)
+        path_distribution = distribution_card.rows
+        _assert_sum("residue path distribution", sum(n for _p, n in path_distribution), high_targets)
+        path_distribution_query_html = (
+            "<details><summary>show the path-distribution query</summary><pre>"
+            f"{_e(distribution_card.sql)}</pre></details>"
+        )
         caveat = (
             f"<b>The residue is the finding.</b> {high_targets:,} targets carry the "
             f"strongest possible seed evidence and all {high_targets:,} answered "
-            f"HTTP — alive, located by a scanner, {_PRIMARY_PATH_COUNT} paths probed, "
-            "nothing found. The seed carries this evidence in "
+            f"HTTP — alive, located by a scanner. "
+            f"{_residue_path_distribution_sentence(path_distribution)}, nothing found. "
+            "The seed carries this evidence in "
             "<code>meta.censys_mcp_endpoint</code>, so the next question is whether "
-            "the path the source knew was among the paths we tried."
+            "the path the source knew was among the paths we tried on each one."
         )
         followups.append(
             f"For the {high_targets:,} high-evidence misses, was the endpoint path "
@@ -903,6 +932,7 @@ def _evidence_tier_card_html(conn):
         partition=cards.PartitionSpec(column="targets", expected_total=total, label="Highest tier per target"),
         caveat=caveat,
         details_note=details_note,
+        extra_html=path_distribution_query_html,
         followups=followups,
         anchor="evidence-tiers",
     )

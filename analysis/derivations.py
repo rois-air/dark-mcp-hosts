@@ -183,6 +183,56 @@ WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
     return conn.execute(query).fetchone()[0]
 
 
+def residue_path_count_distribution(conn):
+    """D50: how many DISTINCT paths `captures` actually records for the
+    winning observation of each 'high' evidence-tier NOT_MCP_UNVERIFIED
+    target - funnel.py's residue caveat used to name this as a fixed
+    literal ("six paths probed") defended as "a fixed engineering fact
+    about the pipeline, never a census measurement that could drift";
+    measured over the real cohort only 116 of 135 targets actually had six,
+    14 had fewer and 5 had more, and diff.py's own /runs caveat already
+    says the prober's lane width CAN change between code commits. This
+    query measures it fresh from `captures` every render instead.
+
+    `high_targets` is re-derived here (not passed in) via the same
+    raw_evidence/classified shape `evidence_tier_by_target` uses, so this
+    function is independently queryable via D05/`sql.py` on its own - one
+    row per target_id, joined to `target_path_probe_counts` (inventory.py's own
+    materialised per-target distinct-path count, built once at load time)
+    by that target's OWN winning (target_id, snapshot) pair from
+    `inventory` - never `captures` itself, which D18/D34's guard forbids
+    any funnel.py render-path statement from scanning directly."""
+    query = f"""
+WITH raw_evidence AS (
+    SELECT i.target_id AS target_id,
+           json_extract(s.value,'$.evidence') AS evidence
+    FROM inventory i, json_each(i.sources) s
+    WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
+),
+classified AS (
+    SELECT target_id, {_TIER_RANK_CASE_SQL} AS tier_rank
+    FROM raw_evidence
+),
+high_targets AS (
+    SELECT target_id FROM classified GROUP BY target_id HAVING max(tier_rank) = 3
+),
+path_counts AS (
+    SELECT h.target_id AS target_id,
+           coalesce(cpc.paths_probed, 0) AS paths_probed
+    FROM high_targets h
+    JOIN inventory i ON i.target_id = h.target_id
+    LEFT JOIN target_path_probe_counts cpc
+        ON cpc.target_id = i.target_id AND cpc.snapshot = i.snapshot
+)
+SELECT paths_probed, count(*) AS targets
+FROM path_counts
+GROUP BY paths_probed
+ORDER BY paths_probed
+""".strip()
+    columns, rows = _run(conn, query)
+    return Card(columns, rows, query)
+
+
 def paas_zone_mcp_present_by_arm(conn):
     """MCP-present NAMES within the seeded PaaS zone watchlist
     (classify.ZONE_WATCHLIST - not the full 37-zone classify.PAAS_ZONES,

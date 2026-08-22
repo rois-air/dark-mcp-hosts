@@ -93,6 +93,48 @@ def test_untiered_evidence_lands_in_a_named_bucket_not_dropped(db_path):
         conn.close()
 
 
+# --- residue_path_count_distribution (D50) -----------------------------------
+
+FIXTURE_D50_RESIDUE = os.path.join(HERE, "fixtures", "analysis_snapshot_d50_residue_paths")
+
+
+def _load_d50_residue_conn(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+    conn = sqlite3.connect(db_path)
+    inventory.ensure_views(conn)
+    derive.ensure_view(conn)
+    conn.commit()
+    return conn, db_path
+
+
+def test_residue_path_count_distribution_measures_a_real_spread_not_a_constant(tmp_path):
+    # D50's own defect: the caveat used to name "six" as "a fixed
+    # engineering fact ... never a census measurement that could drift".
+    # This fixture's 5 high-tier NOT_MCP_UNVERIFIED targets carry 6/6/6/2/9
+    # distinct captured paths - a spread, never a single value - so the
+    # measurement is demonstrably not a constant.
+    conn, db_path = _load_d50_residue_conn(tmp_path)
+    try:
+        card = derivations.residue_path_count_distribution(conn)
+        assert card.columns == ["paths_probed", "targets"]
+        assert dict(card.rows) == {2: 1, 6: 3, 9: 1}
+        _assert_reproduces_via_d05(card, db_path)
+    finally:
+        conn.close()
+
+
+def test_residue_path_count_distribution_sums_to_the_high_tier_count(tmp_path):
+    conn, _db_path = _load_d50_residue_conn(tmp_path)
+    try:
+        evidence_card = derivations.evidence_tier_by_target(conn)
+        high_targets = sum(row[-1] for row in evidence_card.rows if row[-2] == "high")
+        distribution = derivations.residue_path_count_distribution(conn).rows
+        assert sum(n for _p, n in distribution) == high_targets == 5
+    finally:
+        conn.close()
+
+
 # --- domain_shape -------------------------------------------------------------
 
 def test_domain_shape_partitions_the_distinct_hostnames(conn, db_path):

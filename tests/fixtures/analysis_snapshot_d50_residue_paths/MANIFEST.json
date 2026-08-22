@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D50 residue path-count distribution",
+  "seed": {
+    "source_counts": {
+      "censys": 5
+    },
+    "sources": [
+      "censys"
+    ],
+    "targets": 5
+  },
+  "snapshot": "analysis_snapshot_d50_residue_paths",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "Synthetic fixture for D50 - five high-evidence-tier NOT_MCP_UNVERIFIED targets with varying distinct-path counts recorded in captures, so the residue caveat's claim is measured from data instead of asserted as a fixed literal."
+}

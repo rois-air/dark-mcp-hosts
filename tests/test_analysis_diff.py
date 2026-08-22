@@ -132,6 +132,33 @@ def test_render_runs_body_includes_the_diff_card(conn):
     assert "candidate for real change" in body
 
 
+# --- D50: no byte-level claim about a file this layer never reads -------------
+
+def test_diff_card_never_asserts_byte_identity_of_the_classifier(conn):
+    # D50: the prior caveat said "The classifier (s3_classify.py) is
+    # byte-identical across every loaded run" - a claim the census contains
+    # no evidence for (provenance carries 5 per-snapshot artefact checksums,
+    # no source-file hash) - while naming four DIFFERENT code_commits in
+    # the very same sentence. Replaced with what the census DOES support:
+    # a code_commit per snapshot, and a difference may be classifier,
+    # prober, or the world.
+    html = diff.render_diff_card_html(
+        conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b",
+        "1111111111111111111111111111111111111111",
+        "2222222222222222222222222222222222222222",
+    )
+    assert "byte-identical" not in html
+    assert "code_commit" in html
+    assert "classifier change, a prober" in html
+
+
+def test_diff_module_docstring_never_asserts_byte_identity_either():
+    # The same false claim also lived in diff.py's own module docstring,
+    # not just the rendered caveat - both had to be swept (D50 requirement
+    # 4: sweep every remaining prose assertion about pipeline internals).
+    assert "byte-identical" not in diff.__doc__
+
+
 # --- D32: the per-snapshot path lookup is memoised across one render --------
 
 class _CountingConnection(sqlite3.Connection):

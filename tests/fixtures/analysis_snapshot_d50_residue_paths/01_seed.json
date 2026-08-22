@@ -1,0 +1,97 @@
+[
+  {
+    "aliases": [],
+    "authority": "resid-a.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "high: censys typed endpoint_type=MCP",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "endpoint_type=MCP",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "resid-a.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "resid-b.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "high: censys typed endpoint_type=MCP",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "endpoint_type=MCP",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "resid-b.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "resid-c.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "high: censys typed endpoint_type=MCP",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "endpoint_type=MCP",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "resid-c.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "resid-d.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "high: censys typed endpoint_type=MCP",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "endpoint_type=MCP",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "resid-d.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "resid-e.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "high: censys typed endpoint_type=MCP",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "endpoint_type=MCP",
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "resid-e.example:443"
+  }
+]

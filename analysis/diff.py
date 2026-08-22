@@ -3,10 +3,16 @@
 A state difference between two runs has at least three causes and the raw
 record distinguishes none of them (DASHBOARD.md, measured on the real
 census: of 116 `NOT_MCP_UNVERIFIED -> MCP_AUTH_PROTECTED` transitions, 114
-probed a *different set of paths* in the two runs). `s3_classify.py` is
-byte-identical across every loaded run, but `s2_probe.py`'s lane width has
-changed between runs, which changes whether a probe *lands* at all - so an
-ungated diff table would publish measurement artefacts as findings.
+probed a *different set of paths* in the two runs). The census contains no
+byte-level evidence about `s3_classify.py` at all - `provenance` holds five
+per-snapshot artefact checksums (MANIFEST.json, 01_seed.json,
+02_captures.jsonl, 03_state.json, 04_verdicts.json) and no source-file hash
+- so D50 removed the prior claim that the classifier is unchanged across
+every loaded run; what the census DOES carry is a `code_commit` per
+snapshot, and those differ, so a state difference may be a classifier
+change, a prober lane width change (`s2_probe.py`'s own path list has
+grown across code commits, changing whether a probe *lands* at all), or
+the world - this layer cannot tell which.
 
 The gate: a target enters the CHANGED bucket only if it reached HTTP in
 BOTH runs (`liveness == 'HTTP_OK'`) AND at least one probed path is common
@@ -225,12 +231,13 @@ def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None, pa
         f'<tfoot><tr><td>Seen in both runs, state differs</td><td class="n">{_n(total)}</td><td></td></tr></tfoot>'
         "</table>"
         '<div class="caveat"><b>A state difference here is a candidate for real change, '
-        "not a finding of one.</b> The classifier (<code>s3_classify.py</code>) is "
-        "byte-identical across every loaded run, but the prober's own lane width can "
-        f"change between code commits — {_e(snap_a)} ran <code>{commit_a_txt}</code>, "
-        f"{_e(snap_b)} ran <code>{commit_b_txt}</code> — which changes whether a probe "
-        "<em>lands</em>, not whether the world changed. Ungated, this table would "
-        "publish measurement artefacts as findings.</div>"
+        "not a finding of one.</b> This census carries no byte-level evidence about "
+        "<code>s3_classify.py</code> — only a <code>code_commit</code> per snapshot, and "
+        f"{_e(snap_a)} ran <code>{commit_a_txt}</code> while {_e(snap_b)} ran "
+        f"<code>{commit_b_txt}</code>. A difference between different commits may be a "
+        "classifier change, a prober lane-width change (which changes whether a probe "
+        "<em>lands</em> at all), or the world — this layer cannot tell which. Ungated, "
+        "this table would publish measurement artefacts as findings.</div>"
         "<details><summary>show the query</summary><pre>"
         f"{_e(DIFF_TARGETS_SQL)}</pre></details>"
     )

@@ -5,15 +5,19 @@ Fully offline: every fixture is committed under tests/fixtures/. No network,
 no live DB, no `claude` subprocess.
 """
 import html
+import http.client
 import os
 import re
 import sqlite3
+import threading
 
 import pytest
 
 from analysis import derivations, funnel, inventory, load, runs, sql
 
 HERE = os.path.dirname(__file__)
+FIXTURE_D12_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d12_a")
+FIXTURE_D12_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d12_b")
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
 FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_D09 = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
@@ -755,3 +759,168 @@ def test_rendering_the_funnel_twice_issues_no_base_table_scans_either_time(conn)
             assert f"FROM {table}" not in sql and f"JOIN {table}" not in sql, (
                 f"render_body issued a base-table scan against {table!r}: {sql}"
             )
+
+
+# --- D50: the residue caveat measures its own cohort, never asserts a constant --
+
+FIXTURE_D50_RESIDUE = os.path.join(HERE, "fixtures", "analysis_snapshot_d50_residue_paths")
+
+
+def test_primary_path_count_literal_is_gone():
+    # D50's own defect: funnel.py named the probe's path-list length as
+    # "a fixed engineering fact about the pipeline, never a census
+    # measurement that could drift" - removed outright, not just unused.
+    assert not hasattr(funnel, "_PRIMARY_PATH_COUNT")
+
+
+def test_residue_caveat_reports_the_measured_distribution_not_a_constant(tmp_path):
+    db_path = str(tmp_path / "d50.sqlite")
+    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        distribution = derivations.residue_path_count_distribution(conn).rows
+        assert dict(distribution) == {2: 1, 6: 3, 9: 1}
+
+        body = funnel.render_body(conn)
+        section = body.split('id="evidence-tiers"')[1].split("</div>", 1)[0]
+        # the mode (6, held by 3 targets) is named, plus both the fewer and
+        # the more clause - never a single bare literal.
+        assert "3 of them had exactly 6 distinct paths probed" in section
+        assert "1 had fewer (as few as 2)" in section
+        assert "1 had more (up to 9)" in section
+    finally:
+        conn.close()
+
+
+def test_residue_caveat_never_hardcodes_six_paths(tmp_path):
+    # A cohort whose real distribution is NOT six-dominant must never fall
+    # back to the old literal - this fixture's mode is 6 but with a genuine
+    # spread either side, so a hardcoded "six paths probed" phrase (with no
+    # spread reported) would pass this fixture undetected were it still
+    # present; assert the spread clauses are what actually carries the
+    # claim, not a bare "6 paths probed" sentence.
+    db_path = str(tmp_path / "d50b.sqlite")
+    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        body = funnel.render_body(conn)
+        section = body.split('id="evidence-tiers"')[1].split("</div>", 1)[0]
+        assert "six paths probed" not in section
+    finally:
+        conn.close()
+
+
+def test_residue_path_distribution_query_is_shown_and_reproduces_via_d05(tmp_path):
+    db_path = str(tmp_path / "d50c.sqlite")
+    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        distribution_card = derivations.residue_path_count_distribution(conn)
+        body = funnel.render_body(conn)
+        sql_blocks = [html.unescape(s) for s in _extract_sql_blocks(body)]
+        assert distribution_card.sql in sql_blocks
+
+        result = sql.run_sql(distribution_card.sql, db_path=db_path)
+        assert result.columns == distribution_card.columns
+        assert list(result.rows) == list(distribution_card.rows)
+    finally:
+        conn.close()
+
+
+def test_residue_caveat_absent_when_no_high_tier_targets(conn):
+    # The registry+web+d09+extra fixture set's own high-tier cohort is
+    # small (multisrc-notmcp.example.net) but non-empty - this asserts the
+    # opposite branch still renders no caveat/path-distribution query at
+    # all when there genuinely are none, on an isolated single fixture.
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path_none = os.path.join(tmp, "none.sqlite")
+        load.load_snapshot(FIXTURE_D09, db_path_none)
+        c = sqlite3.connect(db_path_none)
+        try:
+            evidence_card = derivations.evidence_tier_by_target(c)
+            high_targets = sum(row[-1] for row in evidence_card.rows if row[-2] == "high")
+            assert high_targets == 0  # 203.0.113.9 is MCP_OPEN, not NOT_MCP_UNVERIFIED
+            body = funnel.render_body(c)
+            section = body.split('id="evidence-tiers"')[1].split("<details>", 1)[0]
+            assert "residue is the finding" not in section
+            assert "show the path-distribution query" not in body
+        finally:
+            c.close()
+
+
+def test_diff_and_funnel_agree_that_prober_lane_width_can_change():
+    # D50 requirement 3: the two screens' statements about the prober must
+    # not contradict each other. The prior version had funnel.py DEFEND the
+    # probe's path-list length as a fixed, undriftable engineering fact
+    # (`_PRIMARY_PATH_COUNT`, now removed - see
+    # test_primary_path_count_literal_is_gone) while diff.py's own /runs
+    # caveat already said the opposite: "the prober's own lane width can
+    # change between code commits". Neither module claims byte-identity of
+    # any source file any more, and diff.py's lane-width claim stands
+    # unopposed.
+    import inspect
+
+    from analysis import diff
+    funnel_source = inspect.getsource(funnel)
+    assert "byte-identical" not in funnel_source
+    assert "byte-identical" not in diff.__doc__
+    assert "lane width" in diff.__doc__
+
+
+# --- D50: VERIFY AGAINST THE RENDERED BYTES over HTTP ------------------------
+
+def _running_server(db_path):
+    from analysis import server
+    srv = server.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent")
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    return srv
+
+
+def _get(srv, path):
+    conn = http.client.HTTPConnection(*srv.server_address)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        return resp.status, resp.read().decode("utf-8")
+    finally:
+        conn.close()
+
+
+def test_residue_caveat_over_http_shows_the_measured_distribution(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route rather
+    # than calling render_body() in-process - the claim this story fixes was
+    # about what a reader of the actual page sees.
+    db_path = str(tmp_path / "d50_http.sqlite")
+    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        section = body.split('id="evidence-tiers"')[1].split("</div>", 1)[0]
+        assert "3 of them had exactly 6 distinct paths probed" in section
+        assert "1 had fewer (as few as 2)" in section
+        assert "1 had more (up to 9)" in section
+        assert "six paths probed" not in section
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_diff_caveat_over_http_never_asserts_byte_identity(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /runs route, where
+    # the byte-identity claim about s3_classify.py used to actually render.
+    db_path = str(tmp_path / "d12_http.sqlite")
+    for fixture in (FIXTURE_D12_A, FIXTURE_D12_B):
+        load.load_snapshot(fixture, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/runs")
+        assert status == 200
+        assert "byte-identical" not in body
+        assert "code_commit" in body
+        assert "classifier change, a prober" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
