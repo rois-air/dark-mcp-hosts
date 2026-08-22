@@ -113,6 +113,19 @@ def test_retracted_card_shows_both_verdicts_and_both_snapshots(conn):
     assert "not deleted" in html
 
 
+def test_verdict_cell_links_the_snapshot_even_when_checked_at_is_absent(conn):
+    # D46 VERIFIED_FAIL: this fixture's verdicts carry no checked_at, so the
+    # cell's "when" half fell back to a bare `_e(snapshot)` - unlinked plain
+    # text, even though the cell's own run heading right beside it *was* a
+    # link. "Every run reference on /runs is a working link" means the
+    # fallback too, not just the primary mention.
+    html = retractions.render_retracted_cards_html(conn)
+    assert '<a href="/drill?snapshot=analysis_snapshot_d33_a">analysis_snapshot_d33_a</a> ' \
+        '· <a href="/drill?snapshot=analysis_snapshot_d33_a">analysis_snapshot_d33_a</a>' in html
+    assert '<a href="/drill?snapshot=analysis_snapshot_d33_b">analysis_snapshot_d33_b</a> ' \
+        '· <a href="/drill?snapshot=analysis_snapshot_d33_b">analysis_snapshot_d33_b</a>' in html
+
+
 def test_render_never_returns_empty_string_even_with_zero_retractions(tmp_path):
     db_path = str(tmp_path / "census.sqlite")
     load.load_snapshot(FIXTURE_A, db_path)  # one snapshot alone: no pair is possible

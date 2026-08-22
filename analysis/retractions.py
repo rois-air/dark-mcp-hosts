@@ -144,7 +144,7 @@ def find_retracted_verdicts(conn):
 
 
 def _verdict_cell_html(pill_class, verdict, snapshot, checked_at):
-    when = _e(checked_at) if checked_at else _e(snapshot)
+    when = _e(checked_at) if checked_at else cards.run_link_html(snapshot)
     return (
         f'<td><span class="pill {pill_class}">{_e(verdict)}</span> '
         f'<span class="gloss">{cards.run_link_html(snapshot)} · {when}</span></td>'

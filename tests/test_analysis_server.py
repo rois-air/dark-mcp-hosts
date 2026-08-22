@@ -937,12 +937,16 @@ def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_pat
         # cells, the per-run funnel headings, the retraction card's heading
         # and verdict-cell snapshot labels, and the disagreement card's row
         # snapshot cells, alongside the one real followup link this fixture
-        # already carried. 16 verified by hand against the live route's own
+        # already carried. 18 verified by hand against the live route's own
         # bytes (printed, each a real /drill?snapshot=<loaded run> or the
-        # pre-existing followup) - not a coincidental count match.
+        # pre-existing followup) - not a coincidental count match. This
+        # fixture's verdicts carry no checked_at at all, so both verdict
+        # cells in the retraction row hit the "when" fallback - which used
+        # to print the bare, unlinked snapshot name (VERIFIED_FAIL) and now
+        # links it too, +2 over the 16 pinned before that fix.
         assert _counts(body) == {
             "h2": 1, "h3": 5, "table": 3, "tfoot": 0, "followups": 1,
-            "followup_links": 16, "strips": 0, "chips": 0, "cards": 5,
+            "followup_links": 18, "strips": 0, "chips": 0, "cards": 5,
         }
         # The two cards this fixture pair exists to exercise (D33) - proof
         # this is the live route's bytes, not a coincidental count match.
