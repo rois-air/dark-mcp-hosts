@@ -91,26 +91,40 @@ def test_composition_sums_to_the_header_where_the_old_seed_grain_did_not(tmp_pat
         runs_by_run = {r["snapshot"]: r["targets"] for r in runs.list_runs(c)}
         assert composition_by_run["analysis_snapshot_3"] == 3
         assert runs_by_run["analysis_snapshot_3"] == 4
+        # And this is exactly the number /runs now ALSO carries (D38 round
+        # 3): list_runs' own `dedup_targets` field is this run's
+        # contribution to the deduplicated union, computed by reusing
+        # funnel.composition() rather than a second copy of its SQL - so it
+        # is identical to the funnel's own figure by construction, on the
+        # very fixture pair where the raw `targets` figure (4) legitimately
+        # differs from it (3).
+        dedup_by_run = {r["snapshot"]: r["dedup_targets"] for r in runs.list_runs(c)}
+        assert dedup_by_run["analysis_snapshot_3"] == 3 == composition_by_run["analysis_snapshot_3"]
+        assert dedup_by_run["analysis_snapshot_4"] == composition_by_run["analysis_snapshot_4"]
     finally:
         c.close()
 
 
-def test_composition_matches_runs_screen_for_every_loaded_run(conn):
-    # None of this DB's loaded fixtures share a target across runs, so the
-    # deduplicated-union grain and the /runs screen's own raw `state` grain
-    # coincide for every one of them - this is the case D38's fix restores
-    # (it broke on 3 of 4 real runs when composition read `seed`, which
-    # under-counts independently of any cross-run overlap). Where a target
-    # IS shared across runs the two grains can legitimately differ - that
-    # is what the on-page note next to the strip explains, not a claim this
-    # test makes.
+def test_composition_matches_runs_dedup_contribution_for_every_loaded_run(conn):
+    # D38 round 2 found this test vacuous: it only held because the loaded
+    # fixtures happen not to share a target across runs, so it passed by
+    # fixture choice rather than by feature. Comparing against `targets`
+    # (the run's own raw `state` count) can never hold in general - it is
+    # a DIFFERENT question (what did this run probe?) from composition's
+    # (what does this run contribute to the union?) and the two only
+    # coincide by accident when there's no overlap. `dedup_targets` is the
+    # right comparison because it answers composition's own question, reused
+    # from the same query rather than recomputed - see
+    # test_composition_sums_to_the_header_where_the_old_seed_grain_did_not
+    # for the same equality proven on a fixture pair that DOES overlap,
+    # where `targets` provably disagrees but `dedup_targets` still matches.
     composition_totals = {
         (r["snapshot"], r["arm"]): r["targets"] for r in funnel.composition(conn)
     }
-    runs_totals = {
-        (r["snapshot"], r["arm"]): r["targets"] for r in runs.list_runs(conn)
+    dedup_totals = {
+        (r["snapshot"], r["arm"]): r["dedup_targets"] for r in runs.list_runs(conn)
     }
-    assert composition_totals == runs_totals
+    assert composition_totals == dedup_totals
     assert composition_totals  # non-empty: the equality above isn't vacuous
 
 

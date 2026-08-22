@@ -31,7 +31,7 @@ D01's loader already populates from MANIFEST.json, never a fresh file read.
 """
 import html as html_lib
 
-from . import cards, derivations, derive, diff, load, retractions
+from . import cards, derivations, derive, diff, funnel, load, retractions
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
@@ -84,6 +84,22 @@ def seedless_state_rows(conn):
     return counts, sum(counts.values())
 
 
+def dedup_contribution(conn):
+    """{(snapshot, arm): targets} - this run's contribution to the
+    deduplicated union: the SAME per-run figure funnel.composition() renders
+    in the composition strip under every funnel stage. D38: the funnel's
+    strip legitimately disagrees with this screen's own `state`-grain total
+    whenever a target is shared across runs (that run's raw count is bigger
+    - it counted the target too, but lost the dedup to a later observation
+    elsewhere), so the two screens cannot state the SAME number for `state`
+    vs the union. They CAN state the same number for the union itself -
+    reusing funnel.composition() rather than a second copy of its SQL means
+    this figure is identical to the funnel's by construction, never by
+    coincidence of fixture choice. A run that lost every one of its targets
+    to later observations elsewhere has no row in composition() at all."""
+    return {(r["snapshot"], r["arm"]): r["targets"] for r in funnel.composition(conn)}
+
+
 def list_runs(conn):
     """One row per loaded (snapshot, arm): its target count AT THE `state`
     GRAIN - every target this run actually probed, which is the same grain
@@ -93,18 +109,21 @@ def list_runs(conn):
     for every run measured so far - some runs resolve a redirect to a final
     host/path with no seed record of its own (see seedless_state_rows) - so
     switching grains only ever grows a run's count, never shrinks it.
-    Also carries code_commit (None if the manifest never carried one), and
+    Also carries code_commit (None if the manifest never carried one),
     per-source counts from the manifest (absence -> an empty dict, never an
-    error)."""
+    error), and dedup_targets - this run's contribution to the deduplicated
+    union (see dedup_contribution), always <= targets."""
     commits = dict(conn.execute(CODE_COMMIT_SQL).fetchall())
     source_counts = {}
     for snapshot, key, value in conn.execute(SOURCE_COUNT_SQL).fetchall():
         source_counts.setdefault(snapshot, {})[key] = int(value)
+    dedup = dedup_contribution(conn)
     return [
         {
             "snapshot": snapshot, "arm": arm, "targets": targets,
             "code_commit": commits.get(snapshot),
             "source_counts": source_counts.get(snapshot, {}),
+            "dedup_targets": dedup.get((snapshot, arm), 0),
         }
         for snapshot, arm, targets in conn.execute(RUN_LIST_SQL).fetchall()
     ]
@@ -283,9 +302,17 @@ def _per_run_funnel_html(conn, run):
         )
     else:
         sources = "no per-source breakdown recorded on this manifest"
+    dedup = run["dedup_targets"]
+    union_note = (
+        f' &middot; {_n(dedup)} in the deduplicated union'
+        if dedup == total else
+        f' &middot; {_n(dedup)} in the deduplicated union '
+        f'({_n(total - dedup)} lost to a later observation elsewhere — see /funnel)'
+    )
     return (
         '<div class="run-funnel">'
-        f'<h4>{_e(snapshot)} <span class="n">{_e(run["arm"])} &middot; {_n(total)} targets</span></h4>'
+        f'<h4>{_e(snapshot)} <span class="n">{_e(run["arm"])} &middot; {_n(total)} targets'
+        f'{union_note}</span></h4>'
         f'<p class="gloss">{sources}</p>'
         f'<div class="bands">{_mini_bands_html(confidence, _CONFIDENCE_ORDER)}</div>'
         f'<div class="bands">{_mini_bands_html(access, _ACCESS_ORDER)}</div>'

@@ -16,6 +16,12 @@ from analysis import load, server
 HERE = os.path.dirname(__file__)
 FIXTURE_DIR = os.path.join(HERE, "fixtures", "analysis_snapshot")
 FIXTURE_DIR_2 = os.path.join(HERE, "fixtures", "analysis_snapshot_2")
+# D03's own overlap fixture pair - shared.example:443 is seen by both, so
+# these two (unlike every other fixture pair in this file) actually exercise
+# cross-run overlap, which is where the funnel's deduplicated-union figure
+# and a run's own raw `state` count are provably NOT the same number.
+FIXTURE_RUN1 = os.path.join(HERE, "fixtures", "analysis_snapshot_3")
+FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 
 
 def _db_with(tmp_path, *snapshot_dirs):
@@ -773,6 +779,60 @@ def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_pat
         # this is the live route's bytes, not a coincidental count match.
         assert "retracted between analysis_snapshot_d33_a and analysis_snapshot_d33_b" in body
         assert "disagreeing verdicts within a single snapshot" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_composition_and_runs_screens_agree_on_the_dedup_contribution_over_http(tmp_path):
+    # D38 round 3: VERIFIED_FAIL found the previous fix's own regression test
+    # vacuous - it only proved equality on fixtures with no cross-run
+    # overlap, and on the real census (which does overlap) the funnel's
+    # composition strip and /runs' per-run total provably differ on 3 of 4
+    # runs. That gap is real and cannot be closed by making the two screens
+    # print the SAME number for `state` (a run's own raw probe count) - a
+    # run that loses a shared target to a later observation elsewhere
+    # legitimately probed more than it contributed to the deduplicated
+    # union. What CAN be made to agree, over real HTTP bytes, on a fixture
+    # pair engineered to overlap: each run's contribution to the
+    # deduplicated union, which /runs now prints beside its own raw count
+    # (runs.dedup_contribution reuses funnel.composition's own query rather
+    # than restating it, so the two numbers are identical by construction).
+    db_path = _db_with(tmp_path, FIXTURE_RUN1, FIXTURE_RUN2)
+    srv = _running_server(db_path)
+    try:
+        _, funnel_body = _get(srv, "/funnel")
+        _, runs_body = _get(srv, "/runs")
+        # Both COMPOSITION_SQL and RUN_LIST_SQL order by snapshot ascending,
+        # so the legend's per-run figures and /runs' per-run headings are in
+        # the SAME order - matched positionally rather than by label, since
+        # this fixture pair's snapshot ids collapse to an identical
+        # short_run_label ("sis_s host" for both), which is itself a fact
+        # worth a comment: the composition legend can't disambiguate them by
+        # label alone either, only by position/colour.
+        # D36: the identical composition strip+legend renders under all 5
+        # funnel stages, so the legend's own per-run figures repeat 5 times
+        # over the page - the first occurrence is enough to compare.
+        legend_counts = re.findall(
+            r'<em style="background:var\(--\w+\)"></em>[^<]+? ([\d,]+)</span>',
+            funnel_body,
+        )[:2]
+        dedup_counts = re.findall(
+            r'<h4>[\w.\-]+ <span class="n">.*?&middot;\s*([\d,]+)\s*in the deduplicated union',
+            runs_body,
+        )
+        assert dedup_counts  # non-empty: the equality below isn't vacuous
+        assert len(legend_counts) == len(dedup_counts) == 2
+        assert legend_counts == dedup_counts
+        # And this pair really does overlap: analysis_snapshot_3's own raw
+        # `state` count (4) is NOT the number that matched above (3) -
+        # proving the comparison isn't vacuous in the other direction either
+        # (equal only because both sides happened to be the same query with
+        # nothing to disagree about). The page says so explicitly.
+        assert (
+            "4 targets &middot; 3 in the deduplicated union "
+            "(1 lost to a later observation elsewhere — see /funnel)"
+        ) in runs_body
     finally:
         srv.shutdown()
         srv.server_close()

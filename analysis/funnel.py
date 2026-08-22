@@ -388,10 +388,12 @@ _COMPOSITION_NOTE = (
     '{total} probe targets the header above counts, split by which run\'s '
     'observation the dedup kept for each one. <b>Not a re-partition of this '
     'stage\'s own (differently-scoped) total</b>, and not always the figure '
-    'the <code>runs</code> screen prints for a given run either: a target '
-    'seen by more than one loaded run is counted here under whichever run '
-    'won the dedup, and under every run that saw it there — see '
-    '<code>/runs</code> for each run\'s own raw count.'
+    'the <code>runs</code> screen prints as that run\'s OWN raw count either: '
+    'a target seen by more than one loaded run is counted here under '
+    'whichever run won the dedup, and under every run that saw it there. '
+    '<code>/runs</code> prints both numbers for each run — its own raw '
+    'count and this same deduplicated-union figure — so the two screens '
+    'never disagree on a number without also showing why.'
 )
 
 
