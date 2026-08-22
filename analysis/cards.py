@@ -35,7 +35,9 @@ import html as html_lib
 import re
 from urllib.parse import urlencode
 
-PartitionSpec = collections.namedtuple("PartitionSpec", ["column", "expected_total", "label"])
+PartitionSpec = collections.namedtuple(
+    "PartitionSpec", ["column", "expected_total", "label", "pct_column"], defaults=[None]
+)
 
 # The previous layer's internal topic codes - meaningless without
 # RUN-2026-08-13.md (T-A .. T-J) or prd.json (T1 .. T25) open beside them -
@@ -187,7 +189,19 @@ def _render_table(card, headers, numeric_columns, gloss, partition, mono_columns
                 f"expected {partition.expected_total}"
             )
         label_colspan = max(idx, 1)
-        trailing = "".join("<td></td>" for _ in range(len(card.columns) - idx - 1))
+        pct_idx = card.columns.index(partition.pct_column) if partition.pct_column else None
+        trailing_cells = []
+        for i in range(idx + 1, len(card.columns)):
+            if i == pct_idx:
+                # D60: the arithmetic sum of the body rows' OWN rendered
+                # percentages, never a hardcoded "100%" - if rounding
+                # leaves it short of 100 (mockup's own tfoot sketch doesn't
+                # match its own rows either), that gap prints as-is.
+                pct_sum = round(sum(float(row[pct_idx].rstrip("%")) for row in card.rows), 1)
+                trailing_cells.append(f'<td class="n">{pct_sum}%</td>')
+            else:
+                trailing_cells.append("<td></td>")
+        trailing = "".join(trailing_cells)
         tfoot = (
             "<tfoot><tr>"
             f'<td colspan="{label_colspan}">{_e(partition.label)}</td>'

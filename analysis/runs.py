@@ -543,12 +543,13 @@ def _drill_state_card_html(conn, snapshot, run_total):
             f"{contrast_pct}% overall, against {top_pct_float}% here."
         )
 
-    # D57: rounding each row's own percentage independently (rather than
-    # forcing a clean 100.0 total) is D35's own decision (#5) - the mockup's
-    # hardcoded tfoot "100%" doesn't even match its own rounded rows (they
-    # sum to 99.9, not 100.0). The tfoot itself still omits a percentage
-    # total (unchanged), but the gap is now named next to the query instead
-    # of left for a reader to notice on their own.
+    # D60: reverses D35's own decision (#5) to omit the tfoot's percentage
+    # total outright - the tfoot now prints the arithmetic sum of the body
+    # rows' OWN rounded percentages (via PartitionSpec.pct_column below),
+    # never a hardcoded "100%". Rounding each row's percentage independently
+    # means that sum is not always a clean 100.0; this note names the gap
+    # next to the query rather than leaving a reader to notice the tfoot
+    # doesn't say 100% and wonder why.
     clean_total = 100.0
     pct_sum = round(sum(float(row[2].rstrip("%")) for row in card.rows), 1)
     details_note = None
@@ -566,7 +567,9 @@ def _drill_state_card_html(conn, snapshot, run_total):
         numeric_columns={"targets", "pct"},
         mono_columns={"state"},
         details_note=details_note,
-        partition=cards.PartitionSpec(column="targets", expected_total=run_total, label="Total"),
+        partition=cards.PartitionSpec(
+            column="targets", expected_total=run_total, label="Total", pct_column="pct"
+        ),
         extra_html=_further_states_details_html(conn, snapshot, DRILL_TOP_N),
         followups=[
             f"Why does {top_state} dominate {snapshot}?",

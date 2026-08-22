@@ -203,16 +203,27 @@ def test_drilldown_body_renders_code_commit_and_a_percentage_column(conn):
     assert "41.7%" in body  # 5 of 12 NOT_MCP_UNVERIFIED
 
 
-def test_drill_state_tfoot_carries_no_hardcoded_percentage_total(conn):
-    # D35: the mockup's own sketch hardcodes a tfoot "100%" that doesn't even
-    # match its own rounded per-row percentages (they sum to 99.9, not
-    # 100.0). This renderer omits a percentage-total cell entirely rather
-    # than print a literal that can drift from what the rows actually sum
-    # to - one of the two options D35 itself offers ("compute... or omit").
+def test_drill_state_tfoot_percentage_total_is_the_rows_own_arithmetic_sum(conn):
+    # D60 reverses D35's own decision (#5) to omit the tfoot's percentage
+    # cell outright: the mockup (mockup.html:464) gives the tfoot a real
+    # '% of run' total, and an empty cell there is exactly the gap D60
+    # exists to close. The cell must be the ARITHMETIC sum of the body
+    # rows' own rounded percentages, not a hardcoded "100%" - on
+    # analysis_snapshot_2 (three states, each rounds to 33.3%) that sum is
+    # 99.9, not 100.0, so a renderer that prints a tidier "100.0%" here
+    # would pass an equality check against itself but fail this one.
+    body = runs.render_drilldown_body(conn, "analysis_snapshot_2")
+    tfoot = body[body.index("<tfoot>"):body.index("</tfoot>")]
+    assert "Total" in tfoot
+    assert "99.9%" in tfoot
+    assert "100.0%" not in tfoot
+    assert "100%" not in tfoot
+
+
+def test_drill_state_tfoot_percentage_total_is_100_when_rows_round_cleanly(conn):
     body = runs.render_drilldown_body(conn, "analysis_snapshot")
     tfoot = body[body.index("<tfoot>"):body.index("</tfoot>")]
-    assert "%" not in tfoot
-    assert "Total" in tfoot
+    assert "100.0%" in tfoot
 
 
 def test_drilldown_body_renders_absent_code_commit_honestly(conn):
@@ -298,6 +309,71 @@ def test_drill_route_honors_an_explicit_snapshot_query_param(db_path):
         _, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
         assert "analysis_snapshot_2" in body
         assert "% of run" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _drill_state_table_html(body, snapshot):
+    anchor = f'id="drill-state-{snapshot}"'
+    start = body.index(anchor)
+    table_start = body.index("<table>", start)
+    table_end = body.index("</table>", table_start) + len("</table>")
+    return body[table_start:table_end]
+
+
+def test_drill_route_state_partition_has_four_columns_over_http(db_path):
+    # D60: mockup.html:456 gives the drill state partition four columns -
+    # State / Targets / % of run / Meaning - checked over the real HTTP
+    # route (not a function return value) on two different snapshots so a
+    # fixture-specific accident can't stand in for the general shape.
+    srv = _running_server(db_path)
+    try:
+        for snapshot in ("analysis_snapshot", "analysis_snapshot_2"):
+            _, body = _get(srv, f"/drill?snapshot={snapshot}")
+            table = _drill_state_table_html(body, snapshot)
+            thead = re.search(r"<thead>(.*?)</thead>", table, re.DOTALL).group(1)
+            headers = re.findall(r"<th[^>]*>(.*?)</th>", thead)
+            assert headers == ["State", "Targets", "% of run", "Meaning"]
+            tbody = re.search(r"<tbody>(.*?)</tbody>", table, re.DOTALL).group(1)
+            rows = re.findall(r"<tr>(.*?)</tr>", tbody, re.DOTALL)
+            assert rows
+            for row in rows:
+                assert len(re.findall(r"<td[^>]*>", row)) == 4
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_route_tfoot_percentage_total_over_http(db_path):
+    # D60: the tfoot's '% of run' total is the arithmetic sum of the body
+    # rows' own rendered percentages - analysis_snapshot_2's three states
+    # each round to 33.3%, summing to 99.9, never a hardcoded 100%.
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
+        table = _drill_state_table_html(body, "analysis_snapshot_2")
+        tfoot = re.search(r"<tfoot>(.*?)</tfoot>", table, re.DOTALL).group(0)
+        assert "99.9%" in tfoot
+        assert "100%" not in tfoot
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_route_collapsed_states_row_carries_its_own_expansion_cue_over_http(db_path):
+    # D60: the mockup's collapsed "N further states" row carries a cue in
+    # its OWN Meaning cell ("expand for the full partition") that the
+    # <details> below it can in fact be opened - checked on that row's own
+    # cells, not merely somewhere on the page.
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill?snapshot=analysis_snapshot")
+        table = _drill_state_table_html(body, "analysis_snapshot")
+        tbody = re.search(r"<tbody>(.*?)</tbody>", table, re.DOTALL).group(1)
+        rows = re.findall(r"<tr>(.*?)</tr>", tbody, re.DOTALL)
+        collapsed_row = next(r for r in rows if "further states" in r)
+        assert "expand for the full partition" in collapsed_row
     finally:
         srv.shutdown()
         srv.server_close()
