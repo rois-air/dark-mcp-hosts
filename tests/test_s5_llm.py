@@ -1,3 +1,5 @@
+import json
+
 from darkhosts.stages import s5_llm
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
@@ -124,6 +126,34 @@ def test_live_verdict_fn_argv_includes_claude_flags():
     assert "--model" in argv
     assert "sonnet" in argv
     assert result["priority"] == "low"
+
+
+def test_live_verdict_fn_strips_markdown_fence():
+    fenced = ('```json\n{"is_plausibly_mcp": true, "relevance_reason": "r", '
+              '"priority": "high", "one_line_verdict": "v"}\n```')
+
+    class FakeCompleted:
+        stdout = json.dumps({"result": fenced})
+
+    result = s5_llm.live_verdict_fn({"target_id": "h:443"}, run_fn=lambda argv, **kw: FakeCompleted())
+
+    assert result["priority"] == "high"
+
+
+def test_live_verdict_fn_survives_a_fence_with_no_body():
+    """A bare ``` used to raise IndexError out of the fence-stripper. IndexError
+    is not in live_verdict_fn's except tuple, so it escaped the retry and killed
+    the stage instead of degrading to one unparseable record.
+    """
+    class FakeCompleted:
+        stdout = json.dumps({"result": "```"})
+
+    try:
+        s5_llm.live_verdict_fn({"target_id": "h:443"}, run_fn=lambda argv, **kw: FakeCompleted())
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected ValueError")
 
 
 def test_llm_fields_never_replace_deterministic_fields(tmp_path):

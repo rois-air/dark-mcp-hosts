@@ -92,7 +92,15 @@ def _build_prompt(facts):
 def _parse_llm_output(stdout):
     envelope = json.loads(stdout)
     result = envelope["result"] if isinstance(envelope, dict) and "result" in envelope else envelope
-    return json.loads(result) if isinstance(result, str) else result
+    if isinstance(result, str):
+        result = result.strip()
+        if result.startswith("```"):
+            # partition, not split: a fence with no newline must fall through to
+            # json.loads and raise ValueError, which live_verdict_fn retries.
+            # IndexError is not in its except tuple and would escape the retry.
+            result = result.partition("\n")[2].rsplit("```", 1)[0]
+        result = json.loads(result)
+    return result
 
 
 def live_verdict_fn(facts, run_fn=None):
