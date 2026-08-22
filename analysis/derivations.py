@@ -466,25 +466,52 @@ WHERE by_host_dark_reason AND NOT by_resolution_status
 
 
 # D41: the funnel's Takeoverable rung's fallback when no watch/<date>.json
-# run exists yet - stage 4's own verdict, already joined into
-# `inventory_host_derived` by inventory.py, answers "how much of the
-# takeover question has RDAP actually run on" without a watcher run at all.
-# Counted at the same name-keyed host grain as funnel.header_counts' own
-# `names` denominator (`inventory_host_derived` excludes kind='ip' rows by
-# construction - see inventory.py's _host_rollup_sql), so the percentage
-# this produces divides by the exact figure the rest of the rung's siblings
-# already print, never the IP-contaminated one.
-RDAP_COVERAGE_FROM_VERDICTS_SQL = (
-    "SELECT rdap_status, count(*) FROM inventory_host_derived "
-    "WHERE rdap_status IS NOT NULL GROUP BY rdap_status"
+# run exists yet - stage 4's own verdict answers "how much of the takeover
+# question has RDAP actually run on" without a watcher run at all.
+#
+# D47 correction: this MUST be counted over `inventory` (the port grain),
+# never `inventory_host_derived`. That table keeps ONE row per host, the
+# port chosen by mcp_state STRENGTH (inventory.py's _STATE_STRENGTH_SQL) - a
+# ranking about which port answered MCP most convincingly, which has
+# nothing to do with which port RDAP actually judged. A host whose RDAP
+# verdict landed on a port that lost the rollup had that verdict silently
+# vanish (worked example: 1.x5s.in - INCONCLUSIVE on :8085, but the rollup
+# keeps :80, which carries no verdict at all). Real-census measurement: the
+# rollup undercounted coverage by 947 names (1,486 vs the true 2,433).
+#
+# A name counts as checked if ANY of its ports carries a verdict. When more
+# than one port does (rare, but see dual-verdict.example in
+# analysis_snapshot_d47_rollup), the most INFORMATIVE status wins -
+# REGISTERED/UNREGISTERED are real answers, INCONCLUSIVE is "we don't know"
+# and yields to either - rather than whichever port happens to be the
+# state-strength representative, which can just as easily carry the less
+# informative one.
+_RDAP_STRENGTH_SQL = """CASE rdap_status
+        WHEN 'REGISTERED' THEN 3
+        WHEN 'UNREGISTERED' THEN 2
+        WHEN 'INCONCLUSIVE' THEN 1
+        ELSE 0
+    END"""
+
+RDAP_COVERAGE_FROM_VERDICTS_SQL = f"""
+WITH judged AS (
+    SELECT host, rdap_status, ROW_NUMBER() OVER (
+        PARTITION BY host ORDER BY {_RDAP_STRENGTH_SQL} DESC, port
+    ) AS rn
+    FROM inventory
+    WHERE kind != 'ip' AND rdap_status IS NOT NULL
 )
+SELECT rdap_status, count(*) FROM judged WHERE rn = 1 GROUP BY rdap_status
+""".strip()
 
 
 def rdap_coverage_from_verdicts(conn):
-    """{checked, registered, unregistered, inconclusive} - `checked` is the
-    sum of the three, i.e. every name stage 4 has judged at all, regardless
-    of verdict. Reads only the already-materialised `inventory_host_derived`
-    table (D18); computes no verdict and opens no socket."""
+    """{checked, registered, unregistered, inconclusive} at the NAME grain -
+    `checked` counts every name (kind != 'ip') with an rdap_status on AT
+    LEAST ONE of its ports, over `inventory` (D47: never
+    `inventory_host_derived` - see the module-level comment above
+    RDAP_COVERAGE_FROM_VERDICTS_SQL). Reads only the already-materialised
+    `inventory` table (D18); computes no verdict and opens no socket."""
     by_status = dict(conn.execute(RDAP_COVERAGE_FROM_VERDICTS_SQL).fetchall())
     registered = by_status.get("REGISTERED", 0)
     unregistered = by_status.get("UNREGISTERED", 0)

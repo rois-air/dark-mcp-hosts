@@ -679,6 +679,45 @@ def test_checked_at_caveat_is_empty_when_every_row_is_stamped():
     assert targets._checked_at_caveat(_FakeConn()) == ""
 
 
+# --- dark reachability caveat (D47) --------------------------------------------
+
+FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
+
+
+@pytest.fixture
+def d47_conn(tmp_path):
+    db_path = str(tmp_path / "d47.sqlite")
+    load.load_snapshot(FIXTURE_D47, db_path)
+    c = sqlite3.connect(db_path)
+    yield c
+    c.close()
+
+
+def test_dark_reachability_names_the_gap_and_its_size(d47_conn):
+    # This fixture's wide-dark names (NO_DNS/DANGLING_CNAME/DEAD_A_RECORD, at
+    # the true port grain over `inventory`) are hidden-dark.example (dark on
+    # :8080, alive on the rollup's representative :443) and
+    # plain-dark.example (single port, dark, always reachable). Only the
+    # latter is visible through inventory_host_derived's host-grain rollup.
+    stats = targets._dark_reachability(d47_conn)
+    assert stats == {"wide_dark_names": 2, "reachable": 1, "hidden": 1}
+    caveat = targets._dark_reachability_caveat(d47_conn)
+    assert "1 of the funnel's 2 wide-dark names" in caveat
+    assert "other 1" in caveat
+
+
+def test_dark_reachability_caveat_appears_in_rendered_body(d47_conn):
+    body = targets.render_body(d47_conn, "", now=NOW)
+    assert "wide-dark names as dark" in body
+
+
+def test_dark_reachability_caveat_is_empty_when_every_dark_name_is_reachable(conn):
+    # The D09 fixture's dark hosts (dark1.example, dark2.example) are each
+    # single-port, so the host-grain rollup shows them dark exactly like the
+    # port grain does - no gap to name.
+    assert targets._dark_reachability_caveat(conn) == ""
+
+
 def test_no_count_anywhere_in_this_caveat_is_a_string_literal():
     # Source-level guard: the raw (unformatted) caveat template must carry
     # only format placeholders where a count goes, never a baked-in number -

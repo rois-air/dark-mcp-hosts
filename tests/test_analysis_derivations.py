@@ -281,6 +281,92 @@ def test_dark_field_disagreement_only_reads_a_hosts_own_entry(d22_conn):
     assert row[0] == '[{"host": "field-only-dark.example", "reason": "DANGLING_CNAME"}]'
 
 
+# --- rdap_coverage_from_verdicts (D47: host-grain rollup undercounted) ---------
+
+FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
+
+
+@pytest.fixture
+def d47_db_path(tmp_path):
+    path = str(tmp_path / "d47.sqlite")
+    load.load_snapshot(FIXTURE_D47, path)
+    return path
+
+
+@pytest.fixture
+def d47_conn(d47_db_path):
+    c = sqlite3.connect(d47_db_path)
+    yield c
+    c.close()
+
+
+def test_rdap_coverage_counts_a_verdict_on_a_non_representative_port(d47_conn):
+    # hidden-verdict.example: :443 (MCP_OPEN) wins inventory_host_derived's
+    # state-strength rollup and carries no verdict; the only verdict
+    # (INCONCLUSIVE) sits on :8085, which loses the rollup. The old
+    # inventory_host_derived-grain query would read this host's rdap_status
+    # as NULL and miss it entirely.
+    coverage = derivations.rdap_coverage_from_verdicts(d47_conn)
+    assert coverage == {"checked": 3, "registered": 2, "unregistered": 0, "inconclusive": 1}
+
+
+def test_rdap_coverage_picks_the_most_informative_status_across_ports(d47_conn):
+    # dual-verdict.example carries a verdict on BOTH ports - REGISTERED on
+    # the losing port (:80), UNREGISTERED on the winning one (:443). Picking
+    # "whichever port happens to carry a verdict" isn't enough here since
+    # both do; the fix must prefer the more informative REGISTERED over
+    # UNREGISTERED, not just whatever the rollup's representative port says.
+    row = d47_conn.execute(
+        "SELECT rdap_status FROM inventory WHERE host = 'dual-verdict.example' AND port = 443"
+    ).fetchone()
+    assert row[0] == "UNREGISTERED"  # the representative port's OWN status
+    coverage = derivations.rdap_coverage_from_verdicts(d47_conn)
+    assert coverage["registered"] == 2  # dual-verdict.example + plain-dark.example
+    assert coverage["unregistered"] == 0
+
+
+def test_rdap_coverage_matches_the_documented_name_grain_query(d47_conn):
+    # Requirement 1's own literal spec: count(DISTINCT host) WHERE kind<>'ip'
+    # AND rdap_status IS NOT NULL, over `inventory` - independently
+    # re-derived here rather than trusting the function's own SQL text.
+    independent = d47_conn.execute(
+        "SELECT count(DISTINCT host) FROM inventory WHERE kind != 'ip' AND rdap_status IS NOT NULL"
+    ).fetchone()[0]
+    assert derivations.rdap_coverage_from_verdicts(d47_conn)["checked"] == independent
+
+
+def test_rdap_coverage_would_have_undercounted_over_the_old_host_grain_rollup(d47_conn):
+    # Documents the actual regression: the pre-D47 query, reproduced here
+    # verbatim (never imported - it no longer exists in derivations.py),
+    # undercounts by exactly the two cases this fixture is built to show:
+    # hidden-verdict.example vanishes entirely, and dual-verdict.example's
+    # status flips from REGISTERED to UNREGISTERED.
+    old_buggy_sql = (
+        "SELECT rdap_status, count(*) FROM inventory_host_derived "
+        "WHERE rdap_status IS NOT NULL GROUP BY rdap_status"
+    )
+    old = dict(d47_conn.execute(old_buggy_sql).fetchall())
+    assert old == {"UNREGISTERED": 1, "REGISTERED": 1}  # dual-verdict, plain-dark
+    fixed = derivations.rdap_coverage_from_verdicts(d47_conn)
+    assert fixed == {"checked": 3, "registered": 2, "unregistered": 0, "inconclusive": 1}
+
+
+def test_rdap_coverage_never_counts_ip_literal_rows(d47_conn):
+    # No kind='ip' row exists in this fixture, so this pins the WHERE clause
+    # itself rather than relying on the fixture's absence of one to pass
+    # trivially: an IP-literal row with an rdap_status must still be
+    # excluded, matching header_counts' own `names` denominator (D33).
+    d47_conn.execute(
+        "INSERT INTO inventory (target_id, host, port, authority, kind, arm, snapshot, "
+        "resolution_status, liveness, mcp_state, rdap_status, sources, snapshots_seen) "
+        "VALUES ('203.0.113.5:443', '203.0.113.5', 443, '203.0.113.5', 'ip', 'shodan', "
+        "'analysis_snapshot_d47_rollup', 'ALIVE_MCP', 'HTTP_OK', 'MCP_OPEN', 'REGISTERED', "
+        "'[]', '[]')"
+    )
+    coverage = derivations.rdap_coverage_from_verdicts(d47_conn)
+    assert coverage == {"checked": 3, "registered": 2, "unregistered": 0, "inconclusive": 1}
+
+
 # --- drill_state_distribution (D21) ---------------------------------------------
 
 def test_drill_state_distribution_partitions_the_run_and_reproduces_via_d05(conn, db_path):

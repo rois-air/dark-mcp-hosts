@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D47 rollup-grain synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "shodan": 7
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 7
+  },
+  "snapshot": "analysis_snapshot_d47_rollup",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "Synthetic fixture for the RDAP-coverage/dark-population host-grain rollup defect (D47) - a verdict or dark determination on a port that loses inventory_host_derived's mcp_state-strength rollup must still be counted at the true name grain."
+}

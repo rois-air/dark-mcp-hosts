@@ -483,6 +483,28 @@ def test_fallback_coverage_denominator_is_the_name_count(conn):
     assert "of 23 names" not in body
 
 
+def test_fallback_coverage_label_names_the_any_port_grain(conn):
+    # D47: the numerator must state what it counts - a name with a verdict
+    # on ANY of its ports, never just whichever port a host-grain view
+    # happens to represent it by.
+    body = funnel.render_body(conn, watch_dir=None)
+    assert "any of its ports" in body
+
+
+def test_fallback_coverage_matches_the_independent_name_grain_query(conn):
+    # D47 acceptance #1: the rendered numerator must equal an independently
+    # re-derived name-grain count over `inventory` (the port grain), never
+    # `inventory_host_derived` (the host-grain rollup, which can hide a
+    # verdict on a port it didn't keep as the host's representative).
+    independent = conn.execute(
+        "SELECT count(DISTINCT host) FROM inventory WHERE kind != 'ip' AND rdap_status IS NOT NULL"
+    ).fetchone()[0]
+    fallback = derivations.rdap_coverage_from_verdicts(conn)
+    assert fallback["checked"] == independent
+    body = funnel.render_body(conn, watch_dir=None)
+    assert f"Coverage first: RDAP has run on {independent} of 21 names" in body
+
+
 def test_watch_present_names_both_sources(conn):
     # D41 acceptance #4: with a watch run present, the watcher's own figure
     # takes precedence over the in-snapshot verdicts fallback, but BOTH are

@@ -449,10 +449,12 @@ _TARGETS_GLOSS = (
 
 _VERDICTS_FALLBACK_CAVEAT = (
     "<b>Coverage first: RDAP has run on {checked} of {total} names — {pct}%.</b> "
-    "For {absent_pct}% of this inventory there is no registration data at all. This "
-    "reads the in-snapshot <code>verdicts</code> table directly — {registered} "
-    "REGISTERED / {unregistered} UNREGISTERED / {inconclusive} INCONCLUSIVE — because "
-    "the peer watcher has not written a run for this rung to read instead: {reason}"
+    "A name counts here if <b>any of its ports</b> carries a verdict, never just "
+    "whichever port a host-grain view happens to represent it by. For {absent_pct}% "
+    "of this inventory there is no registration data at all. This reads the "
+    "in-snapshot <code>verdicts</code> table directly — {registered} REGISTERED / "
+    "{unregistered} UNREGISTERED / {inconclusive} INCONCLUSIVE — because the peer "
+    "watcher has not written a run for this rung to read instead: {reason}"
 )
 
 
@@ -570,12 +572,15 @@ def _fallback_coverage_stage_html(conn, total_names, reason, composition_html):
     """The Takeoverable rung when no watch/<date>.json run exists yet - D41:
     the question is not unmeasured just because the watcher hasn't run.
     Stage 4's own verdict already sits in this snapshot's `verdicts` table
-    (joined into `inventory_host_derived` by inventory.py), so this rung
-    falls back to THAT coverage rather than printing "Coverage: UNKNOWN"
-    while /targets answers the same question from the same DB. `reason`
-    (one of the three watcher-absence causes) is still named, because the
-    watcher run and the in-snapshot fallback are two different sources and
-    a reader must be told which one produced the number on screen."""
+    (joined into `inventory` at the port grain by inventory.py; D47: read at
+    the NAME grain from there, never from the `inventory_host_derived`
+    roll-up, which can hide a verdict on a port it didn't keep as the
+    host's representative), so this rung falls back to THAT coverage rather
+    than printing "Coverage: UNKNOWN" while /targets answers the same
+    question from the same DB. `reason` (one of the three watcher-absence
+    causes) is still named, because the watcher run and the in-snapshot
+    fallback are two different sources and a reader must be told which one
+    produced the number on screen."""
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     checked = fallback["checked"]
     pct = round(100 * checked / total_names, 1) if total_names else 0.0

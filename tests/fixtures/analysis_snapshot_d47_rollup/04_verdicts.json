@@ -1,0 +1,66 @@
+[
+  {
+    "checked_at": "2026-08-21T00:00:00Z",
+    "host": "hidden-verdict.example",
+    "judged_host": "hidden-verdict.example",
+    "provenance": null,
+    "rdap_status": "INCONCLUSIVE",
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "hidden-verdict.example:8085",
+    "verdict": {
+      "confidence": "low",
+      "method": "NONE",
+      "platform": null,
+      "review": true,
+      "takeoverable": false
+    }
+  },
+  {
+    "checked_at": "2026-08-21T00:00:00Z",
+    "host": "dual-verdict.example",
+    "judged_host": "dual-verdict.example",
+    "provenance": null,
+    "rdap_status": "REGISTERED",
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "dual-verdict.example:80",
+    "verdict": {
+      "confidence": "low",
+      "method": "NONE",
+      "platform": null,
+      "review": false,
+      "takeoverable": true
+    }
+  },
+  {
+    "checked_at": "2026-08-21T00:00:00Z",
+    "host": "dual-verdict.example",
+    "judged_host": "dual-verdict.example",
+    "provenance": null,
+    "rdap_status": "UNREGISTERED",
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "dual-verdict.example:443",
+    "verdict": {
+      "confidence": "low",
+      "method": "NONE",
+      "platform": null,
+      "review": false,
+      "takeoverable": false
+    }
+  },
+  {
+    "checked_at": "2026-08-21T00:00:00Z",
+    "host": "plain-dark.example",
+    "judged_host": "plain-dark.example",
+    "provenance": null,
+    "rdap_status": "REGISTERED",
+    "resolution_status": "NO_DNS",
+    "target_id": "plain-dark.example:443",
+    "verdict": {
+      "confidence": "low",
+      "method": "NONE",
+      "platform": null,
+      "review": false,
+      "takeoverable": true
+    }
+  }
+]

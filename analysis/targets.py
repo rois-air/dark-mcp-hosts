@@ -464,6 +464,58 @@ def _checked_at_caveat(conn):
     return " ".join(parts)
 
 
+# D47: the wide-dark set (NO_DNS/DANGLING_CNAME/DEAD_A_RECORD - the same
+# list _TAKEOVER_CASE_SQL and retractions.py both read `resolution_status`
+# against), at its true grain over `inventory` (one row per port), against
+# how much of it this table's host-grain rollup (`inventory_host_derived`)
+# can actually show as dark. The rollup keeps ONE row per host, the port
+# picked by mcp_state STRENGTH - a ranking about which port answered MCP
+# most convincingly, with no relationship to which port is the dark one. A
+# host dark on a losing port but alive on the port that wins the rollup
+# reads live here, with no way for a Takeover filter on this table to ever
+# catch it - this is the funnel's own "dark population cannot be inspected
+# anywhere" gap.
+DARK_REACHABILITY_SQL = """
+WITH port_dark AS (
+    SELECT DISTINCT host FROM inventory
+    WHERE kind != 'ip' AND resolution_status IN ('NO_DNS', 'DANGLING_CNAME', 'DEAD_A_RECORD')
+),
+host_grain_dark AS (
+    SELECT DISTINCT host FROM inventory_host_derived
+    WHERE resolution_status IN ('NO_DNS', 'DANGLING_CNAME', 'DEAD_A_RECORD')
+)
+SELECT (SELECT count(*) FROM port_dark) AS wide_dark_names,
+       (SELECT count(*) FROM port_dark WHERE host IN (SELECT host FROM host_grain_dark)) AS reachable
+""".strip()
+
+
+def _dark_reachability(conn):
+    """{wide_dark_names, reachable, hidden} - see DARK_REACHABILITY_SQL."""
+    wide_dark_names, reachable = conn.execute(DARK_REACHABILITY_SQL).fetchone()
+    return {
+        "wide_dark_names": wide_dark_names, "reachable": reachable,
+        "hidden": wide_dark_names - reachable,
+    }
+
+
+def _dark_reachability_caveat(conn):
+    """Computed, never hardcoded (same rule D46's _checked_at_caveat/
+    _provenance_label follow), so this stays honest as the census grows.
+    Empty when every wide-dark name is reachable (a rollup with no
+    multi-port dark/alive split anywhere in it)."""
+    stats = _dark_reachability(conn)
+    if stats["hidden"] == 0:
+        return ""
+    return (
+        f"<b>This table can only show {stats['reachable']:,} of the funnel's "
+        f"{stats['wide_dark_names']:,} wide-dark names as dark.</b> The other "
+        f"{stats['hidden']:,} are dark on a port that lost this table's host-grain "
+        "rollup to a live port on the same host, so their Takeover/resolution "
+        "state here reads live instead — expand the row to see the dark port's "
+        "own resolution_status directly."
+    )
+
+
 def _distinct(conn, expr, source="inventory_host_derived"):
     rows = conn.execute(
         f"SELECT DISTINCT {expr} FROM {source} WHERE {expr} IS NOT NULL ORDER BY {expr}"
@@ -671,6 +723,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     checked_at_caveat = _checked_at_caveat(conn)
     if checked_at_caveat:
         checked_at_caveat = f'<div class="caveat">{checked_at_caveat}</div>'
+    dark_reachability_caveat = _dark_reachability_caveat(conn)
+    if dark_reachability_caveat:
+        dark_reachability_caveat = f'<div class="caveat">{dark_reachability_caveat}</div>'
     ip_summary_details = (
         "<details><summary>show the query</summary><pre>"
         f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
@@ -720,6 +775,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"{table_html}"
         f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
         f"{checked_at_caveat}"
+        f"{dark_reachability_caveat}"
         f"{ip_followups}"
         "</section>"
     )
