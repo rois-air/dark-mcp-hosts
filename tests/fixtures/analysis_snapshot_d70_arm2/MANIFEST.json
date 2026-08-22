@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D70 cross-arm PaaS-zone dedup attribution (part 2)",
+  "seed": {
+    "source_counts": {
+      "armnew": 2
+    },
+    "sources": [
+      "armnew"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d70_arm2",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-15",
+  "why": "D70 fixture (part 2 of 2): a later arm re-probes one of the older arm's hosts and finds it no longer MCP-present, plus one host of its own - see analysis_snapshot_d70_arm1 for the earlier observation this reassigns under dedup."
+}

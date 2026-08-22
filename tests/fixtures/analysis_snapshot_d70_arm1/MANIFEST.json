@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D70 cross-arm PaaS-zone dedup attribution (part 1)",
+  "seed": {
+    "source_counts": {
+      "armold": 2
+    },
+    "sources": [
+      "armold"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d70_arm1",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-05",
+  "why": "D70 fixture (part 1 of 2): the older arm's own watchlist observation, before a later arm's re-probe reassigns one of its two hosts under dedup - see analysis_snapshot_d70_arm2 for the re-probe."
+}

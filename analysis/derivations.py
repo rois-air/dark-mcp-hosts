@@ -242,18 +242,26 @@ def paas_zone_mcp_present_by_arm(conn):
     OWN first-seen snapshot, never by the metric itself - an `ORDER BY
     mcp_present ASC` guarantees an ascending read regardless of what the
     data says, which makes "the figure climbs" an unfalsifiable claim. The
-    caller decides whether the resulting sequence actually climbs."""
-    watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
-    query = f"""
-WITH watchlist(zone) AS (VALUES {watchlist_values})
-SELECT arm,
-       count(DISTINCT host) AS probed,
-       count(DISTINCT CASE WHEN mcp_confidence <> 'NONE' THEN host END) AS mcp_present
-FROM inventory_derived
-WHERE paas_zone IN (SELECT zone FROM watchlist)
-GROUP BY arm
-ORDER BY min(snapshot), arm
-""".strip()
+    caller decides whether the resulting sequence actually climbs.
+
+    D70: this used to read `inventory_derived` - the deduplicated union,
+    where "latest observation wins" reassigns a target's row to whichever
+    arm probed it LAST, not to every arm that actually observed it. Because
+    that tie-break is time-ordered and this progression's own axis is
+    time-ordered too, the bias is one-directional: the OLDEST arm loses
+    credit for any name a later arm re-probed, no matter what that later
+    probe found (ten watchlist names on the real census, all found
+    MCP-present by 2026-08-13-shodan-censys, silently reattributed to a
+    later arm this way - see analysis_snapshot_d70_arm1/2's fixture
+    docstring for a minimal reproduction). The correct source is `state`
+    directly - one row per (snapshot, target_id), no cross-snapshot dedup -
+    grouped by `arm`, so each arm is credited with exactly what it
+    observed. But D18/D34's guard forbids funnel.py's render path from
+    touching `state` (or any base table) directly, so this reads
+    `derive.py`'s `paas_zone_watchlist_by_arm`, the aggregate itself
+    materialised once at load time (the same reasoning
+    `evidence_tier_per_target` already applies), never `state`."""
+    query = "SELECT arm, probed, mcp_present FROM paas_zone_watchlist_by_arm ORDER BY first_snapshot, arm"
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)
 

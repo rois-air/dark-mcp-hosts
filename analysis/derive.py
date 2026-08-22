@@ -47,7 +47,7 @@ that one representation, never the raw column.
 stdlib sqlite3 only, no file I/O, no network - this module only ever touches
 the connection it is given.
 """
-from . import derivations, inventory
+from . import classify, derivations, inventory
 
 # --- axis 1: mcp_confidence -------------------------------------------------
 CONFIRMED_STATES = {"MCP_OPEN", "MCP_AUTH_PROTECTED", "MCP_PRESENT_DISABLED"}
@@ -375,6 +375,44 @@ FROM described WHERE rn = 1
 """
 
 
+# D70: the funnel's PaaS-zone-watchlist-by-arm progression used to read
+# `inventory_derived` - the deduplicated union, where "latest observation
+# wins" reassigns a target's row to whichever arm probed it LAST. Because
+# that tie-break is time-ordered and the progression's own axis is
+# time-ordered too, the bias is one-directional: the oldest arm silently
+# loses credit for any watchlist name a later arm re-probed, regardless of
+# what the later probe found (ten names on the real census, all genuinely
+# found MCP-present by the oldest arm, reattributed this way). The correct
+# source is `state` directly - one row per (snapshot, target_id), no
+# cross-snapshot dedup - grouped by `arm`, so each arm is credited with
+# exactly what it observed. But D18/D34's own guard forbids funnel.py's
+# render path from touching `state` (or any base table) directly, so - the
+# same reasoning `EVIDENCE_TIER_PER_TARGET_TABLE_SQL` above already applies
+# - the AGGREGATE itself is materialised once here, at load time, and
+# `derivations.paas_zone_mcp_present_by_arm` only ever reads this table.
+_PAAS_ZONE_MCP_PRESENT_STATES = CONFIRMED_STATES | PROBABLE_STATES | INDICATED_STATES
+
+
+def _paas_zone_watchlist_by_arm_table_sql():
+    states_sql = ", ".join(f"'{s}'" for s in sorted(_PAAS_ZONE_MCP_PRESENT_STATES))
+    watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
+    zone_case = derivations.paas_zone_case_sql("host")
+    return f"""
+CREATE TABLE paas_zone_watchlist_by_arm AS
+WITH watchlist(zone) AS (VALUES {watchlist_values})
+SELECT arm,
+       count(DISTINCT host) AS probed,
+       count(DISTINCT CASE WHEN mcp_state IN ({states_sql}) THEN host END) AS mcp_present,
+       min(snapshot) AS first_snapshot
+FROM state
+WHERE ({zone_case}) IN (SELECT zone FROM watchlist)
+GROUP BY arm
+""".strip()
+
+
+PAAS_ZONE_WATCHLIST_BY_ARM_TABLE_SQL = _paas_zone_watchlist_by_arm_table_sql()
+
+
 def ensure_view(conn):
     """(Re)build every `*_derived` TABLE on `conn` from the base inventory
     tables' current rows. Safe to call again after a reload - drops
@@ -387,6 +425,7 @@ def ensure_view(conn):
         inventory._drop_if_exists(conn, name)
         inventory._drop_if_exists(conn, build_name)
     inventory._drop_if_exists(conn, "evidence_tier_per_target")
+    inventory._drop_if_exists(conn, "paas_zone_watchlist_by_arm")
     for name, build_name, build_sql in _DERIVED:
         conn.execute(build_sql)
         conn.execute(f"CREATE TABLE {name} AS SELECT * FROM {build_name}")
@@ -395,6 +434,7 @@ def ensure_view(conn):
     conn.execute(
         "CREATE INDEX idx_evidence_tier_per_target_tier_rank ON evidence_tier_per_target(tier_rank)"
     )
+    conn.execute(PAAS_ZONE_WATCHLIST_BY_ARM_TABLE_SQL)
 
 
 def assert_partitions(conn):

@@ -1,0 +1,40 @@
+[
+  {
+    "aliases": [],
+    "authority": "shift.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "armold"
+      }
+    ],
+    "ssl": null,
+    "target_id": "shift.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "steady.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "armold"
+      }
+    ],
+    "ssl": null,
+    "target_id": "steady.workers.dev:443"
+  }
+]

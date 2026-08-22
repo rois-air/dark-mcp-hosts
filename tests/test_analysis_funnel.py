@@ -866,6 +866,73 @@ def test_paas_zone_meaning_fallback_is_reachable_with_a_single_loaded_arm(tmp_pa
         conn.close()
 
 
+# --- D70: by-arm progression counts each arm's OWN observation, never the
+# dedup-winning arm ----------------------------------------------------------
+
+FIXTURE_D70_ARM1 = os.path.join(HERE, "fixtures", "analysis_snapshot_d70_arm1")
+FIXTURE_D70_ARM2 = os.path.join(HERE, "fixtures", "analysis_snapshot_d70_arm2")
+
+
+def test_paas_zone_by_arm_counts_each_arms_own_observation_not_the_dedup_winner(tmp_path):
+    # D70: armold genuinely found BOTH shift.workers.dev and
+    # steady.workers.dev MCP-present (2 names). armnew later re-probes
+    # shift.workers.dev and finds it NOT MCP-present; dedup's "latest
+    # observation wins" reassigns shift.workers.dev's row to armnew, so
+    # read through `inventory_derived` armold's own watchlist count would
+    # silently drop to 1 (steady only). The fix must equal the value
+    # `count(DISTINCT host)` over `state` gives directly for armold's own
+    # snapshot - not a comparison of the fixed query against itself.
+    db_path = str(tmp_path / "d70.sqlite")
+    load.load_snapshot(FIXTURE_D70_ARM1, db_path)
+    load.load_snapshot(FIXTURE_D70_ARM2, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
+        assert progression == [("armold", 2, 2), ("armnew", 2, 1)]
+
+        mcp_present_states = (
+            "'MCP_OPEN','MCP_OPEN_UNCONFIRMED','MCP_AUTH_PROTECTED',"
+            "'MCP_PRESENT_DISABLED','MCP_ENDPOINT_PROBE_FAILED','MCP_PRESENT_UNREACHED'"
+        )
+        armold_own_observation = conn.execute(
+            f"SELECT count(DISTINCT host) FROM state WHERE arm='armold' "
+            f"AND mcp_state IN ({mcp_present_states})"
+        ).fetchone()[0]
+        assert armold_own_observation == 2
+        assert progression[0] == ("armold", 2, armold_own_observation)
+
+        # The pre-fix defect, reproduced directly: the dedup-attributed
+        # count for armold, over the SAME watchlist zone, is only 1 -
+        # shift.workers.dev's row was reassigned to armnew by dedup even
+        # though armold genuinely observed it MCP-present.
+        dedup_attributed = conn.execute(
+            "SELECT count(DISTINCT host) FROM inventory_derived "
+            "WHERE arm='armold' AND paas_zone='workers.dev' AND mcp_confidence <> 'NONE'"
+        ).fetchone()[0]
+        assert dedup_attributed == 1
+        assert dedup_attributed != armold_own_observation
+    finally:
+        conn.close()
+
+
+def test_paas_zone_heading_over_http_credits_the_arm_that_actually_observed_it(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route rather
+    # than calling render_body() in-process.
+    db_path = str(tmp_path / "d70_http.sqlite")
+    load.load_snapshot(FIXTURE_D70_ARM1, db_path)
+    load.load_snapshot(FIXTURE_D70_ARM2, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        assert "the armold arm found 2" in section
+        assert "the armold arm found 1" not in section  # the pre-fix, dedup-attributed count
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- D18: materialisation timing guard --------------------------------------
 
 _BASE_TABLES = ("captures", "state", "verdicts")
