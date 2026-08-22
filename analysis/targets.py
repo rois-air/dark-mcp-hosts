@@ -32,6 +32,12 @@ from . import cards, classify, derive, inventory
 DEFAULT_PAGE_SIZE = 50
 MIN_PAGE_SIZE = 1
 MAX_PAGE_SIZE = 200
+# D54: (page - 1) * page_size is bound into a SQLite OFFSET; sqlite3 raises
+# OverflowError once that product leaves 64-bit signed range, which a raw
+# `page=99999999999999999999` turns into an unhandled 500. No real page
+# count ever gets near this - it exists purely as a safety ceiling below
+# 2**63 / MAX_PAGE_SIZE.
+MAX_SAFE_PAGE = 10**15
 
 TAKEOVER_LABELS = {
     "takeoverable": "takeoverable",
@@ -178,8 +184,16 @@ def _apply_filters(filters, now):
 
     host_substring = filters.get("host")
     if host_substring:
-        where.append("host LIKE ?")
-        params.append(f"%{host_substring}%")
+        # D54: without ESCAPE, a user-typed '%' or '_' is a LIKE wildcard
+        # rather than a literal character (?host=%25 or ?host=_ each
+        # matched every row). Escaping the escape character itself first
+        # means a literal backslash in the search term can never be
+        # mistaken for part of an escape sequence.
+        escaped = (
+            host_substring.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        where.append("host LIKE ? ESCAPE '\\'")
+        params.append(f"%{escaped}%")
 
     domain_class = filters.get("domain_class")
     if domain_class:
@@ -557,7 +571,7 @@ def _parse_page(raw):
         page = int(raw)
     except ValueError:
         return 1, f"page {raw!r} isn't a number — showing page 1."
-    if page < 1:
+    if page < 1 or page > MAX_SAFE_PAGE:
         return 1, f"page {page} is out of range — showing page 1."
     return page, None
 
@@ -576,6 +590,30 @@ def _parse_paas_zone(raw):
     if raw in classify.PAAS_ZONES:
         return raw, None
     return "", f"{raw!r} isn't a known PaaS zone — showing all zones."
+
+
+def _validate_choice(raw, valid_values, label, fallback):
+    """D54: the general form of `_parse_paas_zone` - every enum filter must
+    reject a value outside its own known set the same way (drop the filter,
+    say so, never apply it and render a silent zero for what is actually a
+    typo). `valid_values` may be a static tuple or a set computed fresh from
+    the DB (arm/snapshot/provenance) - either way this never queries itself,
+    so it stays as cheap as the caller's own lookup."""
+    if not raw:
+        return "", None
+    if raw in valid_values:
+        return raw, None
+    return "", f"{raw!r} isn't a known {label} — showing {fallback}."
+
+
+def _validate_host(raw):
+    """D54: a NUL byte truncates a C-level LIKE pattern mid-string, so a
+    search for "a\\x00zzzzz" silently ran (and counted) the query for "a%"
+    instead - and the raw byte was echoed straight into the `value="..."`
+    attribute. Reject it outright rather than let either happen."""
+    if raw and "\x00" in raw:
+        return "", "the host search value contains a NUL byte — dropped from the filter."
+    return raw, None
 
 
 def _parse_page_size(raw, default):
