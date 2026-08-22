@@ -131,37 +131,20 @@ def evidence_tier_by_target(conn):
     multi-source targets). Evidence with no tier prefix at all (the
     censys_web aggregate marker, a registry-survey listing, ...) is its own
     explicit bucket rather than being dropped by a filter that only
-    recognised the tiered shape - the published defect this replaces."""
-    query = f"""
-WITH raw_evidence AS (
-    SELECT i.target_id AS target_id,
-           json_extract(s.value,'$.evidence') AS evidence
-    FROM inventory i, json_each(i.sources) s
-    WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
-),
-classified AS (
-    SELECT target_id, evidence, {_TIER_RANK_CASE_SQL} AS tier_rank
-    FROM raw_evidence
-),
-winning_tier AS (
-    SELECT target_id, max(tier_rank) AS tier_rank FROM classified GROUP BY target_id
-),
-described AS (
-    SELECT c.target_id AS target_id, c.tier_rank AS tier_rank,
-           {_DESCRIPTION_CASE_SQL.replace('(evidence)', '(c.evidence)')} AS description,
-           row_number() OVER (
-               PARTITION BY c.target_id
-               ORDER BY {_DESCRIPTION_CASE_SQL.replace('(evidence)', '(c.evidence)')}
-           ) AS rn
-    FROM classified c
-    JOIN winning_tier w ON w.target_id = c.target_id AND c.tier_rank = w.tier_rank
-)
-SELECT description,
-       CASE tier_rank WHEN 3 THEN 'high' WHEN 2 THEN 'medium' WHEN 1 THEN 'low' ELSE 'untiered' END AS tier,
-       count(*) AS targets
-FROM described
-WHERE rn = 1
-GROUP BY description, tier_rank
+    recognised the tiered shape - the published defect this replaces.
+
+    D57: reads `evidence_tier_per_target` (derive.py's materialised
+    winning-tier-per-target table, built once at load time) instead of
+    re-running the `json_each(sources)` fan-out over all 15,911 targets on
+    every render - measured as ~1.5s of the funnel's ~5s total, the reason
+    the page drifted back over its 4s budget after D48. The independent
+    total this card's partition checks against (`evidence_tier_target_total`
+    below) deliberately still reads `inventory` directly, not this table -
+    see derive.py's own comment for why."""
+    query = """
+SELECT description, tier, count(*) AS targets
+FROM evidence_tier_per_target
+GROUP BY description, tier, tier_rank
 ORDER BY tier_rank DESC, targets DESC
 """.strip()
     columns, rows = _run(conn, query)

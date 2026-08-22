@@ -316,6 +316,50 @@ _DERIVED = (
     ("inventory_ip_host_derived", _INVENTORY_IP_HOST_DERIVED_BUILD, INVENTORY_IP_HOST_DERIVED_VIEW_SQL),
 )
 
+# D57: `evidence_tier_by_target`/`residue_path_count_distribution` each ran
+# their own `inventory i, json_each(i.sources)` fan-out over all 15,911
+# NOT_MCP_UNVERIFIED targets on EVERY funnel render - measured as the single
+# largest cost on the page (~1.5s + ~0.6s of a ~5s render on the real
+# census), the reason the funnel drifted back over its 4s budget after D48.
+# Materialised once here, at load time, the same reasoning D50's
+# `target_path_probe_counts` already applies to `captures`. Deliberately
+# NOT read by `derivations.EVIDENCE_TIER_TARGET_TOTAL_SQL` or
+# `evidence_tier_per_source_total` - both stay reading `inventory` directly,
+# so D55's independence guarantee (the partition check must never compare a
+# query against a table built from its own rows) still holds: if this table
+# ever silently dropped a target, the partition would raise instead of
+# rendering a page that looks internally consistent.
+EVIDENCE_TIER_PER_TARGET_TABLE_SQL = f"""
+CREATE TABLE evidence_tier_per_target AS
+WITH raw_evidence AS (
+    SELECT i.target_id AS target_id,
+           json_extract(s.value,'$.evidence') AS evidence
+    FROM inventory i, json_each(i.sources) s
+    WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
+),
+classified AS (
+    SELECT target_id, evidence, {derivations._TIER_RANK_CASE_SQL} AS tier_rank
+    FROM raw_evidence
+),
+winning_tier AS (
+    SELECT target_id, max(tier_rank) AS tier_rank FROM classified GROUP BY target_id
+),
+described AS (
+    SELECT c.target_id AS target_id, c.tier_rank AS tier_rank,
+           {derivations._DESCRIPTION_CASE_SQL.replace('(evidence)', '(c.evidence)')} AS description,
+           row_number() OVER (
+               PARTITION BY c.target_id
+               ORDER BY {derivations._DESCRIPTION_CASE_SQL.replace('(evidence)', '(c.evidence)')}
+           ) AS rn
+    FROM classified c
+    JOIN winning_tier w ON w.target_id = c.target_id AND c.tier_rank = w.tier_rank
+)
+SELECT target_id, tier_rank,
+       CASE tier_rank WHEN 3 THEN 'high' WHEN 2 THEN 'medium' WHEN 1 THEN 'low' ELSE 'untiered' END AS tier,
+       description
+FROM described WHERE rn = 1
+"""
+
 
 def ensure_view(conn):
     """(Re)build every `*_derived` TABLE on `conn` from the base inventory
@@ -328,10 +372,15 @@ def ensure_view(conn):
     for name, build_name, _ in _DERIVED:
         inventory._drop_if_exists(conn, name)
         inventory._drop_if_exists(conn, build_name)
+    inventory._drop_if_exists(conn, "evidence_tier_per_target")
     for name, build_name, build_sql in _DERIVED:
         conn.execute(build_sql)
         conn.execute(f"CREATE TABLE {name} AS SELECT * FROM {build_name}")
         conn.execute(f"DROP VIEW {build_name}")
+    conn.execute(EVIDENCE_TIER_PER_TARGET_TABLE_SQL)
+    conn.execute(
+        "CREATE INDEX idx_evidence_tier_per_target_tier_rank ON evidence_tier_per_target(tier_rank)"
+    )
 
 
 def assert_partitions(conn):

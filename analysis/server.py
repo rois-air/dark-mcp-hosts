@@ -410,6 +410,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if tab is None:
                 self._send(404, "not found")
                 return
+            cache_key = self.server.cache_key(self.path)
+            cached = self.server.cached_page(cache_key)
+            if cached is not None:
+                self._send(200, cached)
+                return
             conn = self.server.get_conn()
             data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
             if tab == "targets":
@@ -433,6 +438,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
                 body = runs.render_drilldown_body(conn, snapshot, extra_html=extra, note=note)
             page = render_page(tab, render_banner(data), body)
+            self.server.store_page(cache_key, page)
             self._send(200, page)
         except Exception as exc:
             self._send_error(exc)
@@ -505,9 +511,62 @@ class DashboardServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
 
+    #: GET pages are cached until an input on disk changes; a reload of an
+    #: unchanged census must not re-run the queries. Bounded so that the
+    #: /targets filter space cannot grow it without limit.
+    PAGE_CACHE_MAX = 64
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._thread_local = threading.local()
+        self._page_cache = {}
+        self._page_cache_lock = threading.Lock()
+
+    def cache_key(self, path):
+        """Every GET route is a pure function of (path+query, DB, on-disk
+        inputs the renderers read directly). Rendering `/` costs ~5s of CPU
+        in 26 aggregate queries over a frozen 1.25GB census, so a browser
+        reload used to burn that again for a byte-identical page. Returns
+        a stamp of every one of those inputs alongside the path.
+
+        An absent path is a STAMP VALUE, not a failure: a configured watch
+        dir that does not exist is a state the funnel renders a reason for,
+        and treating it as unstampable disabled the cache outright.
+
+        ponytail: directory mtime catches snapshots/watch files being added
+        or removed, not one being edited in place. Reload the census (which
+        rewrites the DB) or restart the server if that matters."""
+        stamps = []
+        for target in (self.db_path, self.snapshots_root, self.watch_dir):
+            if target is None:
+                stamps.append("unconfigured")
+                continue
+            try:
+                st = os.stat(target)
+            except OSError:
+                stamps.append("absent")
+                continue
+            stamps.append((st.st_mtime_ns, st.st_size))
+        return (path, tuple(stamps))
+
+    def cached_page(self, key):
+        if key is None:
+            return None
+        with self._page_cache_lock:
+            return self._page_cache.get(key)
+
+    def store_page(self, key, page):
+        if key is None:
+            return
+        with self._page_cache_lock:
+            # A new stamp means every entry under the old one is dead, so
+            # drop them rather than let stale keys occupy the budget.
+            self._page_cache = {
+                k: v for k, v in self._page_cache.items() if k[1] == key[1]
+            }
+            while len(self._page_cache) >= self.PAGE_CACHE_MAX:
+                del self._page_cache[next(iter(self._page_cache))]
+            self._page_cache[key] = page
 
     def get_conn(self):
         """D44: one read-only sqlite connection per request-handling thread,

@@ -255,6 +255,11 @@ def ensure_views(conn):
     conn.execute(INVENTORY_VIEW_SQL)
     conn.execute(f"CREATE TABLE inventory AS SELECT * FROM {_INVENTORY_RECURSIVE_VIEW}")
     conn.execute(f"DROP VIEW {_INVENTORY_RECURSIVE_VIEW}")
+    # D57: every evidence-tier query below prunes `inventory` down to its
+    # NOT_MCP_UNVERIFIED rows (15,911 of 65,659 on the real census) before
+    # doing anything expensive with them - a plain table scan otherwise
+    # pays for all 65,659 rows to find that quarter.
+    conn.execute("CREATE INDEX idx_inventory_mcp_state ON inventory(mcp_state)")
 
     conn.execute(INVENTORY_HOST_VIEW_SQL)
     conn.execute(f"CREATE TABLE inventory_host AS SELECT * FROM {_INVENTORY_HOST_RECURSIVE_VIEW}")

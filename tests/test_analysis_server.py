@@ -1390,3 +1390,60 @@ def test_no_test_spawns_the_claude_binary():
             # import run` walks past an ast.Import-only scan untouched.
             imported.add(node.module.split(".")[0])
     assert "subprocess" not in imported
+
+
+def test_unchanged_get_is_served_without_touching_the_database(tmp_path):
+    """Rendering `/` costs ~5s of CPU in 26 aggregate queries over the real
+    census, so a browser reload of a frozen census must not pay it twice.
+    Proven by sabotage rather than by timing: once the page is cached, the
+    server's connection accessor is replaced with one that raises, so a
+    second identical GET can only succeed if no query ran at all."""
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path, snapshots_root=str(tmp_path))
+    try:
+        status, first = _get(srv, "/")
+        assert status == 200
+
+        sabotaged = []
+
+        def explode():
+            sabotaged.append(1)
+            raise AssertionError("cached GET must not query the database")
+
+        srv.get_conn = explode
+        status, second = _get(srv, "/")
+        assert (status, second) == (200, first)
+        assert sabotaged == []
+
+        # A different query string is a different page, not a cache hit.
+        assert _get(srv, "/targets")[0] == 500
+        assert sabotaged == [1]
+
+        # ...and a rewritten DB invalidates: the stamp changes, so the
+        # once-cached `/` is re-rendered (and here hits the sabotage).
+        os.utime(db_path, (time.time() + 5, time.time() + 5))
+        assert _get(srv, "/")[0] == 500
+        assert sabotaged == [1, 1]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_absent_watch_dir_does_not_disable_the_page_cache(tmp_path):
+    """A configured watch dir that does not exist is an ordinary state (the
+    funnel renders a reason for it), and it is the CLI default. Stamping it
+    as unstampable silently turned the cache off for every real run."""
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path, watch_dir=str(tmp_path / "no-such-watch-dir"))
+    try:
+        assert srv.cache_key("/") is not None
+        assert _get(srv, "/")[0] == 200
+
+        def explode():
+            raise AssertionError("cached GET must not query the database")
+
+        srv.get_conn = explode
+        assert _get(srv, "/")[0] == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
