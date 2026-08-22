@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from darkhosts import config
+from darkhosts import config, util_net
 from darkhosts.util_net import TokenBucket, retry_with_backoff
 
 
@@ -61,3 +61,52 @@ def test_token_bucket_spaces_out_acquisitions_on_fake_clock():
     # rate=2/sec => min interval 0.5s; first acquire is free, next two must wait
     assert len(slept) == 2
     assert all(s == pytest.approx(0.5) for s in slept)
+
+
+# ---- resolver pinning + the NXDOMAIN floor -----------------------------
+
+def test_make_resolver_pins_the_configured_nameservers():
+    """A bare Resolver() reads /etc/resolv.conf, so the census silently
+    inherited whatever the machine's network supplied and nothing recorded
+    which nameserver answered.
+    """
+    assert util_net.make_resolver().nameservers == list(config.DNS_NAMESERVERS)
+
+
+def test_make_resolver_falls_back_to_the_system_when_unset(monkeypatch):
+    monkeypatch.setattr(config, "DNS_NAMESERVERS", [])
+    # Whatever resolv.conf says - the point is only that we did not override it
+    # with an empty list, which would leave the resolver with nowhere to ask.
+    assert util_net.make_resolver().nameservers
+
+
+def test_no_nxdomain_over_a_large_sample_warns(caplog):
+    """The failure this guards is silent: a resolver that synthesises answers
+    empties the dark lane, and a run that found nothing looks exactly like a
+    clean census. Nothing else in the output tells them apart.
+    """
+    with caplog.at_level("WARNING"):
+        counts = util_net.warn_if_no_nxdomain(["OK"] * config.NXDOMAIN_FLOOR_SAMPLE)
+    assert counts == {"resolved": config.NXDOMAIN_FLOOR_SAMPLE, "nxdomain": 0}
+    assert "0 NXDOMAIN" in caplog.text
+
+
+def test_one_nxdomain_is_enough_to_stay_quiet(caplog):
+    statuses = ["OK"] * config.NXDOMAIN_FLOOR_SAMPLE + ["NXDOMAIN"]
+    with caplog.at_level("WARNING"):
+        counts = util_net.warn_if_no_nxdomain(statuses)
+    assert counts["nxdomain"] == 1
+    assert "0 NXDOMAIN" not in caplog.text
+
+
+def test_small_all_live_sample_does_not_warn(caplog):
+    """A handful of live names is a legitimate run, not evidence about DNS."""
+    with caplog.at_level("WARNING"):
+        util_net.warn_if_no_nxdomain(["OK"] * (config.NXDOMAIN_FLOOR_SAMPLE - 1))
+    assert "0 NXDOMAIN" not in caplog.text
+
+
+def test_the_floor_check_never_raises_and_accepts_a_generator():
+    # Callers pass a generator over frozen captures; consuming it twice or
+    # blowing up mid-census would cost more than the blindness it guards.
+    assert util_net.warn_if_no_nxdomain(s for s in ["OK", "NXDOMAIN", None])["nxdomain"] == 1

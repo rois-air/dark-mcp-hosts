@@ -45,7 +45,7 @@ from darkhosts.stages.s2_probe import resolve_host
 from darkhosts.adapters import is_ephemeral_tunnel
 from darkhosts.stages.s3_classify import is_ip_literal
 from darkhosts.util_io import write_stage
-from darkhosts.util_net import RegistryThrottle, TokenBucket
+from darkhosts.util_net import RegistryThrottle, TokenBucket, make_resolver, warn_if_no_nxdomain
 from freeze import rows
 
 # ponytail: DNS only, and to your own resolver - none of this reaches a target
@@ -211,8 +211,9 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
         print(f"watching {len(names)} names", file=sys.stderr)
 
     if resolver is None:
-        resolver = dns.asyncresolver.Resolver()
+        resolver = make_resolver()
     dns_by_host = await _resolve_all(list(names), resolver, progress)
+    warn_if_no_nxdomain(d.get("status") for d in dns_by_host.values())
 
     # Reuse stage 4's own filters rather than restating them - one name at a
     # time, because each is judged independently and that is the property we

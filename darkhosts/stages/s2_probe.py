@@ -89,7 +89,7 @@ import httpx
 from .. import config
 from ..mcp_scanner_bridge import load as _load_mcp_scanner
 from ..util_io import append_jsonl, read_jsonl, read_stage
-from ..util_net import TokenBucket
+from ..util_net import TokenBucket, make_resolver
 from .s3_classify import MODERN_ERROR_CODES_BY_STATUS, parse_rfc9728
 
 logger = logging.getLogger(__name__)
@@ -1312,7 +1312,7 @@ def run(input_path=None, output_path=None, contact=None, resolver=None,
                     and r.get("error"))
         }
 
-    resolver = resolver or dns.asyncresolver.Resolver()
+    resolver = resolver or make_resolver()
     # Same injected clock the DNS retries and PER_HOST_DELAY use. In production
     # sleep_fn IS asyncio.sleep, so the global rate limit is unchanged; under an
     # offline test it stops the bucket spacing requests on REAL time, which

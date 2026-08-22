@@ -1,10 +1,16 @@
-"""Networking helpers shared by every stage: retry/backoff and a throttle."""
+"""Networking helpers shared by every stage: retry/backoff, a throttle, and
+the one DNS resolver constructor."""
 import asyncio
+import logging
 from urllib.parse import urlsplit
 import random
 import time
 
+import dns.asyncresolver
+
 from . import config
+
+logger = logging.getLogger(__name__)
 
 
 def retry_with_backoff(fn, retries=None, base_delay=1.0, sleep=time.sleep):
@@ -101,3 +107,38 @@ class _BothBuckets:
         await self._global.__aexit__(exc_type, exc, tb)
         await self._endpoint.__aexit__(exc_type, exc, tb)
         return False
+
+
+def make_resolver():
+    """The one resolver constructor. Three call sites each built a bare
+    Resolver(), which meant the census inherited /etc/resolv.conf and no part of
+    the code or the output could say which nameserver actually answered - see
+    config.DNS_NAMESERVERS for why that matters.
+    """
+    resolver = dns.asyncresolver.Resolver()
+    if config.DNS_NAMESERVERS:
+        resolver.nameservers = list(config.DNS_NAMESERVERS)
+    return resolver
+
+
+def warn_if_no_nxdomain(statuses):
+    """Sanity-check the RESOLVER, not the names.
+
+    A resolver that synthesises answers makes every name resolve, so the dark
+    lane comes back empty and the run looks like a clean census that simply
+    found nothing. Nothing else in the output distinguishes those two.
+
+    Warns and returns the counts; never raises. A small all-live seed is
+    legitimate, and aborting a multi-hour census on a heuristic would cost more
+    than the blindness it guards against.
+    """
+    statuses = list(statuses)
+    nxdomain = sum(1 for s in statuses if s == "NXDOMAIN")
+    if len(statuses) >= config.NXDOMAIN_FLOOR_SAMPLE and nxdomain == 0:
+        logger.warning(
+            "resolver sanity: 0 NXDOMAIN across %d resolved names. Expected ~2%%. "
+            "A resolver that synthesises answers for nonexistent names would look "
+            "exactly like this, and every dark-lane finding in this run depends on "
+            "NXDOMAIN being reported honestly. Check DNS_NAMESERVERS (%s).",
+            len(statuses), config.DNS_NAMESERVERS or "system /etc/resolv.conf")
+    return {"resolved": len(statuses), "nxdomain": nxdomain}

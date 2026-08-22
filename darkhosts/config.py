@@ -98,6 +98,28 @@ HTTP_TIMEOUT = 10  # seconds
 # far inside polite for the server actually receiving it.
 RDAP_RATE_PER_REGISTRY = 2  # requests/sec, per registry endpoint
 
+# Pinned, so the census cannot silently inherit whatever nameserver the machine's
+# network hands it. A resolver that synthesises A records instead of answering
+# NXDOMAIN (ISP "search help", captive portals, some corporate DNS) makes every
+# dark name look alive: the dark lane empties, the run completes cleanly, and
+# "nothing is dark" becomes indistinguishable from "the resolver lied". Both
+# defaults are unfiltered and answer NXDOMAIN honestly.
+#
+# Deliberately NOT Quad9 or any filtering resolver: those return NXDOMAIN for
+# domains on a threat list, which would turn a blocklisted-but-registered MCP
+# host into a dark name and can reach RDAP_UNREGISTERED. Given the population
+# this tool scans, that is not a hypothetical.
+#
+# DARKHOSTS_DNS_NAMESERVERS="" falls back to /etc/resolv.conf for anyone who
+# needs split-horizon; the NXDOMAIN floor check below still applies.
+DNS_NAMESERVERS = [s.strip() for s in os.environ.get(
+    "DARKHOSTS_DNS_NAMESERVERS", "1.1.1.1,8.8.8.8").split(",") if s.strip()]
+
+# Below this many resolved names, "zero NXDOMAIN" is unremarkable and we stay
+# quiet. Measured base rate is 2.2% (484 of 22,506 host observations across both
+# 2026-08-22 arms), so P(zero | 500 names) is about 0.978**500 = 1.4e-5.
+NXDOMAIN_FLOOR_SAMPLE = 500
+
 # De-gate stage 4's platform lane: also judge names that STILL RESOLVE but whose
 # CNAME target matches a known platform. That is the classic subdomain takeover,
 # which host_dark_reason (NO_DNS / DANGLING_CNAME only) cannot see at all -

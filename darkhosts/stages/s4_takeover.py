@@ -34,7 +34,7 @@ from .. import config, rdap
 from ..adapters import AWS_GENERIC_SUFFIXES, is_ephemeral_tunnel, is_public_suffix
 from ..platforms import auto_confirmable, match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
-from ..util_net import RegistryThrottle, TokenBucket
+from ..util_net import RegistryThrottle, TokenBucket, make_resolver, warn_if_no_nxdomain
 from .s3_classify import host_dark_reason, is_ip_literal, target_id_for_capture
 
 # Not a full public-suffix-list lookup (that needs tldextract, which this
@@ -465,6 +465,10 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     state = read_stage(input_path)
     status_by_target = {r["target_id"]: r["resolution_status"] for r in state}
     host_dns_by_target = _load_host_dns(captures_path)
+    # Cheap guard on the thing every dark verdict rests on: that a nonexistent
+    # name is reported as nonexistent. Reads the frozen captures, costs nothing.
+    warn_if_no_nxdomain(d.get("status") for hosts in host_dns_by_target.values()
+                        for d in hosts.values())
 
     bucket = TokenBucket(config.HTTP_RATE_LIMIT)
     # A global cap cannot see concentration: .com is 39.9% of registrable
@@ -478,7 +482,7 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     # A resolver drives the NS/SOA fallback for TLDs with no RDAP service. Live
     # runs get a real one; tests inject a fake (or omit it to stay RDAP-only).
     if resolver is None and owns_client:
-        resolver = dns.asyncresolver.Resolver()
+        resolver = make_resolver()
 
     async def _main():
         verdicts = []
