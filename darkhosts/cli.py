@@ -21,6 +21,7 @@ import httpx
 
 from . import config
 from .stages import s1_seed, s2_probe, s3_classify, s4_takeover, s5_llm, s6_output
+from .rdap_cache import RdapCache
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ def _run_stage(n, contact, seed, force, resolver=None, client=None,
                takeover_client=None, verdict_fn=None, sleep_fn=None,
                rdap_bootstrap=None, timings=None, drop_honeypots=True,
                seed_crtsh=None, seed_registry=None, seed_censys=None,
-               seed_censys_web=None, seed_registry_scrape=None):
+               seed_censys_web=None, seed_registry_scrape=None, rdap_cache=None):
     timings = timings if timings is not None else {}
     if n == 1:
         s1_seed.run(input_path=seed, drop_honeypots=drop_honeypots,
@@ -96,7 +97,10 @@ def _run_stage(n, contact, seed, force, resolver=None, client=None,
     elif n == 3:
         s3_classify.run()
     elif n == 4:
-        s4_takeover.run(contact=contact, client=takeover_client, rdap_bootstrap=rdap_bootstrap)
+        s4_takeover.run(contact=contact, client=takeover_client,
+                        rdap_bootstrap=rdap_bootstrap, cache=rdap_cache)
+        if rdap_cache is not None:
+            rdap_cache.save()
     elif n == 5:
         s5_llm.run(verdict_fn=verdict_fn, force=force)
     elif n == 6:
@@ -287,6 +291,7 @@ def _execute(stages, contact, seed, force, seams, drop_honeypots=True,
             seed_crtsh=seed_crtsh, seed_registry=seed_registry,
             seed_censys=seed_censys, seed_censys_web=seed_censys_web,
             seed_registry_scrape=seed_registry_scrape,
+            rdap_cache=seams.get("rdap_cache"),
         )
         timings[f"stage_{n:02d}"] = round(time.perf_counter() - t0, 3)
     logger.info("darkhosts: completed stage(s) %s", stages)
@@ -347,7 +352,9 @@ def main(argv=None):
         )
         sys.exit(2)
     seams = {"resolver": None, "client": None, "takeover_client": None,
-             "verdict_fn": None, "sleep_fn": None, "rdap_bootstrap": None}
+             "verdict_fn": None, "sleep_fn": None, "rdap_bootstrap": None,
+             # Dry-run leaves this unset on purpose: it must not write data/.
+             "rdap_cache": RdapCache()}
     _execute(stages, contact, seed, args.force, seams, drop_honeypots=args.drop_honeypots,
              seed_crtsh=args.seed_crtsh, seed_registry=args.seed_registry,
              seed_censys=args.seed_censys, seed_censys_web=args.seed_censys_web,

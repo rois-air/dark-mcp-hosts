@@ -136,6 +136,7 @@ async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=Non
         """
         if cache is not None:
             cache.put(registrable_domain, status)
+            cache.mark_asked(registrable_domain)
         return status
 
     if bootstrap is None:

@@ -83,8 +83,22 @@ _EPHEMERAL_MARKERS = ("trycloudflare.com", "ngrok")
 # sibling project's underscored internals - these are the same values,
 # hand-copied once.
 _HOST_JUNK = {"localhost", "sni-support-required-for-valid-ssl"}
-_CLOUD_PTR_SUFFIXES = (
-    ".amazonaws.com", ".googleusercontent.com", ".vultrusercontent.com",
+
+# AWS's generic reverse-DNS / infrastructure forms ONLY -- deliberately NOT a
+# blanket ".amazonaws.com". In <apiid>.execute-api.<region>.amazonaws.com and
+# <bucket>.s3.amazonaws.com the leading label is the DEPLOYER's identifier, so
+# those are per-tenant slots and precisely the mechanism-B shape stage 4 exists
+# to find; dropping them at seed time made them invisible to the whole
+# pipeline. s4_takeover imports this tuple rather than restating it, because
+# the two lists silently drifted once already.
+AWS_GENERIC_SUFFIXES = (
+    ".compute.amazonaws.com",
+    ".compute-1.amazonaws.com",
+    ".compute.amazonaws.com.cn",
+    ".elb.amazonaws.com",
+)
+_CLOUD_PTR_SUFFIXES = AWS_GENERIC_SUFFIXES + (
+    ".googleusercontent.com", ".vultrusercontent.com",
     ".cloudapp.azure.com", ".cloud.digitalocean.com", ".your-server.de",
     ".clients.your-server.de", ".bc.googleusercontent.com",
 )
@@ -104,6 +118,20 @@ def is_ephemeral_tunnel(hostname):
     anyone owns or lets lapse - excluded from darkness/takeover verdicts."""
     h = (hostname or "").lower()
     return any(marker in h for marker in _EPHEMERAL_MARKERS)
+
+
+# A name under one of these IS a tenant slot: the "registrable domain" that a
+# last-two-labels heuristic derives from it is the PLATFORM's own name, not the
+# deployer's, so RDAP has nothing useful to say about it. ts.net is here for the
+# same reason the PaaS suffixes are - it is a public suffix, not a domain
+# anyone lets lapse.
+PUBLIC_SUFFIXES = tuple(PAAS_SUFFIXES) + (".ts.net",)
+
+
+def is_public_suffix(domain):
+    """True when `domain` is itself a public/platform suffix (workers.dev),
+    rather than a registrable name under one (foo.workers.dev)."""
+    return ("." + (domain or "").strip(".").lower()) in PUBLIC_SUFFIXES
 
 
 def paas_suffix(hostname):

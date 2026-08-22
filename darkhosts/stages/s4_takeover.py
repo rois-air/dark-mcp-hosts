@@ -31,7 +31,7 @@ import dns.asyncresolver
 import httpx
 
 from .. import config, rdap
-from ..adapters import is_ephemeral_tunnel
+from ..adapters import AWS_GENERIC_SUFFIXES, is_ephemeral_tunnel, is_public_suffix
 from ..platforms import auto_confirmable, match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import RegistryThrottle, TokenBucket
@@ -49,11 +49,7 @@ _MULTI_LABEL_SLDS = {"co", "com", "org", "net", "gov", "edu", "ac", "mil"}
 # deployer's own hostname that has gone NXDOMAIN — so the generic name must not
 # out-vote the deployer's when picking which domain to RDAP, or stage 4 checks
 # amazonaws.com (registered) and misses an abandoned customer domain.
-_PROVIDER_GENERIC_SUFFIXES = (
-    ".compute.amazonaws.com",
-    ".compute-1.amazonaws.com",
-    ".compute.amazonaws.com.cn",
-    ".elb.amazonaws.com",
+_PROVIDER_GENERIC_SUFFIXES = AWS_GENERIC_SUFFIXES + (
     ".awsglobalaccelerator.com",
     ".googleusercontent.com",
     ".linodeusercontent.com",
@@ -222,12 +218,23 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
         # third-party request to be told REGISTERED every time.
         rdap_status = rdap.NOT_APPLICABLE
     else:
-        # max_age_days=0: a dark name is the actionable population and must
-        # never be answered from cache. Staleness costs more than the request.
-        rdap_status = await rdap.lookup(
-            _registrable_domain(host), client, contact, bootstrap=rdap_bootstrap,
-            bucket=bucket, resolver=resolver, throttle=throttle, cache=cache,
-            max_age_days=0)
+        domain = _registrable_domain(host)
+        if is_public_suffix(domain):
+            # _registrable_domain is a last-two-labels heuristic, not a PSL, so
+            # foo.workers.dev reduces to workers.dev - a public suffix. Asking a
+            # registry whether a PaaS suffix is registered is a meaningless
+            # question with a dangerous failure direction: one UNREGISTERED and
+            # we would report an entire platform as buyable. The tenant slot is
+            # the real question here and the platform lane below asks it.
+            rdap_status = rdap.NOT_APPLICABLE
+        else:
+            # max_age_days=0: a dark name is the actionable population and must
+            # never be answered from a PREVIOUS RUN's cache. Within one run the
+            # cache still dedupes - see RdapCache.fresh.
+            rdap_status = await rdap.lookup(
+                domain, client, contact, bootstrap=rdap_bootstrap,
+                bucket=bucket, resolver=resolver, throttle=throttle, cache=cache,
+                max_age_days=0)
 
     if rdap_status == rdap.UNREGISTERED:
         return {

@@ -40,6 +40,12 @@ class RdapCache:
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             "data", "rdap_cache.json")
         self.entries = {}
+        # Domains asked during THIS process. max_age_days=0 means "do not trust
+        # a previous run's answer" - it does NOT mean "ask the same registry the
+        # same question once per dark host". 125 dark names share wishpool.app,
+        # and a TTL of zero seconds turns that into 125 identical requests to
+        # one endpoint, which the throttle paces but never deduplicates.
+        self.fresh = set()
         self.hits = 0
         self.misses = 0
         if os.path.exists(self.path):
@@ -56,6 +62,9 @@ class RdapCache:
         if not e:
             self.misses += 1
             return None
+        if domain in self.fresh:
+            self.hits += 1
+            return e["status"]
         ttl = TTL_DAYS.get(e["status"], 1) if max_age_days is None else max_age_days
         age = (_now() - datetime.datetime.fromisoformat(e["checked_at"])).total_seconds()
         if age > ttl * 86400:
@@ -66,6 +75,14 @@ class RdapCache:
 
     def put(self, domain, status):
         self.entries[domain] = {"status": status, "checked_at": _now().isoformat()}
+
+    def mark_asked(self, domain):
+        """Record that a registry answered for `domain` during THIS process.
+
+        Set at the point of asking, not on every write, so seeding an entry
+        (a test fixture, a migration) still reads as a previous run's answer.
+        """
+        self.fresh.add(domain)
 
     def checked_at(self, domain):
         e = self.entries.get(domain)
