@@ -684,3 +684,105 @@ def test_drill_heading_contrast_clause_names_both_grains(conn):
     if "For comparison" in body:
         assert "overall across its own loaded snapshots" in body
         assert "in this one run" in body
+
+
+# --- D69: a "servers" headline must count hosts, not probe targets ----------
+
+def test_drill_heading_server_noun_counts_distinct_hosts_not_probe_targets(conn):
+    # D69: the real census showed this diverge as far as 1.9x (delta arm,
+    # MCP_AUTH_PROTECTED, 6,080 targets vs 3,421 hosts) because one host can
+    # serve MCP on more than one port and `state` is a probe-target table
+    # (one row per host:port). Reproduced at testable scale: three hosts,
+    # each probed on TWO ports, all MCP_OPEN - 6 probe-target rows over only
+    # 3 distinct hosts - plus one NOT_MCP_UNVERIFIED row so MCP_OPEN is the
+    # run's dominant (top) state. Before the fix, `_drill_state_card_html`
+    # printed `top_count` (6, the target-grain row count) next to the noun
+    # "open MCP servers"; the fix must print 3 (count(DISTINCT host))
+    # instead, since a "server" is a host, not a probe target.
+    rows = [
+        (f"d69-host-{h}.example:{p}", f"d69-host-{h}.example", p,
+         "censys+shodan", "analysis_snapshot_d69", "MCP_OPEN")
+        for h in (1, 2, 3) for p in (443, 8443)
+    ] + [
+        ("d69-not.example:443", "d69-not.example", 443,
+         "censys+shodan", "analysis_snapshot_d69", "NOT_MCP_UNVERIFIED"),
+    ]
+    conn.executemany(
+        "INSERT INTO state (target_id, host, port, arm, snapshot, mcp_state) "
+        "VALUES (?,?,?,?,?,?)",
+        rows,
+    )
+    conn.commit()
+
+    target_count = 6  # probe-target grain: 3 hosts x 2 ports
+    host_count = 3  # host grain: count(DISTINCT host)
+    run_total = 7  # + the one NOT_MCP_UNVERIFIED row
+
+    body = runs.render_drilldown_body(conn, "analysis_snapshot_d69")
+    heading = re.search(r"<h3>(.*?)</h3>", body).group(1)
+
+    assert "open MCP servers" in heading
+    match = re.search(r"found ([\d,]+) open MCP servers", heading)
+    assert match, heading
+    printed = int(match.group(1).replace(",", ""))
+    # This is the assertion that fails against the pre-fix code: the old
+    # renderer printed `target_count` (6) here, equal to the probe-target
+    # row count, not the host count this noun actually names.
+    assert printed == host_count
+    assert printed != target_count
+
+    # The percentage stays at the probe-target (state) grain the run header
+    # above the card and the partition table below it both use.
+    expected_pct = round(100 * target_count / run_total, 1)
+    assert f"{expected_pct}% of everything it probed" in heading
+
+    # The mismatch between the two grains is named on the page, next to the
+    # numbers, not left for a reader to notice on their own.
+    assert f"{host_count} distinct hosts (host grain)" in body
+    assert f"{target_count} probe targets (probe-target grain)" in body
+
+
+def test_drill_heading_server_noun_coincides_with_host_count_when_no_multi_port_hosts(conn):
+    # The registry arm's own MCP_OPEN state (analysis_snapshot_2) has one
+    # target per host, so the D69 fix must be invisible there: the fixture
+    # data this project already ships is the "no fixture can satisfy a
+    # broken fix by accident" check the story's AC2 asks for on the
+    # positive side - host count and target count coincide, and no grain
+    # note should be printed for a run where nothing actually diverges.
+    body = runs.render_drilldown_body(conn, "analysis_snapshot_2")
+    assert "open MCP servers" in body
+    assert "host grain" not in body
+
+
+def test_drill_route_server_headline_counts_hosts_over_http(db_path):
+    # Same defect, checked against the rendered bytes over a real HTTP
+    # request rather than a function return value (D69's own requirement:
+    # "VERIFY AGAINST THE RENDERED BYTES over HTTP").
+    conn = sqlite3.connect(db_path)
+    rows = [
+        (f"d69-host-{h}.example:{p}", f"d69-host-{h}.example", p,
+         "censys+shodan", "analysis_snapshot_d69", "MCP_OPEN")
+        for h in (1, 2, 3) for p in (443, 8443)
+    ] + [
+        ("d69-not.example:443", "d69-not.example", 443,
+         "censys+shodan", "analysis_snapshot_d69", "NOT_MCP_UNVERIFIED"),
+    ]
+    conn.executemany(
+        "INSERT INTO state (target_id, host, port, arm, snapshot, mcp_state) "
+        "VALUES (?,?,?,?,?,?)",
+        rows,
+    )
+    conn.commit()
+    conn.close()
+
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill?snapshot=analysis_snapshot_d69")
+        heading = re.search(r"<h3>(.*?)</h3>", body).group(1)
+        match = re.search(r"found ([\d,]+) open MCP servers", heading)
+        assert match, heading
+        assert int(match.group(1).replace(",", "")) == 3  # host grain, not 6 probe targets
+        assert "distinct hosts (host grain)" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()

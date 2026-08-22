@@ -532,8 +532,28 @@ def _drill_state_card_html(conn, snapshot, run_total):
     arm_row = conn.execute("SELECT arm FROM state WHERE snapshot=? LIMIT 1", (snapshot,)).fetchone()
     arm = arm_row[0] if arm_row else snapshot
     noun = _STATE_FINDING_NOUN.get(top_state, f"targets in {_e(top_state)} state")
+    # D69: `top_count` is a probe-target count (`state`'s own grain, one row
+    # per host:port). Every noun above that says "servers" must instead be
+    # counted at HOST grain - a probe target is not a server (the funnel's
+    # own caveat: "one physical machine can be counted under two target
+    # ids"), and on the real census this was 1.9x on the delta arm's
+    # MCP_AUTH_PROTECTED headline. `headline_count` stays `top_count` for
+    # every other noun (already phrased as "targets").
+    headline_count = top_count
+    grain_note = ""
+    if "server" in noun:
+        headline_count = conn.execute(
+            "SELECT count(DISTINCT host) FROM state WHERE snapshot=? AND mcp_state=?",
+            (snapshot, top_state),
+        ).fetchone()[0]
+        if headline_count != top_count:
+            grain_note = (
+                f" The heading counts {_n(headline_count)} distinct hosts (host grain) - "
+                f"the table below counts {_n(top_count)} probe targets (probe-target grain), "
+                "because one host can run MCP on more than one port."
+            )
     heading = (
-        f"The {_e(snapshot)} run found {_n(top_count)} {noun} — {top_pct} of "
+        f"The {_e(snapshot)} run found {_n(headline_count)} {noun} — {top_pct} of "
         "everything it probed"
     )
 
@@ -541,7 +561,7 @@ def _drill_state_card_html(conn, snapshot, run_total):
     meaning = (
         "Percentages are shown here because this is a single run, where the "
         "denominator means something. Counted at the state grain, the same "
-        "total the run header above prints."
+        "total the run header above prints." + grain_note
     )
     other_rates = [r for r in _state_rate_by_arm(conn, top_state) if r[0] != arm and r[2] > 0]
     if other_rates:
