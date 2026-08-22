@@ -141,11 +141,13 @@ def _render_table(card, headers, numeric_columns, gloss, partition):
                 f"partition column {partition.column!r} sums to {actual}, "
                 f"expected {partition.expected_total}"
             )
-        colspan = max(len(card.columns) - 1, 1)
+        label_colspan = max(idx, 1)
+        trailing = "".join("<td></td>" for _ in range(len(card.columns) - idx - 1))
         tfoot = (
             "<tfoot><tr>"
-            f'<td colspan="{colspan}">{_e(partition.label)}</td>'
+            f'<td colspan="{label_colspan}">{_e(partition.label)}</td>'
             f'<td class="n">{actual:,}</td>'
+            f"{trailing}"
             "</tr></tfoot>"
         )
 

@@ -222,6 +222,26 @@ def test_partition_card_with_an_injected_gap_fails_naming_the_card():
     assert "3 items in the fake bucket" in str(excinfo.value)
 
 
+def test_partition_total_lands_in_its_own_column_not_the_last_one():
+    # D39: the old code always put the total in the LAST column
+    # (colspan=len(columns)-1) regardless of which column the partition
+    # actually summed. Here the partition column ("count") is the MIDDLE of
+    # three, so a correct render puts the label under "bucket" (colspan=1),
+    # the total under "count", and leaves "extra" empty in the tfoot.
+    fake = derivations.Card(("bucket", "count", "extra"), [("a", 1), ("b", 2)], "SELECT 1")
+    rendered = cards.render_card(
+        "3 items in the fake bucket",
+        "A synthetic card used only to prove the alignment fix.",
+        fake,
+        numeric_columns={"count"},
+        partition=cards.PartitionSpec(column="count", expected_total=3, label="Total"),
+    )
+    tfoot = re.search(r"<tfoot>.*?</tfoot>", rendered, re.DOTALL).group(0)
+    assert tfoot == (
+        '<tfoot><tr><td colspan="1">Total</td><td class="n">3</td><td></td></tr></tfoot>'
+    )
+
+
 # --- caveat placement / overstatement variant -----------------------------------
 
 def test_overstatement_caveat_renders_adjacent_to_the_number_not_as_a_footnote(conn):

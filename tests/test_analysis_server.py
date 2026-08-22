@@ -838,6 +838,61 @@ def test_composition_and_runs_screens_agree_on_the_dedup_contribution_over_http(
         srv.server_close()
 
 
+def _tfoot_alignment(table_html):
+    """For one <table>...</table> block carrying both a thead and a tfoot,
+    return (headers, total_column_index) - the index derived purely from
+    the tfoot's own leading colspan (label spans columns [0, colspan), so
+    the total cell starts at column index `colspan`), never from where the
+    partition column happens to sit in the source. D39: the previous
+    renderer always put the total under the LAST header regardless of this
+    index."""
+    headers = re.findall(r"<th>(.*?)</th>", re.search(r"<thead>(.*?)</thead>", table_html, re.DOTALL).group(1))
+    tfoot = re.search(r"<tfoot>.*?</tfoot>", table_html, re.DOTALL).group(0)
+    cells = re.findall(r'<td(?:\s+colspan="(\d+)")?(?:\s+class="[^"]*")?>(.*?)</td>', tfoot, re.DOTALL)
+    label_colspan = int(cells[0][0] or 1)
+    return headers, label_colspan
+
+
+def test_drill_tfoot_total_lands_under_targets_not_the_last_column(tmp_path):
+    # D39: mockup.html:464 puts the drilldown's state-partition total in the
+    # "Targets" column (index 1 of State/Targets/% of run), with an empty
+    # trailing cell under "% of run" - not in the last column, which is what
+    # the pre-fix renderer always did.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill")
+        table = re.search(r"<table>.*?</table>", body, re.DOTALL).group(0)
+        headers, total_index = _tfoot_alignment(table)
+        assert headers[total_index] == "Targets"
+        assert total_index != len(headers) - 1
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_every_partitioning_table_across_all_routes_aligns_total_under_its_header(tmp_path):
+    # D39 acceptance criterion 3: check every partitioning table on every
+    # route, not only /drill. This fixture pair renders a tfoot on both
+    # /funnel (the evidence-tier card) and /drill (the state card).
+    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+    srv = _running_server(db_path)
+    try:
+        checked = 0
+        for path in ("/", "/funnel", "/targets", "/runs", "/drill"):
+            _, body = _get(srv, path)
+            for table in re.findall(r"<table>.*?</table>", body, re.DOTALL):
+                if "<thead" not in table or "<tfoot" not in table:
+                    continue
+                headers, total_index = _tfoot_alignment(table)
+                assert headers[total_index].strip().lower() == "targets", (path, table)
+                checked += 1
+        assert checked >= 2  # non-vacuous: /funnel and /drill each contribute one
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_no_test_spawns_the_claude_binary():
     # Mirrors test_analysis_chat.py's own guard: every run_fn passed to a
     # server test here is a plain in-process callable, never subprocess
