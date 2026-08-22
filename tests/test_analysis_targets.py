@@ -640,6 +640,40 @@ def test_caveat_ip_figures_change_when_the_fixture_set_changes(tmp_path):
         conn2.close()
 
 
+# --- D56: caveat denominators must not silently disagree with an active filter -----
+
+@pytest.mark.parametrize("query_string", ["", "host=multi", "mcp_confidence=CONFIRMED", "kind=ip"])
+def test_caveats_state_they_are_not_scoped_to_the_active_filter(conn, query_string):
+    # Both the Checked caveat and the IP-keyed/empty-date caveat are computed
+    # over the whole census regardless of the table's active filter (D24's
+    # numbers are the whole-union numbers, D46's checked_at split likewise) -
+    # under at least three distinct filters they must say so explicitly
+    # rather than sit under a filtered table implying they describe it.
+    body = targets.render_body(conn, query_string, now=NOW)
+    assert "not scoped to the filter above" in body
+
+
+def test_ip_caveat_does_not_claim_ip_rows_appear_once_kind_excludes_them(conn):
+    # D56 criterion 3: at ?kind=name every IP-keyed row (kind='ip') has
+    # already been filtered out of the table above - the caveat must not go
+    # on claiming they "appear in the default view below like any other host
+    # row".
+    unfiltered = targets.render_body(conn, "", now=NOW)
+    assert "appear in the default view below like any other host row" in unfiltered
+
+    filtered = targets.render_body(conn, "kind=name", now=NOW)
+    assert "appear in the default view below like any other host row" not in filtered
+    assert "excluded from the view below by the active" in filtered
+    assert "Kind" in filtered
+
+
+def test_ip_caveat_still_claims_it_appears_when_kind_ip_is_selected(conn):
+    # The opposite filter value (kind=ip) narrows TO the IP-keyed rows, not
+    # away from them - the original claim still holds and must not flip.
+    body = targets.render_body(conn, "kind=ip", now=NOW)
+    assert "appear in the default view below like any other host row" in body
+
+
 def test_provenance_label_states_its_own_coverage(conn):
     # D46: the dropdown used to say just "Provenance", giving no hint that
     # (on the real census) picking any option does nothing because every
@@ -666,13 +700,37 @@ def test_provenance_label_names_zero_coverage_when_nothing_narrows(tmp_path):
 
 
 def test_checked_at_caveat_names_the_never_in_scope_reason(conn):
-    # D46: 5 of this fixture's 8 host rows have no stage-4 verdict at all
-    # (never dark) - the other 3 do carry a verdict, and this fixture's own
-    # verdicts.json stamps checked_at on all of them, so only the
-    # never-in-scope reason applies here.
+    # D46/D56: 5 of this fixture's 8 host rows have no stage-4 verdict at
+    # all - the other 3 do carry a verdict, and this fixture's own
+    # verdicts.json stamps checked_at on all of them. Of those 5, 4 are
+    # genuinely live hosts out of scope (not_dark) and 1 is the IP-keyed row
+    # (203.0.113.9, ip_na) - the Takeover column's own two different labels
+    # for those rows, so the caveat must not lump them under one label.
     body = targets.render_body(conn, "", now=NOW)
     assert "Checked is blank for 5 of 8 rows" in body
-    assert "never in scope for a stage-4 verdict" in body
+    assert "4 were never in scope for a stage-4 verdict" in body
+    assert "the Takeover column reads “not dark”" in body
+    assert "1 are IP-keyed rows, out of scope for a domain takeover verdict" in body
+    assert "the Takeover column reads “n/a — kind=ip”" in body
+
+
+def test_checked_at_caveat_splits_out_the_never_checked_bucket(combined_conn):
+    # D56: a wide-dark host that stage 4 has simply never judged yet
+    # (dark-narrow.example.com, dark-wide.example.io - both NO_DNS/
+    # DEAD_A_RECORD with an empty 04_verdicts.json) is a coverage gap, not a
+    # scope decision - it must never be described with the same "(not dark)"
+    # label the column uses for a live host that was correctly never sent to
+    # stage 4.
+    body = targets.render_body(combined_conn, "", now=NOW)
+    assert "2 are still wide-dark and have not been judged by stage 4 at all yet" in body
+    assert "the Takeover column reads “never checked”" in body
+
+
+def test_checked_at_caveat_buckets_sum_to_the_blank_total(combined_conn):
+    total, present, not_dark, never_checked, ip_na, unstamped = combined_conn.execute(
+        targets.CHECKED_AT_COVERAGE_SQL
+    ).fetchone()
+    assert not_dark + never_checked + ip_na + unstamped == total - present
 
 
 def test_checked_at_caveat_names_the_unstamped_reason_when_a_verdict_predates_the_field(tmp_path):
@@ -698,7 +756,7 @@ def test_checked_at_caveat_is_empty_when_every_row_is_stamped():
         def execute(self, sql, *a):
             class _R:
                 def fetchone(self):
-                    return (10, 10, 4)
+                    return (10, 10, 0, 0, 0, 0)
             return _R()
 
     assert targets._checked_at_caveat(_FakeConn()) == ""

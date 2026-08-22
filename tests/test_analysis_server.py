@@ -394,6 +394,34 @@ def test_targets_and_drill_respond_consistently_to_a_bogus_snapshot(tmp_path):
         srv.server_close()
 
 
+def test_targets_caveats_state_their_scope_and_dont_contradict_the_kind_filter(tmp_path):
+    # D56, verified over live HTTP: the Checked and IP-keyed/empty-date
+    # caveats are computed over the whole census regardless of the active
+    # filter, so under any filter they must say so rather than let a reader
+    # assume they describe the filtered table sitting right above them; and
+    # the IP caveat's claim that IP-keyed rows "appear in the default view
+    # below" must flip once a Kind=name filter has actually removed them
+    # from that view.
+    FIXTURE_D09 = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
+    db_path = _db_with(tmp_path, FIXTURE_D09)
+    srv = _running_server(db_path)
+    try:
+        for query in ("", "host=multi", "mcp_confidence=CONFIRMED"):
+            status, body = _get(srv, f"/targets?{query}")
+            assert status == 200
+            assert "not scoped to the filter above" in body
+
+        _, unfiltered_body = _get(srv, "/targets")
+        assert "appear in the default view below like any other host row" in unfiltered_body
+
+        _, kind_name_body = _get(srv, "/targets?kind=name")
+        assert "appear in the default view below like any other host row" not in kind_name_body
+        assert "excluded from the view below by the active" in kind_name_body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_do_get_and_do_post_wrap_their_entire_body_in_a_try_except():
     # Structural guard, mirroring this project's other AST-based source
     # checks (test_detection_only, test_no_network_at_import): do_GET and

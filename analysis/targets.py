@@ -104,13 +104,31 @@ _EMPTY_DATE_CAVEAT = (
     "observation, and the reason differs: a Censys web-property aggregate carries no scan "
     "time by construction (<code>SOURCE_HAS_NO_TIMESTAMP</code>), while a registry entry is "
     "a <em>publication</em> rather than a sighting (<code>SOURCE_IS_A_LISTING</code>). "
-    "Neither is filled in with the run's freeze date. <b>{ip_total} IP-keyed rows</b>, at "
-    "this table's own host grain, are kept and flagged rather than dropped — {reason} — "
+    "Neither is filled in with the run's freeze date. <b>{ip_total} IP-keyed rows</b>, "
+    "counted across the whole census and not scoped to the filter above, "
+    "are kept and flagged rather than dropped — {reason} — "
     "they hold {ip_mcp_positive} MCP-positive results including {ip_open} open, and they "
-    "appear in the default view below like any other host row; filter <b>Kind</b> to "
-    "isolate or exclude them."
+    "{view_clause}."
 )
 cards.assert_no_topic_codes(_EMPTY_DATE_CAVEAT)
+
+
+def _ip_view_clause(filters):
+    """D56: the caveat used to unconditionally claim the IP-keyed rows
+    'appear in the default view below like any other host row' - true only
+    when the Kind filter isn't excluding them. Under `?kind=name` every one
+    of those rows has already been filtered out of the table above, so the
+    claim must flip rather than stay fixed prose under a filter that
+    contradicts it."""
+    if filters.get("kind") == "name":
+        return (
+            "are excluded from the view below by the active <b>Kind</b> filter "
+            "(set to <code>name</code>) rather than appearing as host rows"
+        )
+    return (
+        "appear in the default view below like any other host row; filter "
+        "<b>Kind</b> to isolate or exclude them"
+    )
 
 IP_KEYED_SUMMARY_SQL = (
     "SELECT count(*), "
@@ -452,36 +470,61 @@ def _provenance_label(conn):
     return f"Provenance ({present:,} of {total:,} rows carry a value)"
 
 
-CHECKED_AT_COVERAGE_SQL = (
-    "SELECT count(*), count(checked_at), "
-    "count(CASE WHEN verdict_takeoverable IS NOT NULL THEN 1 END) FROM "
-    "(SELECT checked_at, verdict_takeoverable FROM inventory_host_derived "
-    "UNION ALL SELECT checked_at, verdict_takeoverable FROM inventory_ip_host_derived)"
-)
+# D56: reuses `_select_sql()` (rather than its own hand-rolled union) so
+# `takeover_code` is computed by the exact same CASE the Takeover column
+# renders - the caveat can then split its "blank" bucket along the column's
+# own five states instead of collapsing three of them ('not_dark',
+# 'never_checked', 'ip_na') into a single "(not dark)" label that was true
+# for only one of the three.
+CHECKED_AT_COVERAGE_SQL = f"""
+SELECT count(*), count(checked_at),
+    count(CASE WHEN takeover_code = 'not_dark' AND checked_at IS NULL THEN 1 END),
+    count(CASE WHEN takeover_code = 'never_checked' AND checked_at IS NULL THEN 1 END),
+    count(CASE WHEN takeover_code = 'ip_na' AND checked_at IS NULL THEN 1 END),
+    count(CASE WHEN takeover_code IN ('takeoverable', 'not_takeoverable') AND checked_at IS NULL THEN 1 END)
+FROM ({_select_sql()})
+""".strip()
 
 
 def _checked_at_caveat(conn):
     """D46: the Checked column renders '-' for every blank cell with no
     stated reason, unlike every other empty-by-construction column on this
-    table. A blank is one of two different things - a host never in scope
-    for a stage-4 verdict at all (not dark), or a dark host that DOES carry
-    a verdict whose checked_at hasn't landed upstream yet (04_verdicts.json,
-    "in progress" per CLAUDE.md) - and cache-is-sacred means an old verdict
-    is never re-run just to backfill the field. Both counts are computed,
-    never hardcoded, so this stays honest as more runs land the field."""
-    total, present, verdicted = conn.execute(CHECKED_AT_COVERAGE_SQL).fetchone()
+    table. D56: a blank used to be described as one of two things - "never
+    in scope" (not dark) or "unstamped" (verdicted, checked_at not landed
+    yet) - but "never in scope" was quietly standing in for THREE of the
+    Takeover column's own five states: a live host truly out of scope
+    ('not_dark'), a still wide-dark host stage 4 has not judged at all yet
+    ('never_checked' - a coverage gap, not a scope decision), and an
+    IP-keyed row that is never in scope for a domain verdict by construction
+    ('ip_na'). Every bucket here is named the way the column itself names
+    it, computed over the whole census (never hardcoded), so this stays
+    honest as more runs land the field."""
+    (total, present, not_dark_blank, never_checked_blank, ip_na_blank,
+     unstamped) = conn.execute(CHECKED_AT_COVERAGE_SQL).fetchone()
     if present == total:
         return ""
-    never_checked = total - verdicted
-    unstamped = verdicted - present
     parts = [
-        f"<b>Checked is blank for {total - present:,} of {total:,} rows, for two "
-        "different reasons.</b>"
+        f"<b>Checked is blank for {total - present:,} of {total:,} rows, "
+        "counted across the whole census and not scoped to the filter above, "
+        "for up to three different reasons - matching the Takeover column's "
+        "own states.</b>"
     ]
-    if never_checked:
+    if not_dark_blank:
         parts.append(
-            f"{never_checked:,} were never in scope for a stage-4 verdict at all "
-            "(not dark)."
+            f"{not_dark_blank:,} were never in scope for a stage-4 verdict at all "
+            "(the Takeover column reads “not dark”)."
+        )
+    if never_checked_blank:
+        parts.append(
+            f"{never_checked_blank:,} are still wide-dark and have not been judged "
+            "by stage 4 at all yet (the Takeover column reads “never "
+            "checked”)."
+        )
+    if ip_na_blank:
+        parts.append(
+            f"{ip_na_blank:,} are IP-keyed rows, out of scope for a domain "
+            "takeover verdict by construction (the Takeover column reads "
+            "“n/a — kind=ip”)."
         )
     if unstamped:
         parts.append(
@@ -828,6 +871,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         ip_mcp_positive=f'{ip_summary["mcp_positive"]:,}',
         ip_open=f'{ip_summary["open_count"]:,}',
         reason=inventory.IP_EXCLUSION_REASON,
+        view_clause=_ip_view_clause(filters),
     )
     checked_at_caveat = _checked_at_caveat(conn)
     if checked_at_caveat:
