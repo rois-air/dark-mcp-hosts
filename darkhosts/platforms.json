@@ -37,7 +37,8 @@
     "claim_custom_domain": true,
     "claim_tenant_slot": true,
     "claim_evidence": "GitHub Pages docs: domain verification is opt-in and 'Domain takeovers can happen when you delete your repository ... while the domain remains configured for GitHub Pages and is not verified'; and the tenant slot IS the username - 'After changing your username, your old username becomes available for anyone else to claim.'",
-    "caveat": "GitHub verifies custom domains added after 2019; the takeoverable case is an older unverified name."
+    "caveat": "GitHub verifies custom domains added after 2019; the takeoverable case is an older unverified name. body_confirms_tenant_slot false (2026-08-22): claim_tenant_slot is correctly true - a released username IS claimable - but the body fingerprint cannot show the slot is released. GitHub serves \"There isn't a GitHub Pages site here\" both for a user who exists with no Pages site and for a name nobody holds, so the observable does not discriminate the one state that matters. Confirming means a lookup in GitHub's ACCOUNT namespace (github.com/<user> returning 404), a different namespace from the one the fingerprint measures. Mechanism A is unaffected: a dangling unverified custom domain pointed at Pages with no site is confirmed by this body as before.",
+    "body_confirms_tenant_slot": false
   },
   {
     "platform": "Vercel",
@@ -214,12 +215,12 @@
     "cname_patterns": [
       "*.furyns.com"
     ],
-    "body_fingerprint": "404: This page could not be found",
-    "confirmation": "body",
+    "body_fingerprint": null,
+    "confirmation": "manual",
     "claim_custom_domain": false,
     "claim_tenant_slot": null,
     "claim_evidence": "Gemfury changelog (2024-09-18 security improvements): Gemfury 'improved custom domain verification by ensuring each DNS target is unique, effectively preventing subdomain takeover attacks' - the furyns.com target is no longer a shared endpoint. A can-i-take-over-xyz commenter confirms 'it has been patched now' (2025-05-20).",
-    "caveat": "claim_tenant_slot is UNKNOWN: Gemfury does not document whether a per-domain unique DNS target can be re-issued to a different account after deletion. Note the can-i-take-over-xyz table row still reads Vulnerable and is stale."
+    "caveat": "claim_tenant_slot is UNKNOWN: Gemfury does not document whether a per-domain unique DNS target can be re-issued to a different account after deletion. Note the can-i-take-over-xyz table row still reads Vulnerable and is stale. body_fingerprint removed and confirmation downgraded to manual 2026-08-22: '404: This page could not be found' is the Next.js default 404 page, not a Gemfury signature - it matched 57 live Vercel-hosted Next.js sites in the 08-22 arms. With confirmation 'body' that string could have confirmed a takeover against any Next.js app that happened to sit on furyns.com."
   },
   {
     "platform": "Hatena Blog",
@@ -688,12 +689,12 @@
     "cname_patterns": [
       "*.unbouncepages.com"
     ],
-    "body_fingerprint": "The requested URL was not found on this server",
+    "body_fingerprint": null,
     "confirmation": "not_claimable",
     "claim_custom_domain": false,
     "claim_tenant_slot": null,
     "claim_evidence": "can-i-take-over-xyz lists Unbounce as Not vulnerable (issue #11, fingerprint 'The requested URL was not found on this server.').",
-    "caveat": "Unbounce validates the domain against the account. Label only. Evidence for claim_custom_domain is can-i-take-over-xyz only - documentation.unbounce.com returns 403 to automated fetches, so no vendor doc corroborates it. claim_tenant_slot is UNKNOWN for the same reason: nothing states whether a deleted page's *.unbouncepages.com slug returns to a global pool."
+    "caveat": "Unbounce validates the domain against the account. Label only. Evidence for claim_custom_domain is can-i-take-over-xyz only - documentation.unbounce.com returns 403 to automated fetches, so no vendor doc corroborates it. claim_tenant_slot is UNKNOWN for the same reason: nothing states whether a deleted page's *.unbouncepages.com slug returns to a global pool. body_fingerprint removed 2026-08-22: 'The requested URL was not found on this server' is the stock Apache/Flask 404, not an Unbounce signature - it matched 108 Google Cloud Run pages in the 08-22 arms. confirmation is not_claimable so it could never produce a positive, but a string this generic can shadow a later, correct entry."
   },
   {
     "platform": "UserVoice",
@@ -886,5 +887,17 @@
     "claim_tenant_slot": false,
     "claim_evidence": "Google: App Engine custom domains go through Search Console - 'Select Verify a new domain ... Enter your naked domain name ... and click Verify'. The slot never frees up at all: 'Project IDs are unique and permanent. Once a project is fully deleted, its ID can't be reused.'",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand."
+  },
+  {
+    "platform": "Tailscale Funnel",
+    "cname_patterns": [
+      "*.ts.net"
+    ],
+    "body_fingerprint": null,
+    "confirmation": "manual",
+    "claim_custom_domain": false,
+    "claim_tenant_slot": null,
+    "claim_evidence": "claim_custom_domain false on structure, not on a vendor statement: a ts.net name is derived from the tailnet, and Funnel serves only the node's own MagicDNS name - there is no feature that attaches an external custom domain to a ts.net hostname, so mechanism A has nothing to attach.",
+    "caveat": "claim_tenant_slot is UNKNOWN and is the load-bearing question: nothing in Tailscale's documentation states whether a deleted tailnet's name returns to the pool. Names come in two shapes with very different exposure - auto-generated hex (tail177fbd.ts.net, 40 of the 43 seen) is drawn from a large enough space that re-acquiring a SPECIFIC one may be infeasible even if recycling happens, while the word-pair form (chicken-kanyu.ts.net, 3 of 43) is a much smaller dictionary space. Funnel gives a hijacked name real public DNS and a Let's Encrypt certificate, so the impact if it is claimable is a fully working HTTPS endpoint on a name clients already trust. Resolve by testing tailnet deletion and rename behaviour before treating any of this as actionable."
   }
 ]

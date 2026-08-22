@@ -31,7 +31,7 @@ import dns.asyncresolver
 import httpx
 
 from .. import config, rdap
-from ..adapters import AWS_GENERIC_SUFFIXES, is_ephemeral_tunnel, is_public_suffix
+from ..adapters import AWS_GENERIC_SUFFIXES, is_ephemeral_tunnel, provider_owned_suffix
 from ..platforms import auto_confirmable, match_body, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import RegistryThrottle, TokenBucket, make_resolver, warn_if_no_nxdomain
@@ -135,6 +135,45 @@ def _load_host_dns(captures_path):
     return by_target
 
 
+def _load_host_bodies(captures_path):
+    """host -> a body stage 2 already captured FOR THAT HOST.
+
+    The resolving lane's confirmation GET goes to the name under test, which is
+    exactly the request stage 2 already made. Reusing the frozen body costs no
+    request at all, which is the only reason the direct-tenant lane (1,040 names
+    in the 08-22 arms) could be turned on without widening the footprint - and
+    it makes the verdict reproducible, since the body is now contemporaneous
+    with the DNS being judged rather than fetched live against frozen captures.
+
+    Root is preferred because it is byte-for-byte the request _confirm_body
+    would make. Any other path is still conclusive: a platform serving its
+    unclaimed-slot page serves it for every path on that name, and a real app
+    answering at all proves the slot is somebody's.
+
+    Only ever used for the resolving lane. A dark name's probe target is its
+    CNAME target, which is not what these are keyed by.
+    """
+    best, rank_seen = {}, {}
+    for capture in read_jsonl(captures_path):
+        host = (capture.get("host") or "").lower()
+        body = capture.get("body_snippet")
+        if not host or not body:
+            continue
+        # METHOD first, path second. Stage 2 probes each path with GET, POST and
+        # MODERN, and the non-GET attempts routinely draw a transport-level
+        # refusal - nginx "405 Not Allowed" - that says nothing about the tenant
+        # slot. Taking the first body at "/" picked that 405 for 9 github.io
+        # names whose GET carried "There isn't a GitHub Pages site here", and
+        # scored them "slot occupied" at HIGH confidence on a platform whose
+        # claim_tenant_slot is True. GET is also the method _confirm_body uses,
+        # so this keeps the replacement faithful to the request it replaces.
+        rank = (capture.get("method") == "GET", capture.get("path") == "/")
+        if rank_seen.get(host, (False, False)) >= rank and host in best:
+            continue
+        best[host], rank_seen[host] = body, rank
+    return best
+
+
 async def _confirm_body(client, host, contact, bucket, throttle=None):
     """One GET, capped like stage 2's body_snippet. Returns None (never raises)
     on any connection failure - that just means the body lane can't confirm,
@@ -190,7 +229,8 @@ def _mechanisms(cname_chain, platform):
 
 
 async def _judge(host, dns_result, dark_reason, client, contact, bucket,
-                 rdap_bootstrap, resolver, throttle, cache, rdap_detail):
+                 rdap_bootstrap, resolver, throttle, cache, rdap_detail,
+                 captured_body=None):
     """Takeover verdict for ONE name, judged on its own DNS evidence — never on
     a sibling host or a target-level status.
 
@@ -214,20 +254,28 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
     #                           at all when DEGATE_DIRECT_TENANTS is on)
     mechanism = "claim_custom_domain" if cname_chain else "claim_tenant_slot"
 
+    # A name sitting UNDER a provider-owned suffix is a tenant slot: the
+    # deployer never registered a domain, they registered a name inside somebody
+    # else's. That single fact decides both branches below - RDAP is the wrong
+    # question for it, and it must never fall through to "nothing here".
+    slot_suffix = provider_owned_suffix(host)
+
     if dark_reason is None:
         # RDAP is informative ONLY for a name that does not resolve. Nothing
         # resolves under an unregistered apex, so asking here would spend a
-        # third-party request to be told REGISTERED every time.
+        # third-party request to be told REGISTERED every time. (Not strictly
+        # true - stale caches, NXDOMAIN-hijacking resolvers and TLD wildcards
+        # are all exceptions - but reaching this branch needs a CNAME served by
+        # the apex's own nameservers, which narrows it to near zero. See the
+        # resolver pinning and the NXDOMAIN floor check for the other half.)
         rdap_status = rdap.NOT_APPLICABLE
     else:
         domain = _registrable_domain(host)
-        if is_public_suffix(domain):
-            # _registrable_domain is a last-two-labels heuristic, not a PSL, so
-            # foo.workers.dev reduces to workers.dev - a public suffix. Asking a
-            # registry whether a PaaS suffix is registered is a meaningless
-            # question with a dangerous failure direction: one UNREGISTERED and
-            # we would report an entire platform as buyable. The tenant slot is
-            # the real question here and the platform lane below asks it.
+        if slot_suffix:
+            # Asking a registry whether a provider's suffix is registered is a
+            # meaningless question with a dangerous failure direction: one
+            # UNREGISTERED and we would report an entire platform as buyable.
+            # The tenant slot is the real question and the platform lane asks it.
             rdap_status = rdap.NOT_APPLICABLE
         else:
             # max_age_days=0: a dark name is the actionable population and must
@@ -264,8 +312,15 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # Azure slot still answers "404 Web Site not found") to a clean negative
         # with no request. The probe is the same single GET whichever mechanism
         # applies, so buying back the coverage costs nothing.
-        confirmable = confirmable and any(
+        mech_live = confirmable and any(
             cname_platform[m] is True for m in _mechanisms(cname_chain, cname_platform))
+        # That gate exists to avoid SPENDING a request on a platform whose
+        # mechanism nobody has established. A body stage 2 already captured for
+        # this exact name costs nothing, so the reasoning does not reach it -
+        # and withholding it left 229 Vercel and 238 Railway tenant slots in
+        # review as undifferentiated unknowns when the answer for most of them,
+        # "the slot is occupied", was already sitting on disk.
+        confirmable = mech_live or (confirmable and captured_body is not None)
 
     body_platform, body = None, None
     if confirmable:
@@ -276,7 +331,11 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         else:
             probe_host = None
         if probe_host is not None:
-            body = await _confirm_body(client, probe_host, contact, bucket, throttle)
+            if dark_reason is None and captured_body is not None:
+                # Same host, same request, already made. See _load_host_bodies.
+                body = captured_body
+            else:
+                body = await _confirm_body(client, probe_host, contact, bucket, throttle)
             if body:
                 body_platform, _snippet = match_body(body)
 
@@ -309,16 +368,58 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                     "confidence": "low",
                     "review": False,
                 }, rdap_status
-            if confirmable and config.DEGATE_LIVE_HOST_GET and body is not None:
-                # Both directions are high confidence: the platform answered
-                # about this exact name. `not both_match` means it served
-                # something real, i.e. the slot is somebody's.
+            if body is not None:
+                # The platform answered about this exact name, so the OBSERVATION
+                # is high confidence either way. What it licenses is not.
+                if not both_match:
+                    # It served something real: the slot is somebody's. That is a
+                    # clean negative under every mechanism at once - an occupied
+                    # slot cannot be claimed whether or not anyone has documented
+                    # how this platform's freed ones behave.
+                    return {
+                        "takeoverable": False,
+                        "method": "PROVIDER_FINGERPRINT",
+                        "platform": cname_platform["platform"],
+                        "confidence": "high",
+                        "review": False,
+                    }, rdap_status
+                # An entry may set body_confirms_tenant_slot false when its
+                # fingerprint proves the RESOURCE is absent without proving the
+                # SLOT is free - the two are different namespaces. GitHub Pages
+                # is the case: the same page is served for a user who exists
+                # with no Pages site and for a username nobody holds, so the
+                # body cannot tell an occupied account from a claimable one.
+                # Only the mechanism-B lane is affected; a dangling custom
+                # domain is still confirmed by the same body.
+                slot_only = _mechanisms(cname_chain, cname_platform) == ("claim_tenant_slot",)
+                if slot_only and cname_platform.get("body_confirms_tenant_slot", True) is False:
+                    return {
+                        "takeoverable": False,
+                        "method": "PROVIDER_FINGERPRINT",
+                        "platform": cname_platform["platform"],
+                        "confidence": "high",
+                        "review": True,
+                    }, rdap_status
+                if any(cname_platform[m] is True
+                       for m in _mechanisms(cname_chain, cname_platform)):
+                    return {
+                        "takeoverable": True,
+                        "method": "PROVIDER_FINGERPRINT",
+                        "platform": cname_platform["platform"],
+                        "confidence": "high",
+                        "review": False,
+                    }, rdap_status
+                # The platform says it has no deployment for this name, but
+                # nobody has established whether its freed slots return to the
+                # pool. High-confidence observation, unknown consequence: that is
+                # the definition of review, and platforms.json's null contract
+                # says an unknown never becomes takeoverable on its own.
                 return {
-                    "takeoverable": both_match,
+                    "takeoverable": False,
                     "method": "PROVIDER_FINGERPRINT",
                     "platform": cname_platform["platform"],
                     "confidence": "high",
-                    "review": False,
+                    "review": True,
                 }, rdap_status
             # Everything left is an open question, and all of it goes to review:
             #  - the mechanism is `null`, i.e. nobody has established whether
@@ -352,12 +453,36 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # is really a mechanism-B question, but rewiring this lane onto
         # `claim_tenant_slot` is a separate, deliberate change - not a side
         # effect of this one.
+        # platforms.json's contract (see its module docstring) is that a null
+        # mechanism "is an open question, so stage 4 routes it to review - never
+        # to silence". The resolving lane honoured that; this one did not, so a
+        # dark name on a platform nobody has researched came back as a confident
+        # negative. Only unknowns are promoted: a documented-false mechanism is
+        # still a clean negative, and not_claimable entries are label-only.
+        unresolved = any(cname_platform[m] is None
+                         for m in _mechanisms(cname_chain, cname_platform))
+        takeoverable = auto_confirmable(cname_platform)
         return {
-            "takeoverable": auto_confirmable(cname_platform),
+            "takeoverable": takeoverable,
             "method": "PROVIDER_FINGERPRINT",
             "platform": cname_platform["platform"],
             "confidence": confidence,
-            "review": False,
+            "review": bool(unresolved and not takeoverable
+                           and cname_platform["confirmation"] != "not_claimable"),
+        }, rdap_status
+
+    if slot_suffix:
+        # Under a provider-owned suffix but no platforms.json row matched, so
+        # nobody has asked whether this provider's slots are claimable. Absence
+        # from that file means "not researched", never "not takeoverable" -
+        # reading it the other way is what left 23 dark .ts.net names scored
+        # NONE while Tailscale Funnel was simply missing from the database.
+        return {
+            "takeoverable": False,
+            "method": "PROVIDER_TENANT_SLOT",
+            "platform": None,
+            "confidence": "low",
+            "review": True,
         }, rdap_status
 
     return {
@@ -371,7 +496,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
 
 async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
                                   bucket, rdap_bootstrap, resolver=None,
-                                  throttle=None, cache=None):
+                                  throttle=None, cache=None, captured_body=None):
     """_judge, plus the RDAP lifecycle keys the registry's 200 carried.
 
     They are attached HERE, once, rather than repeated across _judge's six
@@ -395,7 +520,7 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
     rdap_detail = {}
     verdict, rdap_status = await _judge(
         host, dns_result, dark_reason, client, contact, bucket, rdap_bootstrap,
-        resolver, throttle, cache, rdap_detail)
+        resolver, throttle, cache, rdap_detail, captured_body)
     verdict["rdap_lifecycle"] = rdap.lifecycle(rdap_detail)
     return verdict, rdap_status
 
@@ -465,6 +590,7 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     state = read_stage(input_path)
     status_by_target = {r["target_id"]: r["resolution_status"] for r in state}
     host_dns_by_target = _load_host_dns(captures_path)
+    host_bodies = _load_host_bodies(captures_path)
     # Cheap guard on the thing every dark verdict rests on: that a nonexistent
     # name is reported as nonexistent. Reads the frozen captures, costs nothing.
     warn_if_no_nxdomain(d.get("status") for hosts in host_dns_by_target.values()
@@ -505,7 +631,8 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
                 for host, dns_result, reason in candidates:
                     verdict, rdap_status = await _build_verdict_for_host(
                         host, dns_result, reason, client, contact, bucket,
-                        rdap_bootstrap, resolver, throttle=throttle, cache=cache)
+                        rdap_bootstrap, resolver, throttle=throttle, cache=cache,
+                        captured_body=host_bodies.get(host))
                     verdicts.append({
                         "target_id": target_id, "host": host,
                         "resolution_status": reason or "RESOLVES",

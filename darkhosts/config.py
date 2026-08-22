@@ -138,7 +138,7 @@ DEGATE_PLATFORM_LANE = True
 # Off by default because checking one means a GET to a host that is currently
 # ALIVE - a change in kind from "at most one GET per dark candidate", not just
 # in volume. Turn on deliberately, not by drifting.
-DEGATE_DIRECT_TENANTS = False
+DEGATE_DIRECT_TENANTS = True
 
 # One GET to the NAME UNDER TEST for a resolving name whose CNAME points at a
 # body-confirmable platform we also believe is claimable this way

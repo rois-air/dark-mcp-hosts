@@ -1,0 +1,178 @@
+"""A name under a provider-owned suffix is a TENANT SLOT, not a domain.
+
+The blindspot this file guards: `_registrable_domain("myapp.vercel.app")` gives
+`vercel.app`, which belongs to Vercel and not to whoever deployed `myapp`. RDAP
+is the wrong question for it - and answering it with silence is what left 1,040
+resolving tenant slots unjudged and 23 dark .ts.net names scored `method: NONE`
+while Tailscale was simply absent from platforms.json.
+
+Offline: every client here raises on contact, so a test that reaches the network
+fails instead of quietly spending a request.
+"""
+import json
+
+import pytest
+
+from darkhosts import config
+from darkhosts.adapters import PUBLIC_SUFFIXES, provider_owned_suffix
+from darkhosts.platforms import PLATFORMS, PROVIDER_SUFFIXES, match_cname
+from darkhosts.stages import s4_takeover
+from darkhosts.util_io import append_jsonl, read_stage, write_stage
+
+CONTACT = "you@example.org"
+BOOTSTRAP = {"services": [[["com"], ["https://rdap.example-registry.com"]]]}
+VERCEL_UNCLAIMED = "The deployment could not be found on Vercel"
+PAGES_NO_SITE = "There isn't a GitHub Pages site here"
+
+
+class NoNetwork:
+    """Any request at all is a failure: these lanes must run off frozen bodies."""
+    calls = []
+
+    async def get(self, url, headers=None):
+        raise AssertionError(f"NETWORK: unexpected GET {url}")
+
+
+def _capture(tmp_path, host, dns, path=None, method=None, body="", status=None):
+    append_jsonl(str(tmp_path / "02_captures.jsonl"), {
+        "target_id": f"{host}:443", "ip": "203.0.113.10", "port": 443,
+        "host": host, "path": path, "method": method, "layer_reached": "dns",
+        "dns": dns, "http_status": status, "headers": {}, "body_snippet": body,
+        "tier": None, "error": None, "observed_at": "2026-01-01T00:00:00+00:00"})
+
+
+def _setup(tmp_path, host, dns):
+    write_stage(str(tmp_path / "03_state.json"),
+                [{"target_id": f"{host}:443", "host": host, "port": 443,
+                  "resolution_status": "ALIVE", "evidence": {"reason": "test"}}])
+    _capture(tmp_path, host, dns)
+    return tmp_path
+
+
+def _run(tmp_path, client=None, **kw):
+    out = tmp_path / "04_verdicts.json"
+    s4_takeover.run(
+        input_path=str(tmp_path / "03_state.json"),
+        captures_path=str(tmp_path / "02_captures.jsonl"),
+        output_path=str(out), seed_path="", contact=CONTACT,
+        client=client or NoNetwork(), rdap_bootstrap=BOOTSTRAP, degate=True, **kw)
+    return read_stage(str(out))
+
+
+LIVE = {"status": "OK", "a": ["203.0.113.10"], "aaaa": [], "cname_chain": []}
+DARK = {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []}
+
+
+# ---- the predicate ----------------------------------------------------
+
+@pytest.mark.parametrize("host,expected", [
+    # The bug that made the guard a no-op for every multi-label suffix: the old
+    # check compared a last-two-labels reduction for EXACT equality, so
+    # myapp.up.railway.app arrived as railway.app - a string we do not hold.
+    ("myapp.up.railway.app", "up.railway.app"),
+    ("x.blob.core.windows.net", "blob.core.windows.net"),
+    ("myapp.vercel.app", "vercel.app"),
+    ("dev.tail1.ts.net", "ts.net"),
+    # A customer domain pointed at a platform is NOT a tenant slot: the domain
+    # really is theirs and the registry question really does apply.
+    ("api.getcotrader.com", None),
+    ("mcp.esst.io", None),
+    # The bare suffix itself is nobody's slot.
+    ("vercel.app", None),
+])
+def test_provider_owned_suffix(host, expected):
+    assert provider_owned_suffix(host) == expected
+
+
+def test_provider_suffixes_are_derived_not_restated():
+    """Two hand-maintained lists of the same thing is how the AWS suffix drift
+    happened. Every literal cname_pattern must be reachable as a suffix."""
+    for entry in PLATFORMS:
+        for pattern in entry["cname_patterns"]:
+            if "*" in pattern.lstrip("*."):
+                continue        # elb.*.amazonaws.com has no single literal form
+            assert "." + pattern.lstrip("*").lstrip(".") in PROVIDER_SUFFIXES
+            assert "." + pattern.lstrip("*").lstrip(".") in PUBLIC_SUFFIXES
+
+
+# ---- captured bodies replace the confirmation GET ---------------------
+
+def test_the_body_loader_prefers_GET_over_a_method_refusal(tmp_path):
+    """Stage 2 probes each path with GET, POST and MODERN. The non-GET attempts
+    routinely draw an nginx "405 Not Allowed" that says nothing about the slot.
+    Taking the first body at "/" picked that 405 for 9 github.io names whose GET
+    carried the Pages fingerprint, scoring them "occupied" at HIGH confidence."""
+    _setup(tmp_path, "u.github.io", LIVE)
+    _capture(tmp_path, "u.github.io", LIVE, "/", "POST", "405 Not Allowed", 405)
+    _capture(tmp_path, "u.github.io", LIVE, "/", "GET", PAGES_NO_SITE, 404)
+    bodies = s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl"))
+    assert bodies["u.github.io"] == PAGES_NO_SITE
+
+
+def test_an_occupied_slot_is_a_clean_negative_with_no_request(tmp_path):
+    """The platform served something real for this name, so the slot is
+    somebody's - true under every mechanism at once, whether or not anyone has
+    documented how this platform's freed slots behave."""
+    _setup(tmp_path, "taken.vercel.app", LIVE)
+    _capture(tmp_path, "taken.vercel.app", LIVE, "/", "GET", "<html>a real app</html>", 200)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["confidence"] == "high"
+    assert row["verdict"]["review"] is False
+
+
+def test_a_vacant_slot_on_an_unestablished_mechanism_goes_to_review(tmp_path):
+    """Vercel's claim_tenant_slot is null. The platform saying "no deployment"
+    is a HIGH-confidence observation with an unknown consequence, which is what
+    review is for - and never takeoverable, per platforms.json's null rule."""
+    _setup(tmp_path, "vacant.vercel.app", LIVE)
+    _capture(tmp_path, "vacant.vercel.app", LIVE, "/", "GET", VERCEL_UNCLAIMED, 404)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["confidence"] == "high"
+    assert row["verdict"]["review"] is True
+
+
+def test_a_fingerprint_that_cannot_see_the_slot_never_confirms_it(tmp_path):
+    """GitHub Pages serves the same page for a user who exists with no Pages
+    site and for a username nobody holds. claim_tenant_slot is legitimately
+    true - a released username IS claimable - but this body cannot show the
+    slot is released, so it must not confirm one."""
+    entry = next(e for e in PLATFORMS if e["platform"] == "GitHub Pages")
+    assert entry["claim_tenant_slot"] is True
+    assert entry["body_confirms_tenant_slot"] is False
+
+    _setup(tmp_path, "someuser.github.io", LIVE)
+    _capture(tmp_path, "someuser.github.io", LIVE, "/", "GET", PAGES_NO_SITE, 404)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is True
+
+
+# ---- nothing under a provider suffix is dropped silently --------------
+
+def test_a_dark_name_under_an_unvendored_provider_reaches_review(tmp_path,
+                                                                 monkeypatch):
+    """Absence from platforms.json means "not researched", never "not
+    takeoverable". Reading it the other way left 23 dark .ts.net names scored
+    NONE while Tailscale Funnel was simply missing from the database."""
+    monkeypatch.setattr("darkhosts.adapters.PUBLIC_SUFFIXES",
+                        tuple(PUBLIC_SUFFIXES) + (".unvendored.example",))
+    _setup(tmp_path, "app.unvendored.example", DARK)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["method"] == "PROVIDER_TENANT_SLOT"
+    assert row["verdict"]["review"] is True
+    assert row["verdict"]["takeoverable"] is False
+    # And no registry was asked about a suffix its answer could not describe.
+    assert row["rdap_status"] == "NOT_APPLICABLE"
+
+
+def test_a_dark_name_on_an_unresearched_platform_is_a_question_not_a_negative(tmp_path):
+    """platforms.json's contract is that a null mechanism "is an open question,
+    so stage 4 routes it to review - never to silence". The resolving lane
+    honoured that; the dark lane returned a confident negative instead."""
+    _setup(tmp_path, "node.tail1.ts.net", DARK)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["platform"] == "Tailscale Funnel"
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is True

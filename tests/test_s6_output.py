@@ -366,3 +366,26 @@ def test_modern_discover_version_and_supported_list_reach_the_output(tmp_path):
     with open(csv_path, newline="") as f:
         row = next(iter(csv.DictReader(f)))
     assert row["protocol_version_source"] == "discover"
+
+
+def test_review_and_rdap_lifecycle_reach_the_csv(tmp_path):
+    """The CSV is the file a human opens. `review` was written faithfully into
+    the JSON and read by nothing, which for the 509 review rows the tenant-slot
+    lane produces means recorded but not surfaced - and a domain in redemption
+    is time-limited by definition, so a lifecycle nobody sees is a lifecycle
+    that expires unnoticed."""
+    v = _verdict("slot.vercel.app", 443, "RESOLVES", False,
+                 method="PROVIDER_FINGERPRINT", platform="Vercel", confidence="high")
+    v["verdict"]["review"] = True
+    v["verdict"]["rdap_lifecycle"] = {
+        "epp_statuses": ["redemption period"], "events": {},
+        "pending_release": True, "pending_release_reasons": ["redemption_period"],
+    }
+    paths = _setup(tmp_path, [_state("slot.vercel.app", 443, "ALIVE")], verdicts=[v])
+    _output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    with open(csv_path, newline="") as f:
+        row = next(iter(csv.DictReader(f)))
+    assert row["verdict_review"] == "True"
+    assert row["rdap_pending_release"] == "True"
+    assert row["rdap_pending_release_reasons"] == "redemption_period"

@@ -218,9 +218,28 @@ def test_a_platform_that_frees_its_tenant_slot_is_visible_not_silent(tmp_path):
     assert rows[0]["verdict"]["takeoverable"] is False  # ...but never claimed unconfirmed
 
 
-def test_direct_tenant_names_stay_gated_off_by_default(tmp_path):
-    """DEGATE_DIRECT_TENANTS is the footprint switch for the third population.
-    Off (the default), a name that IS a tenant slot is not judged at all."""
+def test_direct_tenant_names_are_judged_by_default(tmp_path):
+    """A name that IS a tenant slot is judged now that judging one costs no
+    request: stage 4 reads the body stage 2 already captured for that host.
+
+    This flipped on 2026-08-22. It was gated because confirming a direct tenant
+    meant a GET to a live host, which widened the footprint beyond "one GET per
+    dark candidate" - and with the lane off, 1,040 names in the 08-22 arms were
+    never judged at all."""
+    _setup(tmp_path, "svc.onrender.com",
+           {"status": "OK", "a": ["203.0.113.10"], "aaaa": [], "cname_chain": []})
+    rows = _run(tmp_path, FakeClient({}), degate=True)
+    assert [r["host"] for r in rows] == ["svc.onrender.com"]
+    assert rows[0]["verdict"]["platform"] == "Render"
+    # Render's claim_tenant_slot is null and no body was captured here, so the
+    # honest answer is an open question - never a silent negative.
+    assert rows[0]["verdict"]["takeoverable"] is False
+    assert rows[0]["verdict"]["review"] is True
+
+
+def test_the_direct_tenant_switch_still_closes_the_lane(tmp_path, monkeypatch):
+    """The footprint switch still works, it just defaults the other way now."""
+    monkeypatch.setattr(config, "DEGATE_DIRECT_TENANTS", False)
     _setup(tmp_path, "svc.onrender.com",
            {"status": "OK", "a": ["203.0.113.10"], "aaaa": [], "cname_chain": []})
     assert _run(tmp_path, FakeClient({}), degate=True) == []

@@ -66,6 +66,8 @@ _PAGES_DEV_RE = re.compile(r"^[a-z0-9.-]*mcp[a-z0-9.-]*\.pages\.dev$", re.I)
 # remote hostnames sit on one of these platform-subdomain suffixes, versus
 # ZERO in the Shodan seed. up.railway.app (not bare railway.app) is
 # deliberate - that's Railway's actual tenant-subdomain pattern.
+from .platforms import PROVIDER_SUFFIXES
+
 PAAS_SUFFIXES = (
     ".vercel.app", ".herokuapp.com", ".fly.dev", ".up.railway.app",
     ".onrender.com", ".workers.dev", ".netlify.app", ".run.app",
@@ -125,12 +127,47 @@ def is_ephemeral_tunnel(hostname):
 # deployer's, so RDAP has nothing useful to say about it. ts.net is here for the
 # same reason the PaaS suffixes are - it is a public suffix, not a domain
 # anyone lets lapse.
-PUBLIC_SUFFIXES = tuple(PAAS_SUFFIXES) + (".ts.net",)
+# Suffixes whose domain belongs to a PROVIDER, not to whoever deployed under it.
+# Derived from platforms.json (see platforms.PROVIDER_SUFFIXES) plus the few
+# providers we know own a suffix but have no takeover entry yet. Keeping the
+# extras explicit is the point: a name under one of these still has a tenant
+# slot somebody could claim, so it must reach review rather than be silently
+# dropped for want of a platforms.json row.
+_UNVENDORED_PROVIDER_SUFFIXES = (
+    ".trycloudflare.com",   # ephemeral tunnels; filtered before the judge anyway
+)
+PUBLIC_SUFFIXES = tuple(sorted(
+    set(PAAS_SUFFIXES) | set(PROVIDER_SUFFIXES) | set(_UNVENDORED_PROVIDER_SUFFIXES)))
+
+
+def provider_owned_suffix(hostname):
+    """The longest provider-owned suffix `hostname` sits UNDER, or None.
+
+    Tests the hostname itself rather than a registrable-domain reduction of it.
+    The reduction is a last-two-labels heuristic, so myapp.up.railway.app came
+    back as railway.app - which is not a suffix we hold - and every multi-label
+    provider suffix (.up.railway.app, .blob.core.windows.net) silently failed
+    the check it was written to pass.
+
+    Longest wins so a name under a more specific suffix is attributed to it.
+    """
+    h = "." + (hostname or "").strip(".").lower()
+    best = None
+    for suffix in PUBLIC_SUFFIXES:
+        if h.endswith(suffix) and h != suffix:
+            if best is None or len(suffix) > len(best):
+                best = suffix
+    return best.lstrip(".") if best else None
 
 
 def is_public_suffix(domain):
-    """True when `domain` is itself a public/platform suffix (workers.dev),
-    rather than a registrable name under one (foo.workers.dev)."""
+    """True when `domain` is itself a provider-owned suffix (workers.dev),
+    rather than a registrable name under one (foo.workers.dev).
+
+    Prefer provider_owned_suffix() for "is this name a tenant slot" - this one
+    only answers the exact-equality question and cannot see multi-label suffixes
+    through a last-two-labels reduction.
+    """
     return ("." + (domain or "").strip(".").lower()) in PUBLIC_SUFFIXES
 
 

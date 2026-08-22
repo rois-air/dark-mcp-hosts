@@ -61,6 +61,21 @@ with open(_DB_PATH, encoding="utf-8") as _f:
     PLATFORMS = json.load(_f)
 
 
+# Every literal suffix a platform owns, derived from the SAME cname_patterns
+# match_cname uses, so the two can never drift. Patterns with an interior
+# wildcard (elb.*.amazonaws.com) have no single literal suffix and are skipped;
+# match_cname still matches them, this set just cannot express them.
+#
+# This exists because a second, hand-maintained list of 15 PaaS suffixes was
+# being used to answer "does this domain belong to a provider" - a question this
+# file already had the data for. It covered 15 of the 76 literal suffixes here.
+PROVIDER_SUFFIXES = frozenset(
+    "." + _pat.lstrip("*").lstrip(".")
+    for _p in PLATFORMS for _pat in _p["cname_patterns"]
+    if "*" not in _pat.lstrip("*.")
+)
+
+
 def match_cname(target):
     """Return the platform entry whose cname_patterns match target, or None."""
     for platform in PLATFORMS:

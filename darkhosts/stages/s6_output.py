@@ -35,6 +35,11 @@ TOOL_VERSION = "1.0.0"
 CSV_FIELDS = [
     "target", "ip", "port", "hosts", "resolution_status", "judged_host",
     "verdict_takeoverable", "verdict_method", "verdict_platform", "verdict_confidence",
+    # review and the RDAP lifecycle were written faithfully into the JSON and
+    # read by nothing. The CSV is the file a human opens, so a row flagged for
+    # review that never appears in it has been recorded, not surfaced - and a
+    # domain in redemption is time-limited by definition.
+    "verdict_review", "rdap_pending_release", "rdap_pending_release_reasons",
     "llm_is_plausibly_mcp", "llm_priority", "llm_one_line_verdict",
     "protocol_version", "protocol_version_source",
     "observed_at", "days_since_last_seen",
@@ -168,6 +173,11 @@ def _csv_row(candidate):
         "verdict_method": verdict.get("method", ""),
         "verdict_platform": verdict.get("platform", ""),
         "verdict_confidence": verdict.get("confidence", ""),
+        "verdict_review": verdict.get("review", ""),
+        "rdap_pending_release": (verdict.get("rdap_lifecycle") or {}).get(
+            "pending_release", ""),
+        "rdap_pending_release_reasons": ";".join(
+            (verdict.get("rdap_lifecycle") or {}).get("pending_release_reasons", [])),
         "llm_is_plausibly_mcp": llm.get("is_plausibly_mcp", ""),
         "llm_priority": llm.get("priority", ""),
         "llm_one_line_verdict": llm.get("one_line_verdict", ""),
