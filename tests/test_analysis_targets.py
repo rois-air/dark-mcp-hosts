@@ -420,7 +420,20 @@ def test_takeoverable_filter_rendered_over_http_includes_the_live_judged_host(tm
         assert "livejudged.example" in body
         assert "dark1.example" in body
         assert f"showing 1-{expected} of {expected}" in body
-        assert "not dark" not in body.split("livejudged.example")[1].split("</tr>")[0]
+        # Isolate THIS row's own <tr>...</tr> - not a fragment between two
+        # occurrences of the hostname within its own row (the expand-toggle
+        # href and the mono <td> both carry it), which round 2 proved can be
+        # empty of the takeover cell entirely and pass vacuously even when
+        # the cell renders "not dark". Anchor on the unique mono-host <td>,
+        # walk back to that row's opening <tr and forward to its own </tr>.
+        marker = f'<td class="mono">{targets._e("livejudged.example")}</td>'
+        marker_pos = body.index(marker)
+        row_start = body.rindex("<tr", 0, marker_pos)
+        row_end = body.index("</tr>", marker_pos) + len("</tr>")
+        row = body[row_start:row_end]
+        assert "livejudged.example" in row
+        assert ">takeoverable<" in row
+        assert ">not dark<" not in row
     finally:
         srv.shutdown()
         srv.server_close()
