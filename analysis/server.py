@@ -392,6 +392,13 @@ def _chat_panel_html(question=None, sql_context=None, snapshot=None, transcript_
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    # D58: a client that declares a Content-Length larger than the bytes it
+    # actually sends (or that just goes silent mid-request) otherwise blocks
+    # self.rfile.read() forever, pinning one thread per half-open connection.
+    # socketserver.StreamRequestHandler.setup() applies this to the socket;
+    # http.server.BaseHTTPRequestHandler.handle_one_request() already catches
+    # the resulting TimeoutError and closes the connection cleanly.
+    timeout = 30
 
     def log_message(self, fmt, *args):
         pass
@@ -436,9 +443,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if _ROUTES.get(split.path) != "drill":
                 self._send(404, "not found")
                 return
-            length = int(self.headers.get("Content-Length") or 0)
+            raw_length = self.headers.get("Content-Length")
+            try:
+                length = int(raw_length) if raw_length is not None else 0
+                if length < 0:
+                    raise ValueError(raw_length)
+            except ValueError:
+                self._send(400, f"bad Content-Length: {raw_length!r}")
+                return
             raw_body = self.rfile.read(length) if length else b""
-            params = dict(parse_qsl(raw_body.decode("utf-8")))
+            try:
+                decoded_body = raw_body.decode("utf-8")
+            except UnicodeDecodeError:
+                self._send(400, "POST body is not valid UTF-8")
+                return
+            params = dict(parse_qsl(decoded_body))
             question = (params.get("q") or "").strip()
             sql_context = params.get("sql") or None
 

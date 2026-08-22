@@ -7,6 +7,7 @@ import shutil
 import socket
 import sqlite3
 import threading
+import time
 from urllib.parse import urlencode
 
 import pytest
@@ -366,6 +367,147 @@ def test_malformed_targets_query_string_returns_200_not_a_dropped_connection(tmp
         for query in ("page=abc", "page=-1", "page=999999", "mcp_confidence=not-a-real-tier"):
             status, _ = _get(srv, f"/targets?{query}")
             assert status == 200, query
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# D58 - four transport paths that returned 500 or hung on malformed input.
+# All measured directly over a raw socket, because http.client validates
+# some of these values itself before a request ever reaches the wire.
+
+def _raw_request(srv, request_bytes, read_timeout=5):
+    sock = socket.create_connection(srv.server_address, timeout=read_timeout)
+    try:
+        sock.sendall(request_bytes)
+        chunks = []
+        try:
+            while True:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        except socket.timeout:
+            pass
+        return b"".join(chunks)
+    finally:
+        sock.close()
+
+
+def _status_of(response_bytes):
+    return int(response_bytes.split(b"\r\n", 1)[0].split(b" ")[1])
+
+
+def test_page_overflow_boundary_around_2_pow_63_renders_200(tmp_path):
+    # D54 already clamps _parse_page to MAX_SAFE_PAGE, well below the point
+    # where (page - 1) * page_size could leave 64-bit signed range - this
+    # pins the exact boundary D58 measured a 500 at before that clamp landed.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        for page in (
+            "99999999999999999999",
+            str(2**63 - 1),
+            str(2**63),
+            str(2**63 + 1),
+            "184467440737095517",
+            "184467440737095518",
+        ):
+            status, _ = _get(srv, f"/targets?page={page}")
+            assert status == 200, page
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_malformed_content_length_returns_400_not_500(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        for bad_length in ("abc", "-5", "1e2", "0x10", "5, 5"):
+            request = (
+                b"POST /drill HTTP/1.1\r\n"
+                b"Host: x\r\n"
+                b"Content-Type: application/x-www-form-urlencoded\r\n"
+                b"Content-Length: " + bad_length.encode() + b"\r\n"
+                b"Connection: close\r\n\r\n"
+            )
+            response = _raw_request(srv, request)
+            assert _status_of(response) == 400, bad_length
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_non_utf8_post_body_returns_400_not_500(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        body = b"q=" + bytes([0xFF, 0xFE])
+        request = (
+            b"POST /drill HTTP/1.1\r\n"
+            b"Host: x\r\n"
+            b"Content-Type: application/x-www-form-urlencoded\r\n"
+            b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+            b"Connection: close\r\n\r\n" + body
+        )
+        response = _raw_request(srv, request)
+        assert _status_of(response) == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_half_open_post_is_closed_by_timeout_not_left_pinning_a_thread(tmp_path, monkeypatch):
+    # D58: Handler.timeout was never set, so a POST that declares more bytes
+    # than it sends never gets a response and pins a thread until the client
+    # closes. Shrink the timeout so the test doesn't wait 30s for it to fire.
+    monkeypatch.setattr(server.Handler, "timeout", 0.5)
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        before = threading.active_count()
+        socks = []
+        for _ in range(5):
+            sock = socket.create_connection(srv.server_address, timeout=5)
+            sock.sendall(
+                b"POST /drill HTTP/1.1\r\n"
+                b"Host: x\r\n"
+                b"Content-Type: application/x-www-form-urlencoded\r\n"
+                b"Content-Length: 100\r\n\r\nXY"
+            )
+            socks.append(sock)
+        peak = threading.active_count()
+        assert peak > before
+
+        deadline = time.monotonic() + 5
+        after = peak
+        while time.monotonic() < deadline:
+            after = threading.active_count()
+            if after <= before:
+                break
+            time.sleep(0.1)
+        assert after <= before, f"threads still pinned: before={before} after={after}"
+    finally:
+        for sock in socks:
+            sock.close()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_backstop_500_still_fires_after_d58s_input_guards(tmp_path, monkeypatch):
+    # D29's named-500 backstop must stay intact for genuine render failures -
+    # D58's new guards sit in front of it, not instead of it.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        def _boom(*args, **kwargs):
+            raise RuntimeError("synthetic post failure for D58")
+
+        monkeypatch.setattr(server.runs, "render_drilldown_body", _boom)
+        status, body = _post(srv, "/drill", {"q": ""})
+        assert status == 500
+        assert "RuntimeError" in body
     finally:
         srv.shutdown()
         srv.server_close()
