@@ -269,6 +269,15 @@ def followups_html(sql, questions):
     return f'<div class="followups"><div class="lbl">Ask about this</div>{links}</div>'
 
 
+def run_link_html(snapshot, text=None):
+    """A link to that run's own drilldown (/drill?snapshot=...) - every
+    reference to a run's name on the Runs screen (a heading, a matrix
+    diagonal cell, a diff-card's run name) should be reachable without
+    going back to the picker and re-selecting it there (D46)."""
+    label = _e(text if text is not None else snapshot)
+    return f'<a href="/drill?{urlencode({"snapshot": snapshot})}">{label}</a>'
+
+
 def render_raw_card(inner_html, anchor=None):
     """Wrap already-rendered HTML in the same outer `<div class="card">`
     shell `render_card` uses, for content that isn't shaped as

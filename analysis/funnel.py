@@ -266,18 +266,48 @@ def mcp_open_rate_by_arm(conn):
     ]
 
 
+ARM_RUN_COUNTS_SQL = "SELECT arm, count(DISTINCT snapshot) FROM inventory_derived GROUP BY arm"
+
+
+def _arm_run_counts(conn):
+    """{arm: count(distinct snapshot)} - lets the caveat's own worked
+    example say when the arm it names is actually a pool of more than one
+    run, rather than silently treating "per arm" as always "per single
+    population" (D46: `censys_web` pools its 08-16 web run and 08-17 delta
+    run - the ONE pair DASHBOARD.md itself singles out as selected to
+    exclude each other's names by construction, and on the real census it is
+    exactly the arm this caveat's own "lowest" side names). Read from
+    `inventory_derived` (materialised, D18) - never `state`, which
+    `test_rendering_the_funnel_twice_issues_no_base_table_scans_either_time`
+    forbids this module from scanning directly."""
+    return dict(conn.execute(ARM_RUN_COUNTS_SQL).fetchall())
+
+
+def _pool_note(arm, run_counts):
+    n = run_counts.get(arm, 1)
+    if n <= 1:
+        return ""
+    return (
+        f" ({_n(n)} runs pooled under this one arm label — admissible here: "
+        "MCP_OPEN is a property of the arm's own deduplicated union of "
+        "targets, not an average across separate populations)"
+    )
+
+
 def _mcp_open_rate_example_html(conn):
     rates = [r for r in mcp_open_rate_by_arm(conn) if r[2] > 0]
     if not rates:
         return ""
+    run_counts = _arm_run_counts(conn)
     if len(rates) == 1:
         arm, _open, _total, pct = rates[0]
-        return f' <b>MCP_OPEN is {pct}% of the {_e(arm)} arm.</b>'
+        return f' <b>MCP_OPEN is {pct}% of the {_e(arm)} arm{_pool_note(arm, run_counts)}.</b>'
     highest = max(rates, key=lambda r: r[3])
     lowest = min(rates, key=lambda r: r[3])
     return (
-        f' <b>MCP_OPEN is {highest[3]}% of the {_e(highest[0])} arm against '
-        f'{lowest[3]}% of the {_e(lowest[0])} arm.</b>'
+        f' <b>MCP_OPEN is {highest[3]}% of the {_e(highest[0])} arm'
+        f'{_pool_note(highest[0], run_counts)} against '
+        f'{lowest[3]}% of the {_e(lowest[0])} arm{_pool_note(lowest[0], run_counts)}.</b>'
     )
 
 

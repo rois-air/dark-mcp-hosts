@@ -932,13 +932,28 @@ def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_pat
         # (switched from `seed` to `state`) finds it and renders a zero-diff
         # card naming the finding rather than skipping the pair silently -
         # one more <h3>/card than before.
+        # D46: every run reference on /runs now links to that run's own
+        # drilldown - the matrix's header cells, row headers and diagonal
+        # cells, the per-run funnel headings, the retraction card's heading
+        # and verdict-cell snapshot labels, and the disagreement card's row
+        # snapshot cells, alongside the one real followup link this fixture
+        # already carried. 16 verified by hand against the live route's own
+        # bytes (printed, each a real /drill?snapshot=<loaded run> or the
+        # pre-existing followup) - not a coincidental count match.
         assert _counts(body) == {
             "h2": 1, "h3": 5, "table": 3, "tfoot": 0, "followups": 1,
-            "followup_links": 1, "strips": 0, "chips": 0, "cards": 5,
+            "followup_links": 16, "strips": 0, "chips": 0, "cards": 5,
         }
         # The two cards this fixture pair exists to exercise (D33) - proof
         # this is the live route's bytes, not a coincidental count match.
-        assert "retracted between analysis_snapshot_d33_a and analysis_snapshot_d33_b" in body
+        # D46: both snapshot names in the heading are now links to their own
+        # drilldown, so the plain-text substring check tolerates the anchor
+        # tag between them the same way the matrix-label test does.
+        assert re.search(
+            r"retracted between (?:<a[^>]*>)?analysis_snapshot_d33_a(?:</a>)? and "
+            r"(?:<a[^>]*>)?analysis_snapshot_d33_b(?:</a>)?",
+            body,
+        )
         assert "disagreeing verdicts within a single snapshot" in body
     finally:
         srv.shutdown()
@@ -978,8 +993,12 @@ def test_composition_and_runs_screens_agree_on_the_dedup_contribution_over_http(
             r'<em style="background:var\(--\w+\)"></em>[^<]+? ([\d,]+)</span>',
             funnel_body,
         )[:2]
+        # D46: the snapshot name inside <h4> is now wrapped in its own
+        # /drill link (every run reference on /runs is a working link to
+        # that run's drilldown) - `(?:<a[^>]*>)?...(?:</a>)?` tolerates the
+        # wrapper without caring whether it's there.
         dedup_counts = re.findall(
-            r'<h4>[\w.\-]+ <span class="n">.*?&middot;\s*([\d,]+)\s*in the deduplicated union',
+            r'<h4>(?:<a[^>]*>)?[\w.\-]+(?:</a>)? <span class="n">.*?&middot;\s*([\d,]+)\s*in the deduplicated union',
             runs_body,
         )
         assert dedup_counts  # non-empty: the equality below isn't vacuous

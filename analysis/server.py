@@ -419,12 +419,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = runs.render_runs_body(conn)
             else:
                 params = dict(parse_qsl(split.query))
-                snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+                snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
                 chat_html = _chat_panel_html(
                     question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
                 )
                 extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-                body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
+                body = runs.render_drilldown_body(conn, snapshot, extra_html=extra, note=note)
             page = render_page(tab, render_banner(data), body)
             self._send(200, page)
         except Exception as exc:
@@ -444,7 +444,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
             conn = self.server.get_conn()
             data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
-            snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+            snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
             transcript_html = ""
             if question:
                 turn = chat.ask(question, db_path=self.server.db_path, run_fn=self.server.run_fn)
@@ -453,7 +453,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 sql_context=sql_context, snapshot=snapshot, transcript_html=transcript_html,
             )
             extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
+            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra, note=note)
             page = render_page("drill", render_banner(data), body)
             self._send(200, page)
         except Exception as exc:

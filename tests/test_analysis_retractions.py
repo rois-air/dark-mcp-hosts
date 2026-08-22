@@ -91,6 +91,16 @@ def test_disagreement_card_names_the_host_and_both_signatures(conn):
     assert "REGISTERED / UNREGISTERED" in html
 
 
+def test_disagreement_card_heading_uses_the_singular_verb_for_one_host(conn):
+    # D46: the heading pluralised the noun ("1 host" not "1 hosts") but not
+    # the verb ("carry" for both n==1 and n>1) - "1 host carry disagreeing
+    # verdicts" is ungrammatical on this fixture's own single-disagreement
+    # data.
+    html = retractions.render_retracted_cards_html(conn)
+    assert "1 host carries disagreeing verdicts" in html
+    assert "1 host carry disagreeing verdicts" not in html
+
+
 # --- rendering ---------------------------------------------------------------
 
 def test_retracted_card_shows_both_verdicts_and_both_snapshots(conn):

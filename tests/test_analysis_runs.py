@@ -303,6 +303,33 @@ def test_drill_route_honors_an_explicit_snapshot_query_param(db_path):
         srv.server_close()
 
 
+def test_drill_route_with_a_bogus_snapshot_says_so_and_falls_back(db_path):
+    # D46: this used to render "No run selected" with no indication that
+    # "bogus" was ever rejected - the same silent-typo failure targets.py's
+    # own page/page_size/paas_zone params were already fixed against.
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill?snapshot=bogus")
+        assert status == 200
+        assert "bogus" in body
+        assert "isn&#x27;t a loaded run" in html.unescape(body) or "isn't a loaded run" in html.unescape(body)
+        assert "No run selected" not in body  # falls back to the latest, not to nothing
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_resolve_snapshot_falls_back_silently_when_none_requested(conn):
+    snapshot, note = runs.resolve_snapshot(conn, None)
+    assert note is None
+    assert snapshot == runs.latest_snapshot(conn)
+
+
+def test_resolve_snapshot_accepts_a_loaded_run_silently(conn):
+    snapshot, note = runs.resolve_snapshot(conn, "analysis_snapshot_2")
+    assert (snapshot, note) == ("analysis_snapshot_2", None)
+
+
 # --- D23: one grain per run - header, matrix, funnel and drill partition agree ---
 
 _DRILL_HEADER_COUNT_RE = re.compile(r"([\d,]+) targets")

@@ -358,7 +358,13 @@ def test_runs_overlap_matrix_uses_short_labels_not_the_full_snapshot_id(scale_se
     matrix = re.search(r'<table class="mx">.*?</table>', body, re.S)
     assert matrix is not None
     assert "08-20 host" in matrix.group(0)  # short_run_label("2026-08-20-d36-scale")
-    assert "2026-08-20-d36-scale" not in matrix.group(0)
+    # D46: every matrix cell/label now links to that run's own drilldown
+    # (/drill?snapshot=<full id>), so the full id legitimately appears inside
+    # an href attribute - scoped to the VISIBLE text (tags stripped), the
+    # same convention cards.py's own topic-code guard uses, so this stays a
+    # check on what a reader sees, not on the markup that makes it clickable.
+    visible = re.sub(r"<[^>]+>", " ", matrix.group(0))
+    assert "2026-08-20-d36-scale" not in visible
 
 
 def test_nav_links_carry_role_tab_alongside_aria_selected(scale_server):

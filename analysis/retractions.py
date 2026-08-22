@@ -147,7 +147,7 @@ def _verdict_cell_html(pill_class, verdict, snapshot, checked_at):
     when = _e(checked_at) if checked_at else _e(snapshot)
     return (
         f'<td><span class="pill {pill_class}">{_e(verdict)}</span> '
-        f'<span class="gloss">{_e(snapshot)} · {when}</span></td>'
+        f'<span class="gloss">{cards.run_link_html(snapshot)} · {when}</span></td>'
     )
 
 
@@ -165,8 +165,8 @@ def _retracted_card_html(snapshot_a, snapshot_b, rows):
             "</tr>"
         )
     return cards.render_raw_card(
-        f"<h3>{n} {plural} retracted between {_e(snapshot_a)} and {_e(snapshot_b)} "
-        "— a code fix, not a change in the world</h3>"
+        f"<h3>{n} {plural} retracted between {cards.run_link_html(snapshot_a)} and "
+        f"{cards.run_link_html(snapshot_b)} — a code fix, not a change in the world</h3>"
         '<p class="means">Identical evidence, different judgement, read directly from '
         "the census verdicts table across two loaded snapshots.</p>"
         '<table><thead><tr><th>Name</th><th>Earlier verdict</th>'
@@ -219,16 +219,17 @@ def _zero_retraction_card_html(conn):
 def _disagreement_card_html(disagreements):
     n = len(disagreements)
     plural = "host" if n == 1 else "hosts"
+    verb = "carries" if n == 1 else "carry"
     rows_html = "".join(
         "<tr>"
         f'<td class="mono">{_e(d["host"])}</td>'
-        f'<td class="gloss">{_e(d["snapshot"])}</td>'
+        f'<td class="gloss">{cards.run_link_html(d["snapshot"])}</td>'
         f'<td>{" / ".join(_e(sig["label"]) for sig in d["signatures"])}</td>'
         "</tr>"
         for d in disagreements
     )
     return cards.render_raw_card(
-        f"<h3>{n} {plural} carry disagreeing verdicts within a single snapshot</h3>"
+        f"<h3>{n} {plural} {verb} disagreeing verdicts within a single snapshot</h3>"
         '<p class="means">Different ports of the same name were judged differently '
         "in the same run — a naive per-host reduction would silently pick one and "
         "could misreport it as a retraction between two runs. Excluded from the "

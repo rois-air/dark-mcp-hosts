@@ -242,6 +242,18 @@ def query_targets(conn, filters=None, page=1, page_size=DEFAULT_PAGE_SIZE, now=N
     return rows, total
 
 
+def probe_target_total(conn, filters, now):
+    """SUM(port_count) under the active filter - the port grain alongside
+    `query_targets`' own host-grain total, so the screen's `.count` line can
+    state both grains the way the mockup does (D46: it showed only the host
+    grain, against this project's own one-grain rule)."""
+    base = _select_sql()
+    where_sql, params = _apply_filters(filters, now)
+    return conn.execute(
+        f"SELECT COALESCE(SUM(port_count), 0) FROM ({base}){where_sql}", params
+    ).fetchone()[0]
+
+
 def _latest_capture_path(conn, target_id, snapshot):
     """The endpoint path of the most recently observed capture for this exact
     (target_id, snapshot) - the same tie-break inventory.py's own dedup uses
@@ -395,6 +407,63 @@ _FILTER_UNION_SOURCE = (
 )
 
 
+PROVENANCE_COVERAGE_SQL = f"SELECT count(provenance), count(*) FROM {_FILTER_UNION_SOURCE}"
+
+
+def _provenance_label(conn):
+    """D46: the Provenance filter offered a dropdown that, on the real
+    census, cannot narrow anything at all - every row is NULL because the
+    field hasn't landed upstream yet (CLAUDE.md's Upstream dependencies
+    table). The label now states its own coverage rather than letting a
+    reader discover "any value here does nothing" by trial and error."""
+    present, total = conn.execute(PROVENANCE_COVERAGE_SQL).fetchone()
+    if total == 0:
+        return "Provenance"
+    if present == 0:
+        return f"Provenance (0 of {total:,} rows carry a value — can't narrow yet)"
+    return f"Provenance ({present:,} of {total:,} rows carry a value)"
+
+
+CHECKED_AT_COVERAGE_SQL = (
+    "SELECT count(*), count(checked_at), "
+    "count(CASE WHEN verdict_takeoverable IS NOT NULL THEN 1 END) FROM "
+    "(SELECT checked_at, verdict_takeoverable FROM inventory_host_derived "
+    "UNION ALL SELECT checked_at, verdict_takeoverable FROM inventory_ip_host_derived)"
+)
+
+
+def _checked_at_caveat(conn):
+    """D46: the Checked column renders '-' for every blank cell with no
+    stated reason, unlike every other empty-by-construction column on this
+    table. A blank is one of two different things - a host never in scope
+    for a stage-4 verdict at all (not dark), or a dark host that DOES carry
+    a verdict whose checked_at hasn't landed upstream yet (04_verdicts.json,
+    "in progress" per CLAUDE.md) - and cache-is-sacred means an old verdict
+    is never re-run just to backfill the field. Both counts are computed,
+    never hardcoded, so this stays honest as more runs land the field."""
+    total, present, verdicted = conn.execute(CHECKED_AT_COVERAGE_SQL).fetchone()
+    if present == total:
+        return ""
+    never_checked = total - verdicted
+    unstamped = verdicted - present
+    parts = [
+        f"<b>Checked is blank for {total - present:,} of {total:,} rows, for two "
+        "different reasons.</b>"
+    ]
+    if never_checked:
+        parts.append(
+            f"{never_checked:,} were never in scope for a stage-4 verdict at all "
+            "(not dark)."
+        )
+    if unstamped:
+        parts.append(
+            f"The remaining {unstamped:,} DO carry a stage-4 verdict, but its "
+            "checked_at hasn't landed in this census's 04_verdicts.json upstream "
+            "yet."
+        )
+    return " ".join(parts)
+
+
 def _distinct(conn, expr, source="inventory_host_derived"):
     rows = conn.execute(
         f"SELECT DISTINCT {expr} FROM {source} WHERE {expr} IS NOT NULL ORDER BY {expr}"
@@ -481,6 +550,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     resolved_now = _parse_now(now) if now is not None else census_now(conn)
     rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
+    port_total = probe_target_total(conn, filters, resolved_now)
 
     provenance_values = _distinct(conn, "provenance", source=_FILTER_UNION_SOURCE) + ["ABSENT"]
     arm_values = _distinct(conn, "arm", source=_FILTER_UNION_SOURCE)
@@ -500,7 +570,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         _select_field("last_seen_live", _last_seen_live_options(resolved_now.date().isoformat()), filters["last_seen_live"], "Last seen live"),
         _select_field("last_seen_source", _opt_pairs(_LAST_SEEN_SOURCE_OPTIONS), filters["last_seen_source"], "Last seen source"),
         _select_field("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
-        _select_field("provenance", _opt_pairs(provenance_values), filters["provenance"], "Provenance"),
+        _select_field("provenance", _opt_pairs(provenance_values), filters["provenance"], _provenance_label(conn)),
         _select_field("arm", _opt_pairs(arm_values), filters["arm"], "Arm"),
         _select_field("snapshot", _opt_pairs(snapshot_values), filters["snapshot"], "Snapshot"),
         _select_field("domain_class", _opt_pairs(domain_class_values), filters["domain_class"], "Domain class"),
@@ -598,6 +668,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         ip_open=f'{ip_summary["open_count"]:,}',
         reason=inventory.IP_EXCLUSION_REASON,
     )
+    checked_at_caveat = _checked_at_caveat(conn)
+    if checked_at_caveat:
+        checked_at_caveat = f'<div class="caveat">{checked_at_caveat}</div>'
     ip_summary_details = (
         "<details><summary>show the query</summary><pre>"
         f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
@@ -620,9 +693,14 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f'<a href="?{_nav_query_string(persisted, page_size, prev_page)}">&laquo; prev</a>'
         if page > 1 else '<span class="disabled">&laquo; prev</span>'
     )
+    # D46: gating on `showing_end < total` alone left `next »` live past the
+    # last page - an out-of-range page renders zero rows, so showing_end is
+    # 0, and 0 < total is true for any non-empty table (page 99999 linked to
+    # page 100000). Gate on the page itself being in range instead: there is
+    # a next page iff this page didn't already reach `total`.
     next_link = (
         f'<a href="?{_nav_query_string(persisted, page_size, next_page)}">next &raquo;</a>'
-        if showing_end < total else '<span class="disabled">next &raquo;</span>'
+        if page * page_size < total else '<span class="disabled">next &raquo;</span>'
     )
     pager_html = (
         '<div class="pager">' + prev_link
@@ -634,12 +712,14 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         '<section id="targets"><h2>Every probed target '
         '<span class="n">host grain · expand a row for its ports</span></h2>'
         f'<form class="filters" method="get">{filter_html}'
-        f'<div class="count">{total:,} host row{"s" if total != 1 else ""} under the active filter</div>'
+        f'<div class="count">{total:,} host row{"s" if total != 1 else ""} under the active '
+        f'filter &middot; {port_total:,} probe target{"s" if port_total != 1 else ""}</div>'
         "</form>"
         f"{page_note_html}"
         f"{pager_html}"
         f"{table_html}"
         f'<div class="caveat">{empty_date_caveat}{ip_summary_details}</div>'
+        f"{checked_at_caveat}"
         f"{ip_followups}"
         "</section>"
     )

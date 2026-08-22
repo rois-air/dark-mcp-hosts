@@ -188,6 +188,16 @@ def test_render_body_pager_disables_next_on_the_last_page(conn):
     assert '<span class="disabled">next &raquo;</span>' in body
 
 
+def test_render_body_pager_disables_next_past_the_last_page(conn):
+    # D46: the old gate was `showing_end < total` - on an out-of-range page
+    # the row set is empty, so showing_end is 0 and 0 < 8 is true, leaving
+    # "next »" live and pointing at page 100000. Gate on the page itself
+    # being in range instead.
+    body = targets.render_body(conn, "page=99999&page_size=3", now=NOW)
+    assert '<span class="disabled">next &raquo;</span>' in body
+    assert "page=100000" not in body
+
+
 def test_render_body_page_size_query_param_changes_the_row_count(conn):
     body = targets.render_body(conn, "page_size=3", now=NOW)
     assert "showing 1-3 of 8" in body
@@ -603,6 +613,70 @@ def test_caveat_ip_figures_change_when_the_fixture_set_changes(tmp_path):
         assert "<b>2 IP-keyed rows</b>" in body
     finally:
         conn2.close()
+
+
+def test_provenance_label_states_its_own_coverage(conn):
+    # D46: the dropdown used to say just "Provenance", giving no hint that
+    # (on the real census) picking any option does nothing because every
+    # row is NULL. The fixture here has 2 of 8 rows carrying a value.
+    body = targets.render_body(conn, "", now=NOW)
+    assert "Provenance (2 of 8 rows carry a value)" in body
+
+
+def test_provenance_label_names_zero_coverage_when_nothing_narrows(tmp_path):
+    # A census where the field genuinely hasn't landed on any loaded run -
+    # the label must say the filter can't narrow anything, not just "0".
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        present, total = conn2.execute(targets.PROVENANCE_COVERAGE_SQL).fetchone()
+        assert present == 0 and total > 0
+        label = targets._provenance_label(conn2)
+        assert label == f"Provenance (0 of {total} rows carry a value — can't narrow yet)"
+    finally:
+        conn2.close()
+
+
+def test_checked_at_caveat_names_the_never_in_scope_reason(conn):
+    # D46: 5 of this fixture's 8 host rows have no stage-4 verdict at all
+    # (never dark) - the other 3 do carry a verdict, and this fixture's own
+    # verdicts.json stamps checked_at on all of them, so only the
+    # never-in-scope reason applies here.
+    body = targets.render_body(conn, "", now=NOW)
+    assert "Checked is blank for 5 of 8 rows" in body
+    assert "never in scope for a stage-4 verdict" in body
+
+
+def test_checked_at_caveat_names_the_unstamped_reason_when_a_verdict_predates_the_field(tmp_path):
+    # A verdict that exists but was written before checked_at landed
+    # upstream (this fixture's verdicts.json carries no checked_at key at
+    # all) is a DIFFERENT reason for a blank cell than "never checked" -
+    # both must be named, never collapsed into one vague caveat.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot"), db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        caveat = targets._checked_at_caveat(conn2)
+        assert "DO carry a stage-4 verdict" in caveat
+        assert "hasn't landed" in caveat
+    finally:
+        conn2.close()
+
+
+def test_checked_at_caveat_is_empty_when_every_row_is_stamped():
+    class _FakeConn:
+        def execute(self, sql, *a):
+            class _R:
+                def fetchone(self):
+                    return (10, 10, 4)
+            return _R()
+
+    assert targets._checked_at_caveat(_FakeConn()) == ""
 
 
 def test_no_count_anywhere_in_this_caveat_is_a_string_literal():

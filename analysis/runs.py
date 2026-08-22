@@ -285,13 +285,17 @@ def _overlap_card_html(conn):
         )
 
     labels = {s: load.short_run_label(s) for s in snapshots}
-    header_cells = "".join(f'<th class="n">{_e(labels[s])}</th>' for s in snapshots)
+    header_cells = "".join(
+        f'<th class="n">{cards.run_link_html(s, labels[s])}</th>' for s in snapshots
+    )
     body_rows = []
     for a in snapshots:
         cells = "".join(
-            f'<td class="n{_matrix_cell_class(a, b)}">{_n(matrix[a][b])}</td>' for b in snapshots
+            f'<td class="n{_matrix_cell_class(a, b)}">'
+            f'{cards.run_link_html(a, _n(matrix[a][b])) if a == b else _n(matrix[a][b])}</td>'
+            for b in snapshots
         )
-        body_rows.append(f"<tr><th>{_e(labels[a])}</th>{cells}</tr>")
+        body_rows.append(f"<tr><th>{cards.run_link_html(a, labels[a])}</th>{cells}</tr>")
 
     return cards.render_raw_card(
         f"<h3>Only {_n(multi)} of {_n(total)} targets ({pct}%) appear in more than one run</h3>"
@@ -352,7 +356,7 @@ def _per_run_funnel_html(conn, run):
     )
     return (
         '<div class="run-funnel">'
-        f'<h4>{_e(snapshot)} <span class="n">{_e(run["arm"])} &middot; {_n(total)} targets'
+        f'<h4>{cards.run_link_html(snapshot)} <span class="n">{_e(run["arm"])} &middot; {_n(total)} targets'
         f'{union_note}</span></h4>'
         f'<p class="gloss">{sources}</p>'
         f'<div class="bands">{_mini_bands_html(confidence, _CONFIDENCE_ORDER)}</div>'
@@ -528,25 +532,30 @@ def _drill_state_card_html(conn, snapshot, run_total):
     )
 
 
-def render_drilldown_body(conn, snapshot, extra_html=""):
+def render_drilldown_body(conn, snapshot, extra_html="", note=None):
     """The `<section id="drill">` header + state card for one run
     (mockup.html #drill). `extra_html` is appended inside the section before
     the closing tag - the run picker and the chat form (D15/D16's) are
     rendered by server.py and passed in here rather than this module
-    reaching for them itself."""
+    reaching for them itself. `note` (D46), when given, is a rejection
+    reason from `resolve_snapshot` - rendered the same way targets.py's own
+    page/zone/page_size rejection notes are, so a bad `?snapshot=` on this
+    route says so instead of rendering "No run selected" with no
+    explanation of why the value it was given didn't apply."""
+    note_html = f'<p class="null">{_e(note)}</p>' if note else ""
     runs = {r["snapshot"]: r for r in list_runs(conn)}
     run = runs.get(snapshot)
     if run is None:
         return (
             '<section id="drill"><h2>No run selected</h2>'
-            f"<p>Pick a run below to drill into.</p>{extra_html}</section>"
+            f"{note_html}<p>Pick a run below to drill into.</p>{extra_html}</section>"
         )
     commit = _short_commit(run["code_commit"])
     subtitle = f'arm: {run["arm"]} &middot; {_n(run["targets"])} targets &middot; code_commit {_e(commit)}'
     card_html = _drill_state_card_html(conn, snapshot, run["targets"])
     return (
         f'<section id="drill"><h2>{_e(snapshot)} <span class="n">{subtitle}</span></h2>'
-        f"{card_html}{extra_html}</section>"
+        f"{note_html}{card_html}{extra_html}</section>"
     )
 
 
@@ -565,5 +574,26 @@ def render_run_picker_html(conn, selected=None):
 
 
 def latest_snapshot(conn):
-    rows = [r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM seed ORDER BY snapshot")]
+    """D46: was `SELECT DISTINCT snapshot FROM seed` - a different grain
+    than `list_runs`/the picker, both of which read `state` (D23: `state`
+    is a strict superset of `seed` on every run measured, so a run whose
+    only rows are seed-less would be invisible to the old query but still
+    show up in the picker). Harmless while every loaded run has at least one
+    `seed` row, latent the day one doesn't."""
+    rows = [r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM state ORDER BY snapshot")]
     return rows[-1] if rows else None
+
+
+def resolve_snapshot(conn, requested):
+    """Validate a `snapshot` request param against the loaded runs, the
+    same way targets._parse_page/_parse_page_size/_parse_paas_zone validate
+    theirs: a missing value falls back to the latest run silently, but an
+    explicit value that names no loaded run falls back too - and says so,
+    rather than rendering '/drill?snapshot=bogus' as an unlabelled 'No run
+    selected' the way it did before D46. Returns (snapshot, note)."""
+    known = {r["snapshot"] for r in list_runs(conn)}
+    if not requested:
+        return latest_snapshot(conn), None
+    if requested in known:
+        return requested, None
+    return latest_snapshot(conn), f"{requested!r} isn't a loaded run — showing the latest."

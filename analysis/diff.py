@@ -177,7 +177,8 @@ def _zero_diff_card_html(snap_a, snap_b):
     else:
         reason = "The targets these two runs share simply did not change mcp_state."
     return cards.render_raw_card(
-        f"<h3>0 targets show a different mcp_state between {_e(snap_a)} and {_e(snap_b)}</h3>"
+        f"<h3>0 targets show a different mcp_state between "
+        f"{cards.run_link_html(snap_a)} and {cards.run_link_html(snap_b)}</h3>"
         '<p class="means">A pair that shares a target is still worth naming even at '
         "zero — a missing row here would read as \"never compared\", not "
         f'"compared, found unchanged."</p><div class="caveat">{reason}</div>'
@@ -212,7 +213,8 @@ def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None, pa
     commit_b_txt = _e(_short_commit(commit_b))
 
     return cards.render_raw_card(
-        f"<h3>{_n(total)} targets show a different mcp_state between {_e(snap_a)} and {_e(snap_b)} "
+        f"<h3>{_n(total)} targets show a different mcp_state between "
+        f"{cards.run_link_html(snap_a)} and {cards.run_link_html(snap_b)} "
         f"— but only {_n(len(changed))} of them are comparable at all</h3>"
         '<p class="means">A difference between two runs has at least three causes and '
         "the record distinguishes none of them, so a target enters the changed table "
