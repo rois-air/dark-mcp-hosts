@@ -316,6 +316,16 @@ def _create_supporting_indexes(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_state_target_snapshot ON state (target_id, snapshot)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_verdicts_target_snapshot ON verdicts (target_id, snapshot)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_seed_target_snapshot ON seed (target_id, snapshot)")
+    # D44: diff.py's HTTP_PATHS_SQL (WHERE snapshot=? AND layer_reached='http'
+    # AND target_id IN (...)) selects only target_id/path - a covering index
+    # in this exact column order lets sqlite answer it from the index alone,
+    # never touching a `captures` table row. D32's own Learnings explicitly
+    # declined this index as out of scope; D44 measured the full-scan
+    # alternative at 892 MB of I/O across four snapshots and adds it.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_captures_snapshot_layer_target_path "
+        "ON captures (snapshot, layer_reached, target_id, path)"
+    )
 
 
 # D19: which snapshots `load_all` skipped and why, so the banner can name a

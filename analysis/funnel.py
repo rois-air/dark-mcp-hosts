@@ -314,8 +314,11 @@ _ALLOWED_PCT_PATTERNS = (
 
 # D43: widening the guard to the whole page (findings section included)
 # surfaced two real false positives that are '%' but never a rate:
-# `paas_zone_by_watchlist`'s own SQL uses `LIKE '%.' || zone`, HTML-escaped
-# into every card's collapsed <details>; and every followup link's
+# `paas_zone_by_watchlist`'s own SQL used `LIKE '%.' || zone` (D44 replaced
+# that join with a GROUP BY over the stored `paas_zone` column, so this
+# particular source no longer applies, but the stripping below stays - SQL
+# text in a <details> is never a rate regardless of what it contains), HTML-
+# escaped into every card's collapsed <details>; and every followup link's
 # `urlencode`d href carries percent-encoding for its `q`/`sql` params
 # (`%3F`, `%28`, ...) - and because hex digits are half the alphabet of a
 # percent-escape, one escape's trailing digit routinely sits right next to

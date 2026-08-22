@@ -26,7 +26,7 @@ import datetime
 import html as html_lib
 from urllib.parse import parse_qsl, urlencode
 
-from . import cards, classify, derivations, derive, inventory
+from . import cards, classify, derive, inventory
 
 DEFAULT_PAGE_SIZE = 50
 MIN_PAGE_SIZE = 1
@@ -76,16 +76,19 @@ _EQUALITY_FILTERS = (
     "mcp_confidence", "access", "last_seen_source", "arm", "snapshot", "kind",
 )
 
-# Every column selected out of the host-grain union, before the three
-# computed columns (domain_class / paas_zone / takeover_code) are appended -
-# kept as an explicit list (not `i.*`) so the two UNION ALL halves are
-# guaranteed to line up column-for-column regardless of view definition order.
+# Every column selected out of the host-grain union, before the
+# takeover_code computed column is appended - kept as an explicit list (not
+# `i.*`) so the two UNION ALL halves are guaranteed to line up column-for-
+# column regardless of view definition order. domain_class/paas_zone are
+# D44 stored columns on inventory_host_derived/inventory_ip_host_derived
+# (derive.py's DOMAIN_COLUMNS_SQL) - read directly rather than re-derived
+# here a second time.
 _TARGET_COLUMNS = (
     "target_id", "host", "port", "authority", "kind", "arm", "snapshot",
     "resolution_status", "liveness", "mcp_state", "framework", "cors_scope",
     "verdict_takeoverable", "verdict_review", "provenance", "checked_at",
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
-    "last_seen_live_reason", "port_count",
+    "last_seen_live_reason", "port_count", "domain_class", "paas_zone",
 )
 
 _EMPTY_DATE_CAVEAT = (
@@ -133,9 +136,7 @@ WITH targets AS (
     UNION ALL
     SELECT {cols} FROM inventory_ip_host_derived
 )
-SELECT *, {derivations.domain_class_case_sql('authority', 'kind')} AS domain_class,
-       {derivations.paas_zone_case_sql('authority')} AS paas_zone,
-       {_TAKEOVER_CASE_SQL} AS takeover_code
+SELECT *, {_TAKEOVER_CASE_SQL} AS takeover_code
 FROM targets
 """
 

@@ -170,12 +170,17 @@ ORDER BY tier_rank DESC, targets DESC
 
 def domain_shape(conn):
     """Domain shape by distinct hostname: IP_LITERAL / DYNAMIC_DNS /
-    PAAS_TENANT / PROVIDER_RDNS / CUSTOM_DOMAIN, ported from classify.py's
-    vendored suffix/zone data rather than re-derived from the story prose."""
-    query = f"""
-SELECT {_domain_class_case_sql('authority', 'kind')} AS domain_class,
-       count(DISTINCT host) AS hostnames
-FROM inventory
+    PAAS_TENANT / PROVIDER_RDNS / CUSTOM_DOMAIN. D44: `domain_class` is now a
+    stored column on `inventory_derived` (derive.py's DOMAIN_COLUMNS_SQL,
+    still built from classify.py's vendored suffix/zone data via this
+    module's own `_domain_class_case_sql` - computed once at load time
+    instead of once per render) - reads `inventory_derived` instead of
+    re-deriving the CASE over `inventory` per query. Same row set either way:
+    `inventory_derived` is a LEFT JOIN onto `inventory` keyed on target_id,
+    at most one match, so its row count is exactly `inventory`'s."""
+    query = """
+SELECT domain_class, count(DISTINCT host) AS hostnames
+FROM inventory_derived
 GROUP BY domain_class
 ORDER BY hostnames DESC, domain_class
 """.strip()
@@ -189,21 +194,34 @@ def paas_zone_by_watchlist(conn):
     the table reads as "not checked". `seen_by` is derived from the arms
     actually present on the matching rows (never a hardcoded absence list -
     the corrected bug this replaces claimed workers.dev was absent from the
-    seed while the registry arm alone had 344 probed / 210 open there)."""
+    seed while the registry arm alone had 344 probed / 210 open there).
+
+    D44: was a LEFT JOIN of the full `inventory_derived` union (65,659 rows)
+    against the 22-zone watchlist on a leading-wildcard LIKE, TWICE - 2.89M
+    pattern evaluations, 5.55s of an 8.43s warm funnel render, with no index
+    able to help a leading '%'. `paas_zone` is now a stored column (same
+    "longest zone suffix wins" rule as classify.paas_zone - ZONE_WATCHLIST is
+    a subset of classify.PAAS_ZONES, so a watchlist zone that matches is
+    always the row's own winning `paas_zone`), so the card is a single GROUP
+    BY over `inventory_derived` (one pass, non-NULL `paas_zone` rows only -
+    far fewer than the full union) followed by a tiny join against the
+    22-row watchlist, instead of the reverse."""
     watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
     query = f"""
 WITH watchlist(zone) AS (VALUES {watchlist_values}),
-zone_rows AS (
-    SELECT w.zone AS zone, i.target_id AS target_id,
-           i.mcp_confidence AS mcp_confidence, i.mcp_state AS mcp_state
-    FROM watchlist w
-    LEFT JOIN inventory_derived i
-        ON lower(rtrim(i.authority, '.')) LIKE '%.' || w.zone
+per_zone AS (
+    SELECT paas_zone AS zone,
+           count(*) AS probed,
+           sum(CASE WHEN mcp_confidence <> 'NONE' THEN 1 ELSE 0 END) AS mcp_present,
+           sum(CASE WHEN mcp_state = 'MCP_OPEN' THEN 1 ELSE 0 END) AS open_count
+    FROM inventory_derived
+    WHERE paas_zone IS NOT NULL
+    GROUP BY paas_zone
 ),
 zone_arms AS (
-    SELECT DISTINCT w.zone AS zone, i.arm AS arm
-    FROM watchlist w
-    JOIN inventory_derived i ON lower(rtrim(i.authority, '.')) LIKE '%.' || w.zone
+    SELECT DISTINCT paas_zone AS zone, arm
+    FROM inventory_derived
+    WHERE paas_zone IS NOT NULL
 ),
 seen AS (
     SELECT zone,
@@ -211,15 +229,15 @@ seen AS (
     FROM zone_arms
     GROUP BY zone
 )
-SELECT z.zone,
-       count(z.target_id) AS probed,
-       sum(CASE WHEN z.mcp_confidence <> 'NONE' THEN 1 ELSE 0 END) AS mcp_present,
-       sum(CASE WHEN z.mcp_state = 'MCP_OPEN' THEN 1 ELSE 0 END) AS open_count,
+SELECT w.zone,
+       coalesce(pz.probed, 0) AS probed,
+       coalesce(pz.mcp_present, 0) AS mcp_present,
+       coalesce(pz.open_count, 0) AS open_count,
        coalesce(seen.seen_by, 'not seeded by any arm') AS seen_by
-FROM zone_rows z
-LEFT JOIN seen ON seen.zone = z.zone
-GROUP BY z.zone
-ORDER BY open_count DESC, z.zone
+FROM watchlist w
+LEFT JOIN per_zone pz ON pz.zone = w.zone
+LEFT JOIN seen ON seen.zone = w.zone
+ORDER BY open_count DESC, w.zone
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)

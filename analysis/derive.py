@@ -47,7 +47,7 @@ that one representation, never the raw column.
 stdlib sqlite3 only, no file I/O, no network - this module only ever touches
 the connection it is given.
 """
-from . import inventory
+from . import derivations, inventory
 
 # --- axis 1: mcp_confidence -------------------------------------------------
 CONFIRMED_STATES = {"MCP_OPEN", "MCP_AUTH_PROTECTED", "MCP_PRESENT_DISABLED"}
@@ -228,12 +228,28 @@ def _normalise_ts_sql(expr):
     return f"strftime('%Y-%m-%dT%H:%M:%S+00:00', {expr})"
 
 
-def _derived_view_sql(view_name, base_view):
+# D44: paas_zone (and domain_class, which targets.py used to re-derive with
+# its own inline CASE per query) materialised here too - the same case-SQL
+# helper derivations.py already defines, computed once at load time instead
+# of once per render. Kept as a string appended to `_derived_view_sql`'s
+# SELECT list (rather than hardcoded into it) so the mini, columns-only base
+# table `tests/test_analysis_derive.py` drives directly - which carries no
+# `authority`/`kind` column at all - is untouched.
+DOMAIN_COLUMNS_SQL = (
+    f", {derivations.domain_class_case_sql('i.authority', 'i.kind')} AS domain_class"
+    f", {derivations.paas_zone_case_sql('i.authority')} AS paas_zone"
+)
+
+
+def _derived_view_sql(view_name, base_view, extra_columns_sql=""):
     """Same shape for any host- or port-grain base view: D09's targets table
     needs the mcp_confidence/access/last_seen_* columns at the host grain too
     (both the real-name grain and the IP-literal grain, so IP-keyed rows can
     still be shown - see inventory.inventory_ip_host), not just D03's
-    port-grain `inventory`."""
+    port-grain `inventory`. `extra_columns_sql`, if given, is spliced
+    straight into the final SELECT list (see DOMAIN_COLUMNS_SQL above) -
+    empty by default so a caller with no `authority`/`kind` column (the mini
+    base table in tests/test_analysis_derive.py) is unaffected."""
     return f"""
 CREATE VIEW {view_name} AS
 WITH seed_seen AS (
@@ -268,6 +284,7 @@ SELECT
         WHEN ss.max_seed_date IS NOT NULL THEN NULL
         ELSE sr.reason
     END AS last_seen_live_reason
+    {extra_columns_sql}
 FROM {base_view} i
 LEFT JOIN seed_seen ss ON ss.target_id = i.target_id
 LEFT JOIN seed_reason sr ON sr.target_id = i.target_id
@@ -283,9 +300,13 @@ _INVENTORY_DERIVED_BUILD = "_inventory_derived_recursive_build"
 _INVENTORY_HOST_DERIVED_BUILD = "_inventory_host_derived_recursive_build"
 _INVENTORY_IP_HOST_DERIVED_BUILD = "_inventory_ip_host_derived_recursive_build"
 
-INVENTORY_DERIVED_VIEW_SQL = _derived_view_sql(_INVENTORY_DERIVED_BUILD, "inventory")
-INVENTORY_HOST_DERIVED_VIEW_SQL = _derived_view_sql(_INVENTORY_HOST_DERIVED_BUILD, "inventory_host")
-INVENTORY_IP_HOST_DERIVED_VIEW_SQL = _derived_view_sql(_INVENTORY_IP_HOST_DERIVED_BUILD, "inventory_ip_host")
+INVENTORY_DERIVED_VIEW_SQL = _derived_view_sql(_INVENTORY_DERIVED_BUILD, "inventory", DOMAIN_COLUMNS_SQL)
+INVENTORY_HOST_DERIVED_VIEW_SQL = _derived_view_sql(
+    _INVENTORY_HOST_DERIVED_BUILD, "inventory_host", DOMAIN_COLUMNS_SQL
+)
+INVENTORY_IP_HOST_DERIVED_VIEW_SQL = _derived_view_sql(
+    _INVENTORY_IP_HOST_DERIVED_BUILD, "inventory_ip_host", DOMAIN_COLUMNS_SQL
+)
 
 # (table name, build view name, its CREATE VIEW sql) - rebuilt in this order
 # every call, same idempotency guarantee as inventory.ensure_views.

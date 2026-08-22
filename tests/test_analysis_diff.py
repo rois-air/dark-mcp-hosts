@@ -136,7 +136,11 @@ def test_render_runs_body_includes_the_diff_card(conn):
 
 class _CountingConnection(sqlite3.Connection):
     def execute(self, sql, params=()):
-        if sql == diff.HTTP_PATHS_SQL:
+        # D44: HTTP_PATHS_SQL is now a template (`{placeholders}` filled in
+        # per call with however many target_ids are missing from the cache),
+        # so no single call's SQL text equals the raw constant any more -
+        # match on the fixed prefix instead.
+        if sql.startswith("SELECT DISTINCT target_id, path FROM captures"):
             self.http_paths_calls.append(params)
         return super().execute(sql, params)
 
@@ -189,3 +193,51 @@ def test_state_diff_called_directly_still_defaults_to_its_own_fresh_cache(conn):
     result_1 = diff.state_diff(conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b")
     result_2 = diff.state_diff(conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b")
     assert result_1 == result_2
+
+
+# --- D44: the path lookup is bounded by the diff, not by the snapshot -------
+
+def _build_conn_with_noise(noise_count):
+    """One real state-differing, HTTP-comparable target (t1:443) plus
+    `noise_count` UNCHANGED targets that share no state difference at all -
+    each carrying its own HTTP-layer capture row. A pre-D44 full-snapshot
+    scan would read 1 + noise_count capture rows to answer this diff; the
+    bounded fetch must read exactly 1 (t1:443's own path), regardless of
+    how large noise_count is."""
+    conn = sqlite3.connect(":memory:", factory=_CountingConnection)
+    conn.http_paths_calls = []
+    conn.execute(
+        "CREATE TABLE state (target_id TEXT, host TEXT, port INTEGER, "
+        "snapshot TEXT, mcp_state TEXT, liveness TEXT)"
+    )
+    conn.execute("CREATE TABLE captures (target_id TEXT, path TEXT, snapshot TEXT, layer_reached TEXT)")
+    conn.execute("CREATE TABLE seed (target_id TEXT, snapshot TEXT)")
+    conn.execute("CREATE TABLE provenance (snapshot TEXT, kind TEXT, key TEXT, value TEXT)")
+    for snapshot, mcp_state in (("s1", "MCP_OPEN"), ("s2", "MCP_AUTH_PROTECTED")):
+        conn.execute(
+            "INSERT INTO state VALUES ('t1:443', 't1.example', 443, ?, ?, 'HTTP_OK')",
+            (snapshot, mcp_state),
+        )
+        conn.execute("INSERT INTO captures VALUES ('t1:443', '/mcp', ?, 'http')", (snapshot,))
+        for i in range(noise_count):
+            target_id = f"noise{i}:443"
+            conn.execute(
+                "INSERT INTO state VALUES (?, ?, 443, ?, 'NOT_MCP_UNVERIFIED', 'HTTP_OK')",
+                (target_id, f"noise{i}.example", snapshot),
+            )
+            conn.execute("INSERT INTO captures VALUES (?, '/noise', ?, 'http')", (target_id, snapshot))
+    conn.commit()
+    return conn
+
+
+def test_path_fetch_is_bounded_by_the_diff_result_not_the_snapshot_size():
+    conn = _build_conn_with_noise(noise_count=500)
+    try:
+        result = diff.state_diff(conn, "s1", "s2")
+    finally:
+        conn.close()
+    assert len(result["changed"]) == 1  # only t1:443 differs; the 500 noise targets are unchanged
+    total_rows_fetched = sum(len(params) - 1 for params in conn.http_paths_calls)  # -1 for the snapshot arg
+    assert total_rows_fetched == 2  # one target_id (t1:443) fetched per snapshot, never the 500 noise ones
+    fetched_target_ids = {t for params in conn.http_paths_calls for t in params[1:]}
+    assert fetched_target_ids == {"t1:443"}

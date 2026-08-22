@@ -147,6 +147,78 @@ def test_paas_zone_watchlist_reproduces_via_d05(conn, db_path):
     _assert_reproduces_via_d05(derivations.paas_zone_by_watchlist(conn), db_path)
 
 
+# --- D44: paas_zone is a stored column, not a per-query LIKE join ------------
+
+def test_zone_card_sql_contains_no_like_against_the_watchlist(conn):
+    query = derivations.paas_zone_by_watchlist(conn).sql
+    assert "LIKE" not in query.upper()
+
+
+def test_paas_zone_case_sql_has_exactly_one_call_site_outside_its_own_module():
+    # The old design had TWO independent implementations of "does this
+    # authority belong to this zone" - derivations.paas_zone_case_sql (used
+    # by targets.py) and paas_zone_by_watchlist's own LIKE-join. D44 collapses
+    # to one: paas_zone_case_sql is called from exactly one place (derive.py,
+    # building the stored column) - never re-implemented or re-called
+    # per-query anywhere else in the package.
+    import inspect
+    from analysis import cards, chat, classify, derivations, funnel, load, runs, sql, targets
+
+    modules = (
+        cards, chat, classify, derivations, derive, funnel, inventory,
+        load, runs, sql, targets,
+    )
+    call_sites = []
+    for module in modules:
+        if module is derivations:
+            continue  # its own definition, not a call site
+        source = inspect.getsource(module)
+        if "paas_zone_case_sql(" in source:
+            call_sites.append(module.__name__)
+    assert call_sites == ["analysis.derive"]
+
+
+def test_paas_zone_by_watchlist_rows_are_byte_identical_to_the_old_like_join(conn):
+    # Re-derive the OLD (pre-D44) LIKE-join query inline and assert it
+    # produces the exact same rows as the new stored-column GROUP BY, on the
+    # same fixture data - the requirement is that switching mechanisms never
+    # changes what a reader sees.
+    watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
+    old_query = f"""
+WITH watchlist(zone) AS (VALUES {watchlist_values}),
+zone_rows AS (
+    SELECT w.zone AS zone, i.target_id AS target_id,
+           i.mcp_confidence AS mcp_confidence, i.mcp_state AS mcp_state
+    FROM watchlist w
+    LEFT JOIN inventory_derived i
+        ON lower(rtrim(i.authority, '.')) LIKE '%.' || w.zone
+),
+zone_arms AS (
+    SELECT DISTINCT w.zone AS zone, i.arm AS arm
+    FROM watchlist w
+    JOIN inventory_derived i ON lower(rtrim(i.authority, '.')) LIKE '%.' || w.zone
+),
+seen AS (
+    SELECT zone,
+           CASE WHEN count(arm) = 1 THEN max(arm) || ' only' ELSE group_concat(arm, ' + ') END AS seen_by
+    FROM zone_arms
+    GROUP BY zone
+)
+SELECT z.zone,
+       count(z.target_id) AS probed,
+       sum(CASE WHEN z.mcp_confidence <> 'NONE' THEN 1 ELSE 0 END) AS mcp_present,
+       sum(CASE WHEN z.mcp_state = 'MCP_OPEN' THEN 1 ELSE 0 END) AS open_count,
+       coalesce(seen.seen_by, 'not seeded by any arm') AS seen_by
+FROM zone_rows z
+LEFT JOIN seen ON seen.zone = z.zone
+GROUP BY z.zone
+ORDER BY open_count DESC, z.zone
+""".strip()
+    old_rows = conn.execute(old_query).fetchall()
+    new_rows = derivations.paas_zone_by_watchlist(conn).rows
+    assert list(new_rows) == old_rows
+
+
 # --- dark_definitions ----------------------------------------------------------
 
 def test_dark_definitions_side_by_side(conn, db_path):

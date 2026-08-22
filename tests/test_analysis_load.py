@@ -92,6 +92,31 @@ def test_load_writes_db_with_expected_tables_and_touches_nothing_in_snapshot_dir
         conn.close()
 
 
+# --- D44: the covering index for diff.py's bounded path lookup --------------
+
+def test_covering_index_for_diff_path_query_exists_and_needs_no_table_fetch(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_DIR, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        names = {
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='captures'"
+            )
+        }
+        assert "idx_captures_snapshot_layer_target_path" in names
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT DISTINCT target_id, path FROM captures "
+            "WHERE snapshot = ? AND layer_reached = 'http' AND target_id IN (?, ?) "
+            "AND path IS NOT NULL",
+            ("analysis_snapshot", "dark1.example:443", "dark2.example:443"),
+        ).fetchall()
+        detail = " ".join(row[-1] for row in plan)
+        assert "COVERING INDEX idx_captures_snapshot_layer_target_path" in detail
+    finally:
+        conn.close()
+
+
 def test_with_captures_populates_body_snippet_and_default_load_does_not(tmp_path):
     with_path = str(tmp_path / "with_captures.sqlite")
     load.load_snapshot(FIXTURE_DIR, with_path, with_captures=True)

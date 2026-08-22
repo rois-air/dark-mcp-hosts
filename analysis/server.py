@@ -12,6 +12,7 @@ import html
 import http.server
 import os
 import sqlite3
+import threading
 from urllib.parse import parse_qsl, urlsplit
 
 from . import chat, funnel, load, runs, targets
@@ -211,14 +212,19 @@ def _listed_checksum_count(snapshots_root, snapshot):
         return sum(1 for line in f if line.strip())
 
 
-def banner_data(db_path, snapshots_root=None):
+def banner_data(db_path, snapshots_root=None, conn=None):
     """Which snapshots the live DB has loaded, which the snapshot root on
     disk has but the DB doesn't (split into "excluded for a known, recorded
     reason" - D19 - versus genuinely unexplained), and each loaded
     snapshot's SHA256SUMS status - never a single green tick, always the
     not-verifiable and mismatched ones named, and the coverage caveat when a
-    manifest lists more files than the 5 this loader ever checks."""
-    conn = load_readonly_connection(db_path)
+    manifest lists more files than the 5 this loader ever checks.
+
+    `conn`, if given, is used as-is and never closed (D44: the server's own
+    per-thread cached connection); when omitted (every existing direct
+    caller/test) a connection is opened and closed here exactly as before."""
+    owns_conn = conn is None
+    conn = conn if conn is not None else load_readonly_connection(db_path)
     try:
         loaded = sorted(r[0] for r in conn.execute("SELECT DISTINCT snapshot FROM seed"))
         statuses = {}
@@ -231,7 +237,8 @@ def banner_data(db_path, snapshots_root=None):
             # that's simply zero recorded exclusions, not an error.
             excluded = {}
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
 
     on_disk = load.discover_snapshot_ids(snapshots_root or load.SNAPSHOTS_ROOT)
     not_loaded = [s for s in on_disk if s not in loaded and s not in excluded]
@@ -396,43 +403,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if tab is None:
                 self._send(404, "not found")
                 return
-            data = banner_data(self.server.db_path, self.server.snapshots_root)
+            conn = self.server.get_conn()
+            data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
             if tab == "targets":
-                conn = load_readonly_connection(self.server.db_path)
-                try:
-                    # D30: never let this default to the wall clock - the
-                    # census is frozen, so the range filters must be anchored
-                    # to the census's own latest observation.
-                    body = targets.render_body(conn, split.query, now=targets.census_now(conn))
-                finally:
-                    conn.close()
+                # D30: never let this default to the wall clock - the
+                # census is frozen, so the range filters must be anchored
+                # to the census's own latest observation.
+                body = targets.render_body(conn, split.query, now=targets.census_now(conn))
             elif tab == "funnel":
                 params = dict(parse_qsl(split.query))
-                conn = load_readonly_connection(self.server.db_path)
-                try:
-                    body = funnel.render_body(
-                        conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
-                    )
-                finally:
-                    conn.close()
+                body = funnel.render_body(
+                    conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
+                )
             elif tab == "runs":
-                conn = load_readonly_connection(self.server.db_path)
-                try:
-                    body = runs.render_runs_body(conn)
-                finally:
-                    conn.close()
+                body = runs.render_runs_body(conn)
             else:
                 params = dict(parse_qsl(split.query))
-                conn = load_readonly_connection(self.server.db_path)
-                try:
-                    snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
-                    chat_html = _chat_panel_html(
-                        question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
-                    )
-                    extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-                    body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
-                finally:
-                    conn.close()
+                snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+                chat_html = _chat_panel_html(
+                    question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
+                )
+                extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
+                body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
             page = render_page(tab, render_banner(data), body)
             self._send(200, page)
         except Exception as exc:
@@ -450,21 +442,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
             question = (params.get("q") or "").strip()
             sql_context = params.get("sql") or None
 
-            data = banner_data(self.server.db_path, self.server.snapshots_root)
-            conn = load_readonly_connection(self.server.db_path)
-            try:
-                snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
-                transcript_html = ""
-                if question:
-                    turn = chat.ask(question, db_path=self.server.db_path, run_fn=self.server.run_fn)
-                    transcript_html = chat.render_transcript_html(turn)
-                chat_html = _chat_panel_html(
-                    sql_context=sql_context, snapshot=snapshot, transcript_html=transcript_html,
-                )
-                extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-                body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
-            finally:
-                conn.close()
+            conn = self.server.get_conn()
+            data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
+            snapshot = params.get("snapshot") or runs.latest_snapshot(conn)
+            transcript_html = ""
+            if question:
+                turn = chat.ask(question, db_path=self.server.db_path, run_fn=self.server.run_fn)
+                transcript_html = chat.render_transcript_html(turn)
+            chat_html = _chat_panel_html(
+                sql_context=sql_context, snapshot=snapshot, transcript_html=transcript_html,
+            )
+            extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
+            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra)
             page = render_page("drill", render_banner(data), body)
             self._send(200, page)
         except Exception as exc:
@@ -496,6 +485,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class DashboardServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._thread_local = threading.local()
+
+    def get_conn(self):
+        """D44: one read-only sqlite connection per request-handling thread,
+        opened once and reused for the rest of that thread's requests -
+        `ThreadingHTTPServer` gives every persistent (HTTP/1.1 keep-alive)
+        client connection its own thread, so this is the natural cache
+        boundary. Before this, every single GET/POST opened AND closed its
+        own connection (twice, once for `banner_data` and once for the
+        route body), discarding sqlite's own page cache on every request."""
+        conn = getattr(self._thread_local, "conn", None)
+        if conn is None:
+            conn = load_readonly_connection(self.db_path)
+            self._thread_local.conn = conn
+        return conn
 
 
 def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, run_fn=None):
