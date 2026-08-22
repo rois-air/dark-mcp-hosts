@@ -972,9 +972,85 @@ def test_render_body_with_out_of_range_page_says_so_and_links_back(conn):
     assert "8 host rows under the active filter" in body
 
 
-def test_render_body_with_malformed_filter_value_returns_zero_rows_not_an_exception(conn):
+def test_render_body_with_malformed_filter_value_says_so_and_drops_the_filter(conn):
+    # D54: this used to assert "0 host rows under the active filter" - the
+    # defect itself (a typo read as "nothing matches" instead of "unknown
+    # value, ignored"). The filter must be DROPPED, not silently applied, so
+    # the full unfiltered total (8) renders, with a note naming the typo.
     body = targets.render_body(conn, "mcp_confidence=not-a-real-tier", now=NOW)
-    assert "0 host rows under the active filter" in body
+    assert "8 host rows under the active filter" in body
+    assert "not-a-real-tier" in html.unescape(body)
+    assert "isn't a known MCP confidence value" in html.unescape(body)
+
+
+# D54: every enum filter must reject a value outside its own known set the
+# same way - drop it, say so, never apply it as a WHERE clause nothing
+# matches (the old defect) NOR silently skip the WHERE clause and return
+# everything (last_seen_live's old defect - see the module's
+# _LAST_SEEN_LIVE_RANGES handling before this story). Values chosen here are
+# guaranteed absent from the D09 fixture's own data (arm/snapshot/provenance
+# checked above in this file).
+_ENUM_FILTER_BOGUS = {
+    "mcp_confidence": "not-a-real-tier",
+    "access": "not-a-real-access",
+    "last_seen_source": "not-a-real-source",
+    "takeover": "not-a-real-code",
+    "provenance": "not-a-real-provenance",
+    "arm": "not-a-real-arm",
+    "snapshot": "not-a-real-snapshot",
+    "domain_class": "not-a-real-class",
+    "kind": "not-a-real-kind",
+    "last_seen_live": "not-a-real-range",
+}
+
+
+@pytest.mark.parametrize("key,bogus", sorted(_ENUM_FILTER_BOGUS.items()))
+def test_every_enum_filter_rejects_a_bogus_value_and_drops_it_from_links(conn, key, bogus):
+    body = targets.render_body(conn, f"{key}={bogus}", now=NOW)
+    # Named in a rejection note...
+    assert bogus in html.unescape(body)
+    # ...but never applied as the filter (the full total still renders)...
+    assert "8 host rows under the active filter" in body
+    # ...and never carried into a pager/toggle link for a reader to silently
+    # re-submit.
+    assert f"{key}={bogus}" not in body
+
+
+def test_render_body_with_a_valid_snapshot_value_filters_normally_with_no_note(conn):
+    body = targets.render_body(conn, "snapshot=analysis_snapshot_d09", now=NOW)
+    assert "isn't a known snapshot" not in html.unescape(body)
+    assert "8 host rows under the active filter" in body
+
+
+# --- D54: an unfiltered zero-row result explains itself, naming the filter --
+
+def test_render_body_with_a_filter_combination_matching_nothing_names_the_filters(conn):
+    body = targets.render_body(conn, "mcp_confidence=CONFIRMED&access=DISABLED", now=NOW)
+    unescaped = html.unescape(body)
+    assert "No rows match the active filter" in unescaped
+    assert "mcp_confidence=CONFIRMED" in unescaped
+    assert "access=DISABLED" in unescaped
+
+
+# --- D54: host LIKE wildcards must be literal, and a NUL byte is rejected ---
+
+def test_host_filter_percent_is_literal_not_a_wildcard(conn):
+    rows, total = targets.query_targets(conn, {"host": "%"}, now=NOW)
+    assert total == 0
+
+
+def test_host_filter_underscore_is_literal_not_a_wildcard(conn):
+    rows, total = targets.query_targets(conn, {"host": "_"}, now=NOW)
+    assert total == 0
+
+
+def test_render_body_rejects_a_host_value_containing_a_nul_byte(conn):
+    body = targets.render_body(conn, "host=a%00zzzzz", now=NOW)
+    unescaped = html.unescape(body)
+    assert "NUL byte" in unescaped
+    assert "\x00" not in body
+    # Never echoed into the search box's value attribute either.
+    assert "value=\"a" not in body or "\x00" not in body
 
 
 # --- D32: the domain_class filter list is a constant, not a full-union scan --

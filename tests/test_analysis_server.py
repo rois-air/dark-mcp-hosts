@@ -371,6 +371,29 @@ def test_malformed_targets_query_string_returns_200_not_a_dropped_connection(tmp
         srv.server_close()
 
 
+def test_targets_and_drill_respond_consistently_to_a_bogus_snapshot(tmp_path):
+    # D54: `/targets?snapshot=nope` used to silently empty the table (the
+    # value was applied as a WHERE clause nothing matches) while
+    # `/drill?snapshot=nope` correctly said "showing the latest" - the exact
+    # cross-route inconsistency this story's requirement forbids. Neither
+    # route may now apply an unrecognised snapshot silently: /targets drops
+    # the filter (all snapshots), /drill falls back to the latest run - both
+    # explain the substitution in a rendered note.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        t_status, t_body = _get(srv, "/targets?snapshot=nope")
+        d_status, d_body = _get(srv, "/drill?snapshot=nope")
+        assert t_status == 200 and d_status == 200
+        assert "nope" in html.unescape(t_body)
+        assert "nope" in html.unescape(d_body)
+        # Never silently empty: the real (unfiltered) total still renders.
+        assert "0 host rows under the active filter" not in t_body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_do_get_and_do_post_wrap_their_entire_body_in_a_try_except():
     # Structural guard, mirroring this project's other AST-based source
     # checks (test_detection_only, test_no_network_at_import): do_GET and

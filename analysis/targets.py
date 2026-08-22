@@ -636,6 +636,22 @@ def _parse_page_size(raw, default):
     return size, None
 
 
+def _active_filters_description(persisted):
+    """Human-readable list of the filters actually applied - what an empty
+    result set names as the reason, so "nothing matches" is always paired
+    with the combination that produced it rather than left for the reader
+    to reconstruct from the (possibly long) query string."""
+    if not persisted:
+        return "no filter"
+    parts = []
+    for key, value in persisted.items():
+        if key == "host":
+            parts.append(f"host contains {value!r}")
+        else:
+            parts.append(f"{key}={value}")
+    return ", ".join(parts)
+
+
 def _nav_query_string(persisted, page_size, page):
     """A prev/next/toggle link's query string - every active filter, the
     current page_size, and the target page. Always explicit about
@@ -650,11 +666,8 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     page_size, size_note = _parse_page_size(params.get("page_size"), page_size)
     expanded = {h for h in (params.get("expand") or "").split(",") if h}
     filters = {k: params.get(k, "") for k in FILTER_KEYS}
-    filters["paas_zone"], zone_note = _parse_paas_zone(filters["paas_zone"])
 
     resolved_now = _parse_now(now) if now is not None else census_now(conn)
-    rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
-    port_total = probe_target_total(conn, filters, resolved_now)
 
     provenance_values = _distinct(conn, "provenance", source=_FILTER_UNION_SOURCE) + ["ABSENT"]
     arm_values = _distinct(conn, "arm", source=_FILTER_UNION_SOURCE)
@@ -664,6 +677,41 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     # rediscover five values that are statically fixed. classify.DOMAIN_CLASSES
     # is that same fixed set, in the same branch order.
     domain_class_values = classify.DOMAIN_CLASSES
+
+    # D54: every enum filter validated the same way `_parse_paas_zone`
+    # already validated its own - drop the value and say so rather than let
+    # a typo silently apply as a WHERE clause nothing matches (or, for
+    # last_seen_live specifically, silently apply as NO where clause at
+    # all - see the module docstring on _validate_choice). Static option
+    # tuples validate against themselves; provenance/arm/snapshot validate
+    # against the DB's own current distinct values, so a filter option this
+    # page never offers can never be "valid" either.
+    filters["mcp_confidence"], mcp_confidence_note = _validate_choice(
+        filters["mcp_confidence"], _MCP_CONFIDENCE_OPTIONS, "MCP confidence value", "all confidence levels")
+    filters["access"], access_note = _validate_choice(
+        filters["access"], _ACCESS_OPTIONS, "access value", "all access states")
+    filters["last_seen_source"], last_seen_source_note = _validate_choice(
+        filters["last_seen_source"], _LAST_SEEN_SOURCE_OPTIONS, "last-seen source", "all sources")
+    filters["takeover"], takeover_note = _validate_choice(
+        filters["takeover"], tuple(TAKEOVER_LABELS), "takeover state", "all takeover states")
+    filters["provenance"], provenance_note = _validate_choice(
+        filters["provenance"], tuple(provenance_values), "provenance value", "all provenance values")
+    filters["arm"], arm_note = _validate_choice(
+        filters["arm"], tuple(arm_values), "arm", "all arms")
+    filters["snapshot"], snapshot_note = _validate_choice(
+        filters["snapshot"], tuple(snapshot_values), "snapshot", "all snapshots")
+    filters["domain_class"], domain_class_note = _validate_choice(
+        filters["domain_class"], domain_class_values, "domain class", "all domain classes")
+    filters["kind"], kind_note = _validate_choice(
+        filters["kind"], _KIND_OPTIONS, "kind", "all kinds")
+    filters["last_seen_live"], last_seen_live_note = _validate_choice(
+        filters["last_seen_live"], tuple(_LAST_SEEN_LIVE_RANGES) + ("never",),
+        "last-seen-live range", "all dates")
+    filters["paas_zone"], zone_note = _parse_paas_zone(filters["paas_zone"])
+    filters["host"], host_note = _validate_host(filters["host"])
+
+    rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
+    port_total = probe_target_total(conn, filters, resolved_now)
 
     def _opt_pairs(values):
         return [(v, v) for v in values]
@@ -755,6 +803,15 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             f'(page {page} of {total:,} row{"s" if total != 1 else ""} under the active filter). '
             f'<a href="?{back_qs}">Back to page 1</a>.</p></div>'
         )
+    elif not rows:
+        # D54: total == 0 too - zero rows match the active filter combination
+        # at all (not a page boundary). A bare <tbody></tbody> under this
+        # heading read as a bug with no way to tell "nothing matches" from
+        # "the page crashed silently" - name the filters that produced zero.
+        table_html = (
+            '<div class="tblwrap"><p class="null">No rows match the active filter '
+            f"({_e(_active_filters_description(persisted))}).</p></div>"
+        )
     else:
         table_html = (
             '<div class="tblwrap"><table><thead><tr>'
@@ -787,7 +844,12 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         [f'Which snapshots contributed the {ip_summary["total"]:,} IP-keyed rows?'],
     )
 
-    notes = [n for n in (page_note, size_note, zone_note) if n]
+    notes = [n for n in (
+        page_note, size_note, zone_note, host_note,
+        mcp_confidence_note, access_note, last_seen_source_note, takeover_note,
+        provenance_note, arm_note, snapshot_note, domain_class_note, kind_note,
+        last_seen_live_note,
+    ) if n]
     page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
 
     if rows:
