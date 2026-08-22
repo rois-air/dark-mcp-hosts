@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D48 PaaS-zone watchlist target-vs-name dedup",
+  "seed": {
+    "source_counts": {
+      "shodan": 5
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 5
+  },
+  "snapshot": "analysis_snapshot_d48_paas_dedup",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "Synthetic fixture for D48's target-vs-name grain fix on the PaaS-zone watchlist card - one host on two ports plus two more single-port hosts in the same watchlist zone."
+}

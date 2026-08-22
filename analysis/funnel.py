@@ -778,32 +778,55 @@ def _paas_zone_progression_html(rows):
     return " &rarr; ".join(f"{present:,}" for _arm, _probed, present in rows)
 
 
+def _paas_zone_progression_climbs(rows):
+    """True only if the MCP-present-name count is non-decreasing from the
+    oldest loaded arm to the newest, AND actually rises somewhere. D48: the
+    pre-existing version's `ORDER BY mcp_present ASC` made an ascending read
+    unavoidable no matter what the data said - a claim that cannot be false
+    is not a finding. `rows` here is ordered by each arm's own first-seen
+    snapshot (derivations.paas_zone_mcp_present_by_arm), a choice made
+    independently of this check, so this can and does come back False on
+    real fixture data (see test_paas_zone_progression_can_fail_to_climb)."""
+    names = [present for _arm, _probed, present in rows]
+    return len(names) >= 2 and all(a <= b for a, b in zip(names, names[1:])) and names[0] < names[-1]
+
+
 def _paas_zone_card_html(conn):
     card = derivations.paas_zone_by_watchlist(conn)
-    by_zone = {row[0]: row for row in card.rows}
+    watchlist_total = derivations.paas_zone_watchlist_mcp_present_total(conn)
     open_total = sum(row[3] for row in card.rows)
     probed_total = sum(row[1] for row in card.rows)
     top_zone_row = max(card.rows, key=lambda row: row[3]) if card.rows else None
     top_zone, _tp, _tm, top_open, _tseen = top_zone_row or (None, 0, 0, 0, None)
 
-    progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
-    if len(progression) >= 2:
-        weakest_arm, _wp, weakest_n = progression[0]
-        strongest_arm, _sp, strongest_n = progression[-1]
-        heading = (
-            f"MCP-present PaaS-zone names climb {_paas_zone_progression_html(progression)} "
-            f"as the seed arm changes — the {_e(weakest_arm)} arm found {weakest_n:,}, "
-            f"the {_e(strongest_arm)} arm found {strongest_n:,}"
-        )
+    progression = derivations.paas_zone_mcp_present_by_arm(conn)
+    prog_rows = progression.rows
+    if len(prog_rows) >= 2:
+        oldest_arm, _op, oldest_n = prog_rows[0]
+        newest_arm, _np, newest_n = prog_rows[-1]
+        progression_html = _paas_zone_progression_html(prog_rows)
+        if _paas_zone_progression_climbs(prog_rows):
+            heading = (
+                f"MCP-present PaaS-zone names climb {progression_html} — oldest arm "
+                f"first, the {_e(oldest_arm)} arm found {oldest_n:,}, the "
+                f"{_e(newest_arm)} arm found {newest_n:,}"
+            )
+        else:
+            heading = (
+                f"MCP-present PaaS-zone names run {progression_html} — oldest arm "
+                f"first, the {_e(oldest_arm)} arm found {oldest_n:,}, the "
+                f"{_e(newest_arm)} arm found {newest_n:,} — not a steady climb"
+            )
         meaning = (
-            f"Counting the same metric across every loaded arm — MCP-present names in a "
-            f"fixed {len(card.rows)}-zone watchlist — the figure climbs as the seed arm "
-            "changes. The gap is about which arm looked, not about the zone."
+            f"The same {len(card.rows)}-zone watchlist, counted by distinct name, one "
+            "arm at a time, oldest arm first by its own first-seen snapshot — never "
+            "sorted by the count itself. A change here is about which arm looked, "
+            "not about the zone."
         )
     else:
         heading = (
             f"{open_total:,} MCP servers found open across the seeded PaaS zone watchlist "
-            f"({probed_total:,} probed)"
+            f"({probed_total:,} names probed)"
         )
         meaning = _PAAS_ZONE_MEANING
 
@@ -818,6 +841,11 @@ def _paas_zone_card_html(conn):
     if top_zone and top_open:
         followups.append(f"Are the {top_zone} servers distinct deployments or one template repeated?")
 
+    headline_query_html = (
+        "<details><summary>show the headline's own query</summary><pre>"
+        f"{_e(progression.sql)}</pre></details>"
+    )
+
     return cards.render_card(
         heading,
         meaning,
@@ -827,6 +855,11 @@ def _paas_zone_card_html(conn):
         mono_columns={"zone"},
         pill={"seen_by": _seen_by_pill_variant},
         caveat=_PAAS_ZONE_CAVEAT,
+        extra_html=headline_query_html,
+        partition=cards.PartitionSpec(
+            column="mcp_present", expected_total=watchlist_total,
+            label="MCP-present names, whole watchlist",
+        ),
         followups=followups,
         anchor="paas-zone-watchlist",
     )

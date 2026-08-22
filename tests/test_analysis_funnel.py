@@ -550,6 +550,173 @@ def test_findings_cards_sql_reproduces_their_rendered_rows_via_d05(conn, db_path
         assert list(result.rows) == list(card.rows)
 
 
+def test_paas_zone_headline_query_is_also_in_the_card_details_and_reproduces_via_d05(conn, db_path):
+    # D48 requirement 2: the PaaS card's HEADING is derived from a
+    # different query (the by-arm progression) than its TABLE (the by-zone
+    # breakdown) - before this story only the table's own SQL was in the
+    # card's <details>, so the number in the heading was unreproducible
+    # from anything on the page.
+    progression = derivations.paas_zone_mcp_present_by_arm(conn)
+    body = funnel.render_body(conn)
+    sql_blocks = [html.unescape(s) for s in _extract_sql_blocks(body)]
+    assert progression.sql in sql_blocks
+
+    result = sql.run_sql(progression.sql, db_path=db_path)
+    assert result.columns == progression.columns
+    assert list(result.rows) == list(progression.rows)
+
+
+# --- D48: PaaS-zone watchlist card - grain, ordering, partition ------------
+
+FIXTURE_D48_DEDUP = os.path.join(HERE, "fixtures", "analysis_snapshot_d48_paas_dedup")
+
+
+def test_paas_zone_card_states_the_grain_and_the_ordering(conn):
+    # D48 requirement 1 + 3: the heading and meaning must say what's being
+    # counted (names, by distinct host) and how the arms are ordered (each
+    # arm's own first-seen snapshot, never by the metric) - never leave a
+    # reader to assume "climbs" describes the data rather than the sort.
+    body = funnel.render_body(conn)
+    section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+    assert "distinct name" in section
+    assert "oldest arm first" in section
+
+
+def test_paas_zone_progression_can_fail_to_climb(conn):
+    # D48 requirement 3 acceptance: "a test asserts the claim can fail on
+    # data where the figure does not climb." The registry+web fixture pair
+    # this module's own `conn` loads has the registry arm (3 MCP-present
+    # watchlist names) freeze BEFORE the censys_web arm (1) - oldest-arm-
+    # first order is a real decrease, not a manufactured one.
+    progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
+    assert [present for _arm, _probed, present in progression] == [3, 1]
+    assert not funnel._paas_zone_progression_climbs(progression)
+
+    body = funnel.render_body(conn)
+    section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+    assert "not a steady climb" in section
+    assert "climb " not in section  # the falsifiable branch never uses the word bare
+
+
+def test_paas_zone_progression_climbs_when_the_data_actually_does():
+    names = [("old", 5, 1), ("new", 5, 5)]
+    assert funnel._paas_zone_progression_climbs(names)
+
+
+def test_paas_zone_progression_excludes_a_non_watchlist_paas_zone(tmp_path):
+    # D48: appspot.com is PAAS_TENANT (classify.PAAS_ZONES) but NOT on
+    # classify.ZONE_WATCHLIST - the by-arm progression used to have no
+    # watchlist filter at all (`WHERE paas_zone IS NOT NULL`, all 37 zones),
+    # so a host like leaky.appspot.com leaked into "MCP-present PaaS-zone
+    # NAMES" despite the heading and gloss both claiming a fixed watchlist.
+    path = str(tmp_path / "d48.sqlite")
+    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        from analysis import derive
+        derive.ensure_view(conn)
+        conn.commit()
+
+        progression = derivations.paas_zone_mcp_present_by_arm(conn)
+        assert progression.rows == [("shodan", 3, 2)]  # names, watchlist-only
+
+        # The old, unfiltered query WOULD have picked up leaky.appspot.com.
+        old_query = """
+SELECT arm,
+       count(*) AS probed,
+       sum(CASE WHEN mcp_confidence <> 'NONE' THEN 1 ELSE 0 END) AS mcp_present
+FROM inventory_derived
+WHERE paas_zone IS NOT NULL
+GROUP BY arm
+""".strip()
+        old_rows = conn.execute(old_query).fetchall()
+        assert old_rows == [("shodan", 5, 4)]
+        assert old_rows != progression.rows
+    finally:
+        conn.close()
+
+
+def test_paas_zone_by_watchlist_counts_names_not_targets(tmp_path):
+    # D48: a host probed on two ports (dedup1.workers.dev:443 and :80, both
+    # MCP-present) must count once, not twice - the exact mechanism the
+    # story pins to the real census's azurewebsites.net (218 probed / 197
+    # present at target grain vs 113 / 102 at name grain).
+    path = str(tmp_path / "d48b.sqlite")
+    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        from analysis import derive
+        derive.ensure_view(conn)
+        conn.commit()
+
+        rows = {row[0]: row[1:] for row in derivations.paas_zone_by_watchlist(conn).rows}
+        probed, mcp_present, open_count, _seen_by = rows["workers.dev"]
+        assert (probed, mcp_present, open_count) == (3, 2, 1)  # names
+
+        old_target_grain = conn.execute("""
+SELECT count(*),
+       sum(CASE WHEN mcp_confidence <> 'NONE' THEN 1 ELSE 0 END),
+       sum(CASE WHEN mcp_state = 'MCP_OPEN' THEN 1 ELSE 0 END)
+FROM inventory_derived WHERE paas_zone = 'workers.dev'
+""").fetchone()
+        assert old_target_grain == (4, 3, 2)  # targets - the pre-D48 defect
+        assert old_target_grain != (probed, mcp_present, open_count)
+    finally:
+        conn.close()
+
+
+def test_paas_zone_watchlist_partition_matches_an_independent_total(tmp_path):
+    # D48 requirement 5: the partition's expected_total must come from a
+    # query written independently of the by-zone breakdown, so a future
+    # edit that drops the watchlist filter from only ONE of the two queries
+    # (exactly how this story's defect happened) fails loudly via
+    # cards.PartitionMismatch instead of rendering silently.
+    path = str(tmp_path / "d48c.sqlite")
+    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        from analysis import derive
+        derive.ensure_view(conn)
+        conn.commit()
+
+        card = derivations.paas_zone_by_watchlist(conn)
+        by_zone_total = sum(row[2] for row in card.rows)
+        independent_total = derivations.paas_zone_watchlist_mcp_present_total(conn)
+        assert by_zone_total == independent_total == 2
+
+        body = funnel.render_body(conn)  # must not raise cards.PartitionMismatch
+        assert 'id="paas-zone-watchlist"' in body
+    finally:
+        conn.close()
+
+
+def test_paas_zone_meaning_fallback_is_reachable_with_a_single_loaded_arm(tmp_path):
+    # D48 requirement 4: _PAAS_ZONE_MEANING must be reachable, not dead
+    # weight the no-hardcoded-counts guard protects for nothing. It renders
+    # whenever fewer than two arms carry watchlist data - true of every
+    # single-snapshot load, not just a hypothetical.
+    path = str(tmp_path / "d48d.sqlite")
+    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        from analysis import derive
+        derive.ensure_view(conn)
+        conn.commit()
+
+        progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
+        assert len(progression) < 2  # exactly one arm loaded
+
+        body = funnel.render_body(conn)
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        assert funnel._PAAS_ZONE_MEANING in section
+    finally:
+        conn.close()
+
+
 # --- D18: materialisation timing guard --------------------------------------
 
 _BASE_TABLES = ("captures", "state", "verdicts")

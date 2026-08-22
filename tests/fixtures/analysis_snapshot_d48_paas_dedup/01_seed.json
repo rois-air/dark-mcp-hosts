@@ -1,0 +1,97 @@
+[
+  {
+    "aliases": [],
+    "authority": "dedup1.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dedup1.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "dedup1.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 80,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dedup1.workers.dev:80"
+  },
+  {
+    "aliases": [],
+    "authority": "dedup2.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "dedup2.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "quiet.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "quiet.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "leaky.appspot.com",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "leaky.appspot.com:443"
+  }
+]

@@ -219,6 +219,54 @@ ORDER BY open_count DESC, z.zone
     assert list(new_rows) == old_rows
 
 
+# --- D48: target-vs-name grain, watchlist scope, external partition total ----
+
+FIXTURE_D48_DEDUP = os.path.join(HERE, "fixtures", "analysis_snapshot_d48_paas_dedup")
+
+
+@pytest.fixture
+def d48_conn(tmp_path):
+    path = str(tmp_path / "d48.sqlite")
+    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    c = sqlite3.connect(path)
+    inventory.ensure_views(c)
+    derive.ensure_view(c)
+    c.commit()
+    yield c
+    c.close()
+
+
+def test_paas_zone_by_watchlist_counts_distinct_hosts_not_rows(d48_conn):
+    # dedup1.workers.dev is probed on two ports (443 and 80), both
+    # MCP-present, and must count as ONE name - the grain the story's
+    # heading claims ("names"), not the row/target grain the pre-fix query
+    # actually counted.
+    rows = {row[0]: row[1:] for row in derivations.paas_zone_by_watchlist(d48_conn).rows}
+    probed, mcp_present, open_count, _seen_by = rows["workers.dev"]
+    assert (probed, mcp_present, open_count) == (3, 2, 1)
+
+
+def test_paas_zone_mcp_present_by_arm_applies_the_watchlist_filter(d48_conn):
+    # D48: the pre-fix query read `WHERE paas_zone IS NOT NULL` - every one
+    # of classify.PAAS_ZONES's 37 zones, not the 22-zone
+    # classify.ZONE_WATCHLIST the card's own gloss claims. leaky.appspot.com
+    # (appspot.com is PAAS_TENANT but not on the watchlist) must not move
+    # this figure.
+    assert "appspot.com" not in classify.ZONE_WATCHLIST
+    rows = derivations.paas_zone_mcp_present_by_arm(d48_conn).rows
+    assert rows == [("shodan", 3, 2)]
+
+
+def test_paas_zone_watchlist_total_is_independent_of_the_by_zone_breakdown(d48_conn):
+    # D48 requirement 5: the two queries are written separately (one is a
+    # single aggregate, the other a per-zone GROUP BY) so they can actually
+    # disagree if a future edit drops the watchlist filter from just one of
+    # them - here, on real data, they still agree.
+    card = derivations.paas_zone_by_watchlist(d48_conn)
+    by_zone_total = sum(row[2] for row in card.rows)
+    assert derivations.paas_zone_watchlist_mcp_present_total(d48_conn) == by_zone_total == 2
+
+
 # --- dark_definitions ----------------------------------------------------------
 
 def test_dark_definitions_side_by_side(conn, db_path):

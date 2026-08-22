@@ -885,7 +885,11 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
             # not just the first.
             # D45: the PaaS-zone card now offers up to three follow-up
             # questions (mirroring the mockup's own three) instead of one.
-            "h2": 2, "h3": 2, "table": 2, "tfoot": 1, "followups": 2,
+            # D48: the PaaS-zone card gained its own tfoot (an external-total
+            # partition over the watchlist's MCP-present-name count, so a
+            # future scope change fails loudly instead of silently) -
+            # "tfoot" goes from 1 (evidence-tier card only) to 2.
+            "h2": 2, "h3": 2, "table": 2, "tfoot": 2, "followups": 2,
             "followup_links": 3, "strips": 5, "chips": 10, "cards": 3,
         }
         # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
@@ -1064,7 +1068,23 @@ def test_drill_tfoot_total_lands_under_targets_not_the_last_column(tmp_path):
 def test_every_partitioning_table_across_all_routes_aligns_total_under_its_header(tmp_path):
     # D39 acceptance criterion 3: check every partitioning table on every
     # route, not only /drill. This fixture pair renders a tfoot on both
-    # /funnel (the evidence-tier card) and /drill (the state card).
+    # /funnel (the evidence-tier card AND, since D48, the PaaS-zone card)
+    # and /drill (the state card).
+    #
+    # D39's real invariant is ALIGNMENT: the total lands under the header
+    # the tfoot's own colspan says it should, never the last column by
+    # default (that was the actual pre-fix bug). This test originally also
+    # asserted the aligned header's literal text was "Targets" - true of
+    # both tables that existed at the time, but that was a coincidence of
+    # those two cards' column names, not a real site-wide vocabulary rule.
+    # D48 added a third partitioned table whose summed column is a
+    # DISTINCT-host name count, correctly headered "MCP present" rather
+    # than "Targets" (calling it "Targets" would repeat the exact grain
+    # defect D48 fixes) - so the literal-text check is widened to the set
+    # of column names this app actually uses for a partitioned total,
+    # while the alignment assertion below (`total_index != len(headers) -
+    # 1` at each specific site) still catches the original defect.
+    _ACCEPTABLE_PARTITION_TOTAL_HEADERS = {"targets", "mcp present"}
     db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
     srv = _running_server(db_path)
     try:
@@ -1075,7 +1095,7 @@ def test_every_partitioning_table_across_all_routes_aligns_total_under_its_heade
                 if "<thead" not in table or "<tfoot" not in table:
                     continue
                 headers, total_index = _tfoot_alignment(table)
-                assert headers[total_index].strip().lower() == "targets", (path, table)
+                assert headers[total_index].strip().lower() in _ACCEPTABLE_PARTITION_TOTAL_HEADERS, (path, table)
                 checked += 1
         assert checked >= 2  # non-vacuous: /funnel and /drill each contribute one
     finally:

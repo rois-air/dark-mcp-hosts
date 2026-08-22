@@ -184,23 +184,49 @@ WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
 
 
 def paas_zone_mcp_present_by_arm(conn):
-    """MCP-present names within the seeded PaaS zone watchlist, by arm
-    (mockup.html #funnel's PaaS card: "the figure climbs 60 -> 274 -> 656 as
-    the seed source changes"). Ordered ascending so a caller can render the
-    climb as a plain left-to-right progression over whichever arms are
-    actually loaded - never the mockup's own three literals, which are
-    stale the moment a new arm freezes."""
-    query = """
+    """MCP-present NAMES within the seeded PaaS zone watchlist
+    (classify.ZONE_WATCHLIST - not the full 37-zone classify.PAAS_ZONES,
+    which is what D48 found this query reading before), by arm. D48: two
+    fixes over the pre-existing version. (1) `count(DISTINCT host)`, not
+    `count(*)`/`sum(CASE...)` - a name probed on more than one port (e.g.
+    censys_web's 80+443 pair) was counted once per port, so the progression
+    was a target count wearing a "names" label. (2) ordered by each arm's
+    OWN first-seen snapshot, never by the metric itself - an `ORDER BY
+    mcp_present ASC` guarantees an ascending read regardless of what the
+    data says, which makes "the figure climbs" an unfalsifiable claim. The
+    caller decides whether the resulting sequence actually climbs."""
+    watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
+    query = f"""
+WITH watchlist(zone) AS (VALUES {watchlist_values})
 SELECT arm,
-       count(*) AS probed,
-       sum(CASE WHEN mcp_confidence <> 'NONE' THEN 1 ELSE 0 END) AS mcp_present
+       count(DISTINCT host) AS probed,
+       count(DISTINCT CASE WHEN mcp_confidence <> 'NONE' THEN host END) AS mcp_present
 FROM inventory_derived
-WHERE paas_zone IS NOT NULL
+WHERE paas_zone IN (SELECT zone FROM watchlist)
 GROUP BY arm
-ORDER BY mcp_present ASC, arm
+ORDER BY min(snapshot), arm
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)
+
+
+def paas_zone_watchlist_mcp_present_total(conn):
+    """Independent external total for the PaaS-zone watchlist card's
+    partition (D48 requirement 5): MCP-present NAMES across the whole
+    watchlist, computed as a single aggregate rather than through
+    `paas_zone_by_watchlist`'s per-zone breakdown - so a future edit that
+    silently drops the watchlist filter from ONE of the two queries (this
+    is exactly how D48 happened: the by-arm progression above lost its
+    filter while the by-zone table kept its own) makes the partition check
+    fail loudly instead of comparing a query against itself."""
+    watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
+    query = f"""
+WITH watchlist(zone) AS (VALUES {watchlist_values})
+SELECT count(DISTINCT CASE WHEN mcp_confidence <> 'NONE' THEN host END)
+FROM inventory_derived
+WHERE paas_zone IN (SELECT zone FROM watchlist)
+""".strip()
+    return conn.execute(query).fetchone()[0]
 
 
 def dark_narrow_reason_split(conn):
@@ -259,15 +285,22 @@ def paas_zone_by_watchlist(conn):
     always the row's own winning `paas_zone`), so the card is a single GROUP
     BY over `inventory_derived` (one pass, non-NULL `paas_zone` rows only -
     far fewer than the full union) followed by a tiny join against the
-    22-row watchlist, instead of the reverse."""
+    22-row watchlist, instead of the reverse.
+
+    D48: `probed`/`mcp_present`/`open_count` are `count(DISTINCT host)`, not
+    `count(*)`/`sum(CASE...)` - a name probed on more than one port (the
+    censys_web 80+443 pair) was counted once per port, so e.g.
+    azurewebsites.net read "218 probed / 197 present" when the name counts
+    are 113 / 102. This table's own zone scope (the watchlist join) was
+    already correct; only the row-vs-name grain was wrong."""
     watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
     query = f"""
 WITH watchlist(zone) AS (VALUES {watchlist_values}),
 per_zone AS (
     SELECT paas_zone AS zone,
-           count(*) AS probed,
-           sum(CASE WHEN mcp_confidence <> 'NONE' THEN 1 ELSE 0 END) AS mcp_present,
-           sum(CASE WHEN mcp_state = 'MCP_OPEN' THEN 1 ELSE 0 END) AS open_count
+           count(DISTINCT host) AS probed,
+           count(DISTINCT CASE WHEN mcp_confidence <> 'NONE' THEN host END) AS mcp_present,
+           count(DISTINCT CASE WHEN mcp_state = 'MCP_OPEN' THEN host END) AS open_count
     FROM inventory_derived
     WHERE paas_zone IS NOT NULL
     GROUP BY paas_zone
