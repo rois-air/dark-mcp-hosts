@@ -130,6 +130,14 @@ ACCESS_GLOSS = {
     "DISABLED": "present but disabled by the operator",
 }
 
+# D42: the pill severity variant for each enum value ("" = plain/green, the
+# best case; "g" = amber; "m" = grey/muted; "r" = red - reserved for an
+# actionable danger elsewhere, e.g. targets.py's takeoverable cell, never
+# used on this axis). Mirrors the mockup's own targets-table rows: CONFIRMED
+# and OPEN render bare, NONE and UNREACHED render "m".
+CONFIDENCE_PILL = {"CONFIRMED": "", "PROBABLE": "g", "INDICATED": "m", "NONE": "m"}
+ACCESS_PILL = {"OPEN": "", "AUTH_GATED": "g", "UNREACHED": "m", "DISABLED": "m"}
+
 # T12's 11-state taxonomy, glossed once here rather than per module -
 # `_STATE_GLOSS` used to live in runs.py alone; targets.py's port-expand rows
 # render a bare mcp_state too (e.g. MCP_PRESENT_DISABLED) and need the same

@@ -189,10 +189,11 @@ def test_the_scale_fixture_actually_forces_a_comma_grouped_five_digit_count(scal
 def test_targets_table_glosses_mcp_confidence_on_first_occurrence_only(scale_server):
     status, body = _get(scale_server, "/targets?mcp_confidence=CONFIRMED&page_size=200")
     assert status == 200
-    # Every CONFIRMED cell renders the bare code; only the first carries the
-    # '— <meaning>' gloss span (cards.first_use_gloss, one seen-set per axis
-    # per render).
-    assert body.count("<code>CONFIRMED</code>") >= 2
+    # D42: CONFIRMED now renders as a severity pill (plain/green variant,
+    # so no ".g"/".r"/".m" suffix) rather than bare <code> - every CONFIRMED
+    # cell carries the pill; only the first carries the '— <meaning>' gloss
+    # span (cards.first_use_pill, one seen-set per axis per render).
+    assert body.count('<span class="pill">CONFIRMED</span>') >= 2
     assert body.count('<span class="gloss">— protocol-level proof') == 1
 
 

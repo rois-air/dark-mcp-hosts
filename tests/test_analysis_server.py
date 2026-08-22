@@ -464,6 +464,116 @@ def test_style_block_defines_every_component_selector(tmp_path):
         srv.server_close()
 
 
+# D42: the reverse direction of the check above - a ported CSS rule that
+# nothing ever emits is exactly as dead as a class an element carries with
+# no rule to style it (the `ctx`/`run-picker`/`run-funnel`/`run-funnels` gap
+# this same story closed). Both directions are computed FRESH from `_STYLE`
+# and from the RENDERED bytes every time - never a hand-copied list, which
+# would just be a second place to go stale.
+
+def _defined_classes(css_text):
+    """Every class token a _STYLE selector names - '.pill.g{...}' yields
+    both 'pill' and 'g' as independent tokens (good enough to answer "is
+    this token ever emitted anywhere", the question this test asks; it does
+    not check that they co-occur on one element). Only the text before each
+    rule's own '{' is scanned, so a hex colour or a padding value can never
+    read as a class."""
+    classes = set()
+    i = 0
+    while True:
+        brace = css_text.find("{", i)
+        if brace == -1:
+            break
+        classes.update(re.findall(r"\.([a-zA-Z_][\w-]*)", css_text[i:brace]))
+        close = css_text.find("}", brace)
+        if close == -1:
+            break
+        i = close + 1
+    return classes
+
+
+def _emitted_classes(html_bodies):
+    classes = set()
+    for body in html_bodies:
+        for attr in re.findall(r'class="([^"]*)"', body):
+            classes.update(attr.split())
+    return classes
+
+
+# Every entry here is a real gap, named with why this test's own rendering
+# can't reach it - never a silent drop.
+_CSS_COVERAGE_EXEMPT = set()
+
+
+def test_every_style_class_is_emitted_by_some_route_or_explicitly_exempt(tmp_path):
+    web_dir = tmp_path / "2026-08-16-coverage-web"
+    delta_dir = tmp_path / "2026-08-17-coverage-delta"
+    shutil.copytree(FIXTURE_RUN1, web_dir)
+    shutil.copytree(FIXTURE_RUN2, delta_dir)
+    db_path = _db_with(
+        tmp_path, FIXTURE_DIR, FIXTURE_D33_A, FIXTURE_D33_B, str(web_dir), str(delta_dir),
+    )
+    run_fn, _calls = _sql_and_narration_replies("SELECT 1", "Some narration.")
+    srv = _running_server(db_path, run_fn=run_fn)
+    try:
+        _, style_body = _get(srv, "/")
+        defined = _defined_classes(_style_block(style_body))
+
+        bodies = [style_body]
+        for path in (
+            "/funnel", "/targets", "/targets?kind=ip", "/targets?page=99999",
+            "/runs", "/drill", "/drill?q=why&sql=SELECT+1",
+        ):
+            _, body = _get(srv, path)
+            bodies.append(body)
+        _, post_body = _post(srv, "/drill", {"q": "show me a target"})
+        bodies.append(post_body)
+
+        emitted = _emitted_classes(bodies)
+        missing = defined - emitted - _CSS_COVERAGE_EXEMPT
+        assert not missing, f"defined in _STYLE but never emitted anywhere: {sorted(missing)}"
+
+        undefined = emitted - defined
+        assert not undefined, f"emitted but never styled in _STYLE: {sorted(undefined)}"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+# D42 acceptance criterion 3: th class="n" on every numeric column header,
+# checked on the RENDERED bytes of every route that has one - not just the
+# /targets "Ports" header D42's own worked example names.
+
+def test_th_class_n_on_every_numeric_column_header_across_all_routes(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+    srv = _running_server(db_path)
+    try:
+        _, index_body = _get(srv, "/")
+        for needle in (
+            '<th class="n">Probed</th>', '<th class="n">MCP present</th>',
+            '<th class="n">Open</th>', '<th class="n">Targets</th>',
+        ):
+            assert needle in index_body, needle
+
+        _, targets_body = _get(srv, "/targets")
+        assert '<th class="n">Ports</th>' in targets_body
+
+        _, runs_body = _get(srv, "/runs")
+        # The overlap matrix's own column headers are snapshot labels, not
+        # static text - assert the matrix table carries at least one
+        # `th class="n"` rather than naming a specific fixture label.
+        matrix = re.search(r'<table class="mx">.*?</table>', runs_body, re.DOTALL).group(0)
+        thead = re.search(r"<thead>(.*?)</thead>", matrix, re.DOTALL).group(1)
+        assert '<th class="n">' in thead
+
+        _, drill_body = _get(srv, "/drill")
+        assert '<th class="n">Targets</th>' in drill_body
+        assert '<th class="n">% of run</th>' in drill_body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # D21 - route every production page through cards.py, and wire the cards
 # that were never built. Verified against the RENDERED bytes (curl of the
 # live route), never a function return value - D01-D19's own defect.
@@ -888,7 +998,13 @@ def _tfoot_alignment(table_html):
     partition column happens to sit in the source. D39: the previous
     renderer always put the total under the LAST header regardless of this
     index."""
-    headers = re.findall(r"<th>(.*?)</th>", re.search(r"<thead>(.*?)</thead>", table_html, re.DOTALL).group(1))
+    # D42: a numeric header now carries `class="n"` (the th.n counterpart to
+    # the td.n numeric cells this table already had) - the header regex must
+    # tolerate that attribute rather than only matching a bare `<th>`.
+    headers = re.findall(
+        r'<th(?:\s+class="[^"]*")?>(.*?)</th>',
+        re.search(r"<thead>(.*?)</thead>", table_html, re.DOTALL).group(1),
+    )
     tfoot = re.search(r"<tfoot>.*?</tfoot>", table_html, re.DOTALL).group(0)
     cells = re.findall(r'<td(?:\s+colspan="(\d+)")?(?:\s+class="[^"]*")?>(.*?)</td>', tfoot, re.DOTALL)
     label_colspan = int(cells[0][0] or 1)

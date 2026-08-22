@@ -279,6 +279,21 @@ def takeover_cell(takeover_code):
     return TAKEOVER_LABELS[takeover_code]
 
 
+def takeover_cell_html(takeover_code):
+    """D42: the mockup's own targets table pills exactly ONE of the five
+    takeover states - `takeoverable` (red, the actionable one) - and the
+    `kind=ip` fragment inside the n/a cell (grey); the other three states
+    (`not_takeoverable` / `never_checked` / `not_dark`) render as bare
+    muted text, so `takeoverable` is never visually indistinguishable from
+    `not_dark` the way it was before this story (both plain grey text in
+    the same column)."""
+    if takeover_code == "takeoverable":
+        return '<td><span class="pill r">takeoverable</span></td>'
+    if takeover_code == "ip_na":
+        return '<td class="gloss">n/a — <span class="pill m">kind=ip</span></td>'
+    return f'<td class="gloss">{_e(TAKEOVER_LABELS[takeover_code])}</td>'
+
+
 def _assert_five_states_partition(codes):
     """Same style as derive.assert_partitions: raise loudly, naming the gap,
     rather than let an unknown code or an uncovered row disappear into a
@@ -521,18 +536,23 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         toggle_qs = filters_to_query_string(
             {**persisted, "expand": exp_val, "page": str(page), "page_size": str(page_size)}
         )
-        confidence_cell = cards.first_use_gloss(row["mcp_confidence"], derive.CONFIDENCE_GLOSS, seen_confidence)
+        confidence_cell = cards.first_use_pill(row["mcp_confidence"], derive.CONFIDENCE_GLOSS, derive.CONFIDENCE_PILL, seen_confidence)
         access_cell = (
-            cards.first_use_gloss(row["access"], derive.ACCESS_GLOSS, seen_access)
+            cards.first_use_pill(row["access"], derive.ACCESS_GLOSS, derive.ACCESS_PILL, seen_access)
             if row["access"] else "—"
         )
+        # D42: a NULL last_seen_live always renders a REASON where a date
+        # would go (last_seen_cell) - .null marks that cell as reason-
+        # instead-of-date, the same treatment the pager's own empty-page
+        # message already gets.
+        last_seen_cls = ' class="null"' if row["last_seen_live"] is None else ""
         body_rows.append(
             f'<tr><td class="exp"><a href="?{toggle_qs}">{arrow}</a></td>'
             f'<td class="mono">{_e(host)}</td><td class="n">{row["port_count"]:,}</td>'
             f'<td>{confidence_cell}</td><td>{access_cell}</td>'
-            f'<td>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'
+            f'<td{last_seen_cls}>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'
             f'<td>{_e(row["last_seen_source"]) or "—"}</td>'
-            f'<td>{_e(takeover_cell(row["takeover_code"]))}</td>'
+            f'{takeover_cell_html(row["takeover_code"])}'
             f'<td>{_e(_bare_date(row["checked_at"])) or "—"}</td>'
             f'<td>{_e(row["arm"])}</td></tr>'
         )

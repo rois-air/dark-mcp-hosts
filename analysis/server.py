@@ -65,6 +65,8 @@ section[hidden]{display:none}
 h2{font-size:16px;margin:34px 0 4px;letter-spacing:-.01em;
   padding-bottom:6px;border-bottom:1px solid var(--line)}
 h2 .n{color:var(--mut);font-weight:400;font-size:13px;margin-left:8px}
+h4{font-size:14px;margin:0 0 8px;letter-spacing:-.005em}
+h4 .n{color:var(--mut);font-weight:400;font-size:12px;margin-left:6px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:9px;
   padding:16px 18px;margin:14px 0}
 .card h3{font-size:15px;margin:0 0 6px;line-height:1.4;letter-spacing:-.005em}
@@ -139,6 +141,11 @@ tr.sub td{background:var(--bg);font-size:12.5px;color:var(--mut)}
 /* matrix */
 .mx td.d{background:var(--accent-soft);font-weight:600}
 .mx td.z{color:var(--bad);font-weight:600}
+/* runs screen - per-run funnels + drill picker, not in the mockup */
+.run-funnels{display:flex;gap:14px;flex-wrap:wrap;margin:10px 0}
+.run-funnel{flex:1 1 260px;border:1px solid var(--line);border-radius:9px;
+  padding:12px 14px;background:var(--bg)}
+.run-picker{display:flex;align-items:flex-end;gap:9px;margin:10px 0}
 /* chat */
 .chat{background:var(--panel);border:1px solid var(--line);border-radius:9px;overflow:hidden}
 .chat .head{padding:10px 15px;border-bottom:1px solid var(--line);font-size:12.5px;color:var(--mut)}
@@ -149,6 +156,9 @@ tr.sub td{background:var(--bg);font-size:12.5px;color:var(--mut)}
 .step{border-left:2px solid var(--line);padding-left:13px;margin:10px 0}
 .step .t{font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin-bottom:5px}
 .narr{font-size:13.5px;max-width:74ch}
+.ctx{font-size:12px;color:var(--mut);margin:0 0 4px}
+pre.ctx{background:var(--code);border:1px solid var(--line);border-radius:6px;
+  padding:9px 12px;font-size:12px;line-height:1.5;margin:0 0 12px}
 .ask{display:flex;gap:9px;padding:12px 15px;border-top:1px solid var(--line);background:var(--bg)}
 .ask input{flex:1;font:inherit;font-size:13.5px;padding:8px 11px;border-radius:7px;
   border:1px solid var(--line);background:var(--panel);color:var(--ink)}

@@ -265,6 +265,30 @@ def _seedless_caveat_html(conn):
     )
 
 
+def _nickname_word(snapshot):
+    """'2026-08-16-...' -> 'web', via the same `short_run_label` nickname
+    every matrix axis already renders - never a second, independent guess
+    at what a snapshot id means."""
+    return load.short_run_label(snapshot).split(" ", 1)[1]
+
+
+def _by_construction_pair(a, b):
+    """True for a (web, delta) pair of DIFFERENT snapshots - the one
+    overlap cell DASHBOARD.md and the mockup single out as low/zero BY
+    CONSTRUCTION (a delta arm is selected to be precisely the names its
+    paired web run did not have), never a measurement gap. Marked with
+    `.mx td.z` (D42) so the cell reads as "expected", not "missing"."""
+    return a != b and {_nickname_word(a), _nickname_word(b)} == {"web", "delta"}
+
+
+def _matrix_cell_class(a, b):
+    if a == b:
+        return " d"
+    if _by_construction_pair(a, b):
+        return " z"
+    return ""
+
+
 def _overlap_card_html(conn):
     snapshots, matrix = overlap_matrix(conn)
     multi, total = multi_run_share(conn)
@@ -277,11 +301,11 @@ def _overlap_card_html(conn):
         )
 
     labels = {s: load.short_run_label(s) for s in snapshots}
-    header_cells = "".join(f"<th>{_e(labels[s])}</th>" for s in snapshots)
+    header_cells = "".join(f'<th class="n">{_e(labels[s])}</th>' for s in snapshots)
     body_rows = []
     for a in snapshots:
         cells = "".join(
-            f'<td class="n{" d" if a == b else ""}">{_n(matrix[a][b])}</td>' for b in snapshots
+            f'<td class="n{_matrix_cell_class(a, b)}">{_n(matrix[a][b])}</td>' for b in snapshots
         )
         body_rows.append(f"<tr><th>{_e(labels[a])}</th>{cells}</tr>")
 

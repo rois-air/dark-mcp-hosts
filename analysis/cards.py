@@ -106,6 +106,34 @@ def first_use_gloss(value, gloss_dict, seen):
     return rendered
 
 
+def first_use_pill(value, gloss_dict, pill_dict, seen):
+    """Same first-use-gloss contract as `first_use_gloss`, but the value
+    renders inside a `<span class="pill ...">` (severity-coloured, D42)
+    instead of `<code>` - the gloss still sits OUTSIDE the pill, exactly as
+    it sits outside `<code>` above, so a caller can't accidentally colour
+    the explanatory text along with the enum token."""
+    text = _e(value)
+    variant = (pill_dict or {}).get(value, "")
+    variant_cls = f" {variant}" if variant else ""
+    rendered = f'<span class="pill{variant_cls}">{text}</span>'
+    desc = gloss_dict.get(value) if gloss_dict else None
+    if desc is not None and value not in seen:
+        seen.add(value)
+        rendered += f' <span class="gloss">— {_e(desc)}</span>'
+    return rendered
+
+
+def _pill_variant(spec, value):
+    """`spec` is either a {value: variant} dict (an enumerable axis, e.g.
+    evidence tier) or a callable(value) -> variant (a shape rule over an
+    open-ended string, e.g. paas_zone_by_watchlist's `seen_by`, which is
+    composed from however many arms matched and can't be enumerated up
+    front)."""
+    if callable(spec):
+        return spec(value) or ""
+    return (spec or {}).get(value, "")
+
+
 def _fmt_numeric(value):
     """Thousands-separated for a plain int cell (never a bool, never a
     pre-formatted string like SQL's own '42.7%') - D36: five-digit counts
@@ -115,18 +143,33 @@ def _fmt_numeric(value):
     return _e(value)
 
 
-def _render_table(card, headers, numeric_columns, gloss, partition):
+def _render_table(card, headers, numeric_columns, gloss, partition, mono_columns=(), pill=None):
     seen_gloss = collections.defaultdict(set)
 
     def cell(col_name, value):
-        cls = ' class="n"' if col_name in numeric_columns else ""
+        numeric = col_name in numeric_columns
+        cls = ' class="n"' if numeric else (' class="mono"' if col_name in mono_columns else "")
+        pill_spec = (pill or {}).get(col_name) if pill else None
         col_gloss = gloss.get(col_name) if gloss else None
+        if pill_spec is not None:
+            variant = _pill_variant(pill_spec, value)
+            variant_cls = f" {variant}" if variant else ""
+            text = _fmt_numeric(value) if numeric else _e(value)
+            rendered = f'<span class="pill{variant_cls}">{text}</span>'
+            if col_gloss and value in col_gloss and value not in seen_gloss[col_name]:
+                seen_gloss[col_name].add(value)
+                rendered += f' <span class="gloss">— {_e(col_gloss[value])}</span>'
+            return f"<td{cls}>{rendered}</td>"
         if col_gloss and value in col_gloss:
             return f"<td{cls}>{first_use_gloss(value, col_gloss, seen_gloss[col_name])}</td>"
-        text = _fmt_numeric(value) if col_name in numeric_columns else _e(value)
+        text = _fmt_numeric(value) if numeric else _e(value)
         return f"<td{cls}>{text}</td>"
 
-    thead = "<tr>" + "".join(f"<th>{_e(h)}</th>" for h in headers) + "</tr>"
+    header_cells = []
+    for header, col_name in zip(headers, card.columns):
+        cls = ' class="n"' if col_name in numeric_columns else ""
+        header_cells.append(f"<th{cls}>{_e(header)}</th>")
+    thead = "<tr>" + "".join(header_cells) + "</tr>"
     body = "".join(
         "<tr>" + "".join(cell(col, val) for col, val in zip(card.columns, row)) + "</tr>"
         for row in card.rows
@@ -156,7 +199,7 @@ def _render_table(card, headers, numeric_columns, gloss, partition):
 
 def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
                  gloss=None, partition=None, caveat=None, overstate=False,
-                 followups=None, anchor=None):
+                 followups=None, anchor=None, mono_columns=(), pill=None):
     """Render one finding card from a `derivations.Card`.
 
     Raises `ValueError` if the visible-text checks fail (no number in the
@@ -168,7 +211,10 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
     """
     _check_visible_text(heading, meaning, caveat, followups, gloss, partition, headers)
     try:
-        table_html = _render_table(card, headers or card.columns, set(numeric_columns), gloss, partition)
+        table_html = _render_table(
+            card, headers or card.columns, set(numeric_columns), gloss, partition,
+            mono_columns=set(mono_columns), pill=pill,
+        )
     except PartitionMismatch as exc:
         raise PartitionMismatch(f'card "{heading}": {exc}') from exc
 

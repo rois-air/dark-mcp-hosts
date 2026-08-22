@@ -671,11 +671,34 @@ _PAAS_ZONE_CAVEAT = (
 )
 _PAAS_ZONE_HEADERS = ["Zone", "Probed", "MCP present", "Open", "Seen by"]
 
+
+def _seen_by_pill_variant(seen_by):
+    """D42: `seen_by` is composed text (however many arms matched a zone,
+    e.g. "web + registry"), not a small fixed enum - so the variant is
+    chosen by SHAPE, not a value lookup: a zero-arm zone is the cautionary
+    case (amber), more than one arm is the unremarkable/common case (grey),
+    and a single arm renders bare - exactly the mockup's three example rows
+    (workers.dev "registry only" bare, azurecontainerapps.io "web +
+    registry" grey, deno.dev "not seeded by any arm" amber)."""
+    if seen_by == "not seeded by any arm":
+        return "g"
+    if " + " in seen_by:
+        return "m"
+    return ""
+
+
 _EVIDENCE_MEANING = (
     "These are not failures — a seed source flagged a marker that describes a mention "
     "of MCP, not a running endpoint."
 )
 _EVIDENCE_HEADERS = ["What the source actually saw", "Tier", "Targets"]
+
+# D42: mirrors the mockup's evidence-tier table exactly - low/medium/high
+# rendered "m"/"g"/"r" (weakest to strongest seed evidence). "untiered"
+# (evidence with no tier prefix at all, e.g. a censys_web aggregate marker)
+# is its own bucket, not a weaker tier, so it renders bare rather than
+# guessed onto the ladder.
+_EVIDENCE_TIER_PILL = {"low": "m", "medium": "g", "high": "r", "untiered": ""}
 
 
 def _paas_zone_card_html(conn):
@@ -698,6 +721,8 @@ def _paas_zone_card_html(conn):
         card,
         headers=_PAAS_ZONE_HEADERS,
         numeric_columns={"probed", "mcp_present", "open_count"},
+        mono_columns={"zone"},
+        pill={"seen_by": _seen_by_pill_variant},
         caveat=_PAAS_ZONE_CAVEAT,
         followups=followups,
         anchor="paas-zone-watchlist",
@@ -728,6 +753,7 @@ def _evidence_tier_card_html(conn):
         card,
         headers=_EVIDENCE_HEADERS,
         numeric_columns={"targets"},
+        pill={"tier": _EVIDENCE_TIER_PILL},
         partition=cards.PartitionSpec(column="targets", expected_total=total, label="Highest tier per target"),
         caveat=caveat,
         followups=followups,

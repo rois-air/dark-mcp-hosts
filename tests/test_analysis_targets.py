@@ -441,6 +441,26 @@ def test_takeoverable_filter_rendered_over_http_includes_the_live_judged_host(tm
         srv.server_close()
 
 
+def test_takeoverable_and_not_dark_render_distinct_pill_variants(tmp_path):
+    # D42: before this story `takeoverable` and `not dark` were both plain
+    # grey text in the same column - the severity colour channel (a red
+    # pill for the actionable state) was gone. Both states occur on this
+    # one fixture with no filter, so this checks the ACTUAL page a reader
+    # sees, not two isolated single-state renders that could each pass
+    # while the column still looked identical between them.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(_d37_snapshot(tmp_path), db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets?page_size=200")
+        assert status == 200
+        assert '<span class="pill r">takeoverable</span>' in body
+        assert '<td class="gloss">not dark</td>' in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- NULL last_seen_live always shows its reason ------------------------------
 
 def test_null_last_seen_live_renders_its_reason_code_never_blank(conn):
@@ -628,7 +648,8 @@ def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
         assert status == 200
         assert "203.0.113.9" in body
         assert "gated.example" not in body
-        assert "n/a — kind=ip" in body
+        # D42: "kind=ip" is now a pill inside the n/a cell, not bare text.
+        assert 'n/a — <span class="pill m">kind=ip</span>' in body
     finally:
         srv.shutdown()
         srv.server_close()

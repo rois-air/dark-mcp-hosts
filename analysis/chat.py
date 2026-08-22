@@ -333,10 +333,35 @@ def ask(question, db_path=None, run_fn=None, row_limit=None, evidence_row_limit=
     }
 
 
+def _numeric_column_indices(rows, n_columns):
+    """D42: the chat's SQL results are arbitrary, model-written queries -
+    there is no fixed schema to declare numeric columns against up front, so
+    a column is numeric here if every non-NULL value it returned is an
+    int/float (never a bool - `_fmt_numeric`'s own convention, see
+    cards.py). A column of all-NULL values is not treated as numeric."""
+    indices = set()
+    for i in range(n_columns):
+        values = [row[i] for row in rows if row[i] is not None]
+        if values and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+            indices.add(i)
+    return indices
+
+
+def _th(text, numeric):
+    cls = ' class="n"' if numeric else ""
+    return f"<th{cls}>{_e(text)}</th>"
+
+
+def _td(value, numeric):
+    cls = ' class="n"' if numeric else ""
+    return f"<td{cls}>{_e(value)}</td>"
+
+
 def _rows_table_html(result):
-    thead = "".join(f"<th>{_e(c)}</th>" for c in result.columns)
+    numeric_cols = _numeric_column_indices(result.rows, len(result.columns))
+    thead = "".join(_th(c, i in numeric_cols) for i, c in enumerate(result.columns))
     body = "".join(
-        "<tr>" + "".join(f"<td>{_e(v)}</td>" for v in row) + "</tr>"
+        "<tr>" + "".join(_td(v, i in numeric_cols) for i, v in enumerate(row)) + "</tr>"
         for row in result.rows
     )
     return f"<table><thead><tr>{thead}</tr></thead><tbody>{body}</tbody></table>"
