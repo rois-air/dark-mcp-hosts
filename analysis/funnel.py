@@ -294,6 +294,10 @@ class FunnelPooledPercentageError(Exception):
 _ALLOWED_PCT_PATTERNS = (
     re.compile(r"[\d.]+% of the [^<]+? arm"),
     re.compile(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%"),
+    # D41: the takeoverable rung's own fallback headline, when no watcher
+    # run exists - the same single coverage statistic as the pattern above,
+    # just in the `.big` figure rather than the caveat sentence.
+    re.compile(r"Coverage: [\d,]+ of [\d,]+ names — [\d.]+%"),
     re.compile(r"For [\d.]+% of this inventory"),
     # The composition strip's own inline CSS bar widths (D36) - a rendering
     # detail of the visualisation, never a rate over this census's data.
@@ -371,6 +375,15 @@ _TARGETS_GLOSS = (
     "every (host,port) any loaded run actually probed, {state_distinct} in "
     "total — {gap} more than here, all of them seed-less rows this figure "
     "excludes by construction (see /runs for the breakdown and cause)."
+)
+
+
+_VERDICTS_FALLBACK_CAVEAT = (
+    "<b>Coverage first: RDAP has run on {checked} of {total} names — {pct}%.</b> "
+    "For {absent_pct}% of this inventory there is no registration data at all. This "
+    "reads the in-snapshot <code>verdicts</code> table directly — {registered} "
+    "REGISTERED / {unregistered} UNREGISTERED / {inconclusive} INCONCLUSIVE — because "
+    "the peer watcher has not written a run for this rung to read instead: {reason}"
 )
 
 
@@ -472,22 +485,43 @@ def _watch_absence_reason(watch_dir):
 
 
 def _takeoverable_stage_html(conn, watch_dir, provenance, composition_html):
+    total_names = header_counts(conn)["names"]
     reason = _watch_absence_reason(watch_dir)
     if reason:
-        return (
-            '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
-            '<div class="s">read from the watcher</div></div><div class="val">'
-            '<div class="big">Coverage: UNKNOWN</div>'
-            f'{composition_html}'
-            f'<div class="caveat">{reason} A reader must not read the other four '
-            "funnel rungs as measured and this one as simply blank: RDAP coverage "
-            "of the takeover question is unmeasured here, not zero."
-            "</div></div></div>"
-        )
+        return _fallback_coverage_stage_html(conn, total_names, reason, composition_html)
     run = watch_reader.load_run(watch_dir)
-    total_names = header_counts(conn)["names"]
+    fallback = derivations.rdap_coverage_from_verdicts(conn)
     return watch_reader.render_takeoverable_stage(
         run, total_names, provenance=provenance, composition_html=composition_html,
+        verdicts_fallback=fallback,
+    )
+
+
+def _fallback_coverage_stage_html(conn, total_names, reason, composition_html):
+    """The Takeoverable rung when no watch/<date>.json run exists yet - D41:
+    the question is not unmeasured just because the watcher hasn't run.
+    Stage 4's own verdict already sits in this snapshot's `verdicts` table
+    (joined into `inventory_host_derived` by inventory.py), so this rung
+    falls back to THAT coverage rather than printing "Coverage: UNKNOWN"
+    while /targets answers the same question from the same DB. `reason`
+    (one of the three watcher-absence causes) is still named, because the
+    watcher run and the in-snapshot fallback are two different sources and
+    a reader must be told which one produced the number on screen."""
+    fallback = derivations.rdap_coverage_from_verdicts(conn)
+    checked = fallback["checked"]
+    pct = round(100 * checked / total_names, 1) if total_names else 0.0
+    absent_pct = round(100 - pct, 1) if total_names else 0.0
+    caveat = _VERDICTS_FALLBACK_CAVEAT.format(
+        checked=_n(checked), total=_n(total_names), pct=pct, absent_pct=absent_pct,
+        registered=_n(fallback["registered"]), unregistered=_n(fallback["unregistered"]),
+        inconclusive=_n(fallback["inconclusive"]), reason=reason,
+    )
+    return (
+        '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
+        '<div class="s">read from the watcher</div></div><div class="val">'
+        f'<div class="big">Coverage: {_n(checked)} of {_n(total_names)} names — {pct}%</div>'
+        f'{composition_html}'
+        f'<div class="caveat danger">{caveat}</div></div></div>'
     )
 
 
@@ -571,7 +605,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         f"{_e(HEADER_SQL)};\n{_e(COMPOSITION_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n"
         f"{_e(dark_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
-        f"{_e(derivations.SEEDLESS_STATE_SQL)}"
+        f"{_e(derivations.SEEDLESS_STATE_SQL)};\n{_e(derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL)}"
         "</pre></details>"
     )
 

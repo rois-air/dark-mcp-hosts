@@ -285,7 +285,11 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     # per-arm MCP_OPEN rate, computed from this fixture set's loaded arms) -
     # so a blanket "no '%' at all" assertion is exactly the over-broad guard
     # D35 exists to fix. What must never appear is a POOLED cross-arm rate;
-    # the two percentages that do render are the caveat's per-arm example.
+    # the percentages that DO render are all named single-source figures:
+    # the caveat's per-arm example (2) plus D41's watch-absent fallback
+    # coverage, which now renders unconditionally at watch_dir=None (the
+    # ".big" figure, the "RDAP has run on" sentence, and "For N% of this
+    # inventory" - 3 more).
     body = funnel.render_body(conn, watch_dir=None)
     stage_card = body.split('id="funnel-findings"')[0]
     assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
@@ -293,7 +297,7 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     # ("width:27.5%") repeat under every stage - a rendering detail of the
     # bars, never a data rate, so they're excluded before counting.
     data_only = re.sub(r"width:[\d.]+%", "", stage_card)
-    assert data_only.count("%") == 2
+    assert data_only.count("%") == 5
 
 
 def test_no_pooled_percentage_even_with_the_percent_emitting_stage_present(conn):
@@ -388,31 +392,39 @@ def test_takeoverable_denominator_is_the_name_count_not_the_ip_contaminated_one(
     assert "of 23 names" not in body
 
 
-# --- D33: the takeoverable rung must never go silent - it distinguishes
-# three absence causes and always states coverage is unknown rather than a
-# measured zero or a shrug -----------------------------------------------
+# --- D33/D41: the takeoverable rung must never go silent - it distinguishes
+# three absence causes, and when the watcher hasn't run it falls back to the
+# in-snapshot `verdicts` coverage rather than claiming the question itself
+# is unmeasured (D41: /targets already answers this from the same DB) ------
 
-def test_not_configured_renders_coverage_unknown_and_names_the_cause(conn):
+def test_not_configured_falls_back_to_verdicts_coverage_and_names_the_cause(conn):
     body = funnel.render_body(conn, watch_dir=None)
-    assert "Coverage: UNKNOWN" in body
+    # D06/D09 fixtures' verdicts: 1 REGISTERED / 1 UNREGISTERED / 1 INCONCLUSIVE
+    # out of the 21-name denominator (see test_header_counts_both_grains).
+    assert "Coverage: 3 of 21 names — 14.3%" in body
     assert "Not configured" in body
+    assert "unmeasured" not in body.lower()
+    assert "Coverage: UNKNOWN" not in body
     assert "of 0 dark names judged" not in body
+    assert '<div class="caveat danger">' in body
 
 
-def test_watch_dir_absent_from_disk_renders_a_distinct_cause(conn, tmp_path):
+def test_watch_dir_absent_from_disk_falls_back_and_names_the_path(conn, tmp_path):
     absent_dir = str(tmp_path / "never-created")
     body = funnel.render_body(conn, watch_dir=absent_dir)
-    assert "Coverage: UNKNOWN" in body
+    assert "Coverage: 3 of 21 names — 14.3%" in body
     assert "Directory absent" in body
     assert absent_dir in html.unescape(body)
+    assert "unmeasured" not in body.lower()
 
 
-def test_watch_dir_configured_but_empty_renders_a_distinct_cause(conn, tmp_path):
+def test_watch_dir_configured_but_empty_falls_back_and_names_the_cause(conn, tmp_path):
     empty_dir = str(tmp_path / "empty-watch")
     os.makedirs(empty_dir)
     body = funnel.render_body(conn, watch_dir=empty_dir)
-    assert "Coverage: UNKNOWN" in body
+    assert "Coverage: 3 of 21 names — 14.3%" in body
     assert "Configured but empty" in body
+    assert "unmeasured" not in body.lower()
 
 
 def test_the_three_absence_causes_render_different_text(conn, tmp_path):
@@ -423,6 +435,32 @@ def test_the_three_absence_causes_render_different_text(conn, tmp_path):
     directory_absent = funnel.render_body(conn, watch_dir=absent_dir)
     configured_empty = funnel.render_body(conn, watch_dir=empty_dir)
     assert len({not_configured, directory_absent, configured_empty}) == 3
+
+
+def test_fallback_coverage_names_the_registration_status_breakdown(conn):
+    body = funnel.render_body(conn, watch_dir=None)
+    assert "1 REGISTERED" in body
+    assert "1 UNREGISTERED" in body
+    assert "1 INCONCLUSIVE" in body
+
+
+def test_fallback_coverage_denominator_is_the_name_count(conn):
+    # Same D33/D41 rule as the watcher path: divide by `names` (21), never
+    # host_rows (23, IP-contaminated).
+    body = funnel.render_body(conn, watch_dir=None)
+    assert "of 21 names" in body
+    assert "of 23 names" not in body
+
+
+def test_watch_present_names_both_sources(conn):
+    # D41 acceptance #4: with a watch run present, the watcher's own figure
+    # takes precedence over the in-snapshot verdicts fallback, but BOTH are
+    # named rather than the fallback vanishing silently.
+    body = funnel.render_body(conn, watch_dir=WATCH_DIR)
+    assert "RDAP has run on 2 of 21 names — 9.5%" in body  # the watcher's own figure
+    assert "verdicts" in body.lower()
+    assert "results for 3 of 21 names too" in body  # the in-snapshot fallback, named
+    assert "takes precedence" in body
 
 
 def test_render_has_no_external_http_reference(conn):

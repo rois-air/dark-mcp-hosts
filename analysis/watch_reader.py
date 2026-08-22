@@ -102,7 +102,8 @@ _OVERSTATEMENT_CAVEAT = (
 )
 
 
-def render_takeoverable_stage(run, total_names, provenance=None, composition_html=""):
+def render_takeoverable_stage(run, total_names, provenance=None, composition_html="",
+                               verdicts_fallback=None):
     """The mockup's #funnel 'Takeoverable' stage, plus a provenance-filtered
     drilldown table of every dark record (both takeoverable and judged-not).
 
@@ -112,6 +113,13 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
     a split of it. `composition_html` (D36) is funnel.py's per-run
     composition strip, rendered on every stage - built and owned there since
     this reader has no DB connection to compute it from.
+
+    `verdicts_fallback` (D41) is funnel.py's own in-snapshot RDAP coverage
+    (derivations.rdap_coverage_from_verdicts) - passed in, never recomputed
+    here, since this module has no DB connection. When present, it is named
+    alongside the watcher's own figure so a reader sees that this deployment
+    has TWO sources for the coverage question and which one this rung is
+    showing: the watcher's run always takes precedence when one exists.
     """
     takeoverable = run.get("takeoverable", [])
     dark_rows = all_dark_rows(run)
@@ -121,6 +129,14 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
     checked, total = coverage_stats(run, total_names)
     pct = round(100 * checked / total, 1) if total else 0
     absent_pct = round(100 - pct, 1) if total else 0
+
+    precedence_note = ""
+    if verdicts_fallback is not None:
+        precedence_note = (
+            " The in-snapshot <code>verdicts</code> table independently carries RDAP "
+            f"results for {verdicts_fallback['checked']:,} of {total:,} names too — "
+            "the figure above, from the watcher's own run, takes precedence."
+        )
 
     stage_html = (
         '<div class="stage">'
@@ -133,7 +149,7 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
         '<div class="caveat danger">'
         f'<b>Coverage first: RDAP has run on {checked:,} of {total:,} names — {pct}%.</b> '
         f'For {absent_pct}% of this inventory there is no registration data at all. '
-        f'{_OVERSTATEMENT_CAVEAT}'
+        f'{_OVERSTATEMENT_CAVEAT}{precedence_note}'
         '</div></div></div>'
     )
 

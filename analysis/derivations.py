@@ -391,3 +391,35 @@ WHERE by_host_dark_reason AND NOT by_resolution_status
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)
+
+
+# D41: the funnel's Takeoverable rung's fallback when no watch/<date>.json
+# run exists yet - stage 4's own verdict, already joined into
+# `inventory_host_derived` by inventory.py, answers "how much of the
+# takeover question has RDAP actually run on" without a watcher run at all.
+# Counted at the same name-keyed host grain as funnel.header_counts' own
+# `names` denominator (`inventory_host_derived` excludes kind='ip' rows by
+# construction - see inventory.py's _host_rollup_sql), so the percentage
+# this produces divides by the exact figure the rest of the rung's siblings
+# already print, never the IP-contaminated one.
+RDAP_COVERAGE_FROM_VERDICTS_SQL = (
+    "SELECT rdap_status, count(*) FROM inventory_host_derived "
+    "WHERE rdap_status IS NOT NULL GROUP BY rdap_status"
+)
+
+
+def rdap_coverage_from_verdicts(conn):
+    """{checked, registered, unregistered, inconclusive} - `checked` is the
+    sum of the three, i.e. every name stage 4 has judged at all, regardless
+    of verdict. Reads only the already-materialised `inventory_host_derived`
+    table (D18); computes no verdict and opens no socket."""
+    by_status = dict(conn.execute(RDAP_COVERAGE_FROM_VERDICTS_SQL).fetchall())
+    registered = by_status.get("REGISTERED", 0)
+    unregistered = by_status.get("UNREGISTERED", 0)
+    inconclusive = by_status.get("INCONCLUSIVE", 0)
+    return {
+        "checked": registered + unregistered + inconclusive,
+        "registered": registered,
+        "unregistered": unregistered,
+        "inconclusive": inconclusive,
+    }
