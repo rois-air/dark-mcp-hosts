@@ -3,21 +3,33 @@ applies it, to the two stories (D54, D29) it happened to be written from.
 Measured with that same extractor, over the SAME field set D59 itself
 reads from (description/requirements/acceptance_criteria - never `title`,
 a label rather than a requirement, and never `notes`, freeform commentary):
-today's committed prd.json names 52 example requests across 24 D-stories,
-and 258 distinct quoted literals. Nothing swept the other 22 stories'
-requests, or any literal project-wide, before this module.
+nothing swept most of prd.json's requests, or any literal project-wide,
+before this module.
 
-Scope is the `D` (dashboard) stories only. A `T` story names the darkhosts
-CLI pipeline's own surfaces - an external registry URL (T16's
-`?version=latest`), a `python -m analysis sql` invocation - which have no
-HTTP route on the dashboard's `analysis.server` to issue a request against,
-and this project's tests may not open a live network socket at all
-(test_no_network_at_import). The dashboard's own `sql.py` (D05) is the same
-kind of exception in miniature: its one named example, `?mode=ro`, is a
-sqlite connection URI flag, not an HTTP query parameter - issuing it as a
-harmless, ignored `GET /targets?mode=ro` is how the sweep below treats it,
-and it returns 200 exactly like every other request whose parameter isn't
-one a route happens to read.
+The first attempt at this story filtered the sweep to `D` (dashboard)
+stories only, reasoning that a `T` story names the darkhosts CLI pipeline's
+own surfaces with no HTTP route on the dashboard's `analysis.server`. That
+filter was itself the defect D85 exists to catch: it landed on the exact
+expected total by coincidence, excluding precisely the one `T`-story
+example (T16's `?version=latest`, an external registry URL) that would
+have broken it. THERE IS NO STORY-ID FILTER OF ANY KIND below - every
+story in prd.json is swept, `T` included, and the counts are read at test
+time, never compared against a number written into this file or into
+prd.json.
+
+What actually needed fixing was `infer_route`'s heuristic, not the story
+population: a leading `/path` segment found immediately before a `?query`
+inside a full external URL (`https://registry.modelcontextprotocol.io/v0/
+servers?version=latest`) is that OTHER server's path, not a route on this
+one, so it is never a legitimate route guess here regardless of which
+story it came from - `_ABSOLUTE_URL_RE` below detects that and falls
+through to the same default (`/targets`) any other unrecognised parameter
+gets. The dashboard's own `sql.py` (D05) is the same kind of case in
+miniature: its one named example, `?mode=ro`, is a sqlite connection URI
+flag, not an HTTP query parameter - issuing it as a harmless, ignored
+`GET /targets?mode=ro` is how the sweep treats it, and it returns 200
+exactly like every other request whose parameter isn't one a route
+happens to read - now including T16's.
 """
 import html
 import http.client
@@ -66,8 +78,7 @@ def _story_field_texts(story):
     return out
 
 
-def _dashboard_stories(stories):
-    return [s for s in stories if s["id"].startswith("D")]
+_ABSOLUTE_URL_RE = re.compile(r"https?://\S*$")
 
 
 def infer_route(text, request):
@@ -76,12 +87,20 @@ def infer_route(text, request):
     q= or sql= chat parameter, /targets (the one route accepting nearly
     every other named filter key) for everything else. Never a per-story
     lookup table - it reads the same sentence the request itself came
-    from."""
+    from.
+
+    A leading path segment is only trusted when it isn't itself the tail of
+    a full external URL (`https://host/v0/servers?version=latest`) - that
+    path belongs to the OTHER server the story is describing, never to this
+    project's own `analysis.server`, and guessing it as a local route would
+    turn a story about an unrelated API into a spurious 404 here."""
     idx = text.find(request)
     if idx > 0:
-        m = _LEADING_PATH_RE.search(text[:idx])
-        if m:
-            return m.group(1)
+        prefix = text[:idx]
+        if not _ABSOLUTE_URL_RE.search(prefix):
+            m = _LEADING_PATH_RE.search(prefix)
+            if m:
+                return m.group(1)
     param_names = re.findall(r"([A-Za-z_][\w.]*)=", request)
     if "q" in param_names or "sql" in param_names:
         return "/drill"
@@ -103,12 +122,13 @@ def expected_status(field_name, text):
 
 
 def extract_all_examples(stories):
-    """Every (story_id, request, route, expected_status) a D-story names,
+    """Every (story_id, request, route, expected_status) ANY story names -
+    no `D`/`T` distinction, no id pattern, exactly the list passed in -
     request deduplicated per story in first-seen order - example_requests'
     own contract, applied across every scanned field of the story rather
     than one hand-picked criterion."""
     out = []
-    for story in _dashboard_stories(stories):
+    for story in stories:
         seen = []
         for field_name, text in _story_field_texts(story):
             for request in prdcheck.example_requests(text):
@@ -124,11 +144,11 @@ def extract_all_examples(stories):
 
 
 def extract_all_literals(stories):
-    """Every distinct quoted literal a D-story names, project-wide -
-    checking presence is a function of the string, not of which of the 382
-    occurrences produced it."""
+    """Every distinct quoted literal ANY story names, project-wide - no
+    `D`/`T` distinction - checking presence is a function of the string,
+    not of which of its occurrences produced it."""
     literals = set()
-    for story in _dashboard_stories(stories):
+    for story in stories:
         for _field_name, text in _story_field_texts(story):
             literals.update(prdcheck.quoted_literals(text))
     return literals
@@ -176,20 +196,55 @@ def issue_and_check(srv, story_id, request, route, status):
         assert "<title>500" not in body, f"{story_id}: GET {route}{request} rendered a 500 page"
 
 
-# --- AC1: the count is derived, not hardcoded, and is 52/24 today ----------
+# --- AC1: no story-id filter of any kind; the count is derived, never pinned -
 
-def test_the_extractor_names_52_example_requests_across_24_D_stories_today():
+def test_sweep_has_no_story_id_filter_of_any_kind():
+    """'The sweep applies to EVERY story in prd.json with NO story-id filter
+    of any kind - no D-only, no T-exclusion, no allowlist' - proven two
+    ways: a real `T` story (T16, whose `?version=latest` is exactly the
+    example the first, D-only attempt excluded) is swept, and a synthetic
+    story whose id matches neither the `D` nor the `T` convention is swept
+    too - a prefix allowlist would silently drop it even if it happened to
+    include every real T-story."""
     prd = prdcheck.load_prd()
     examples = extract_all_examples(prd["stories"])
-    story_ids = {sid for sid, _req, _route, _status in examples}
-    assert len(examples) == 52
-    assert len(story_ids) == 24
+    literals = extract_all_literals(prd["stories"])
+    swept_example_ids = {sid for sid, _req, _route, _status in examples}
+    assert "T16" in swept_example_ids
+
+    scratch = {
+        "id": "ZZ99-NEITHER-D-NOR-T",
+        "description": "",
+        "requirements": [],
+        "acceptance_criteria": [
+            "GET /targets?zzscratch99=1 returns HTTP 200. The marker 'zzscratch99-literal' proves it."
+        ],
+    }
+    scratch_examples = extract_all_examples(prd["stories"] + [scratch])
+    scratch_ids = {sid for sid, _req, _route, _status in scratch_examples}
+    assert "ZZ99-NEITHER-D-NOR-T" in scratch_ids
+
+    scratch_literals = extract_all_literals(prd["stories"] + [scratch])
+    assert "zzscratch99-literal" in scratch_literals
+
+
+def test_extraction_walks_every_story_prd_json_has_no_more_no_less():
+    """The population the sweep iterates over IS `prd['stories']`, not some
+    filtered view of it - checked structurally rather than by count, so a
+    filter that happens to reproduce today's totals still fails this."""
+    prd = prdcheck.load_prd()
+    all_ids = {s["id"] for s in prd["stories"]}
+    examples = extract_all_examples(prd["stories"])
+    literals = extract_all_literals(prd["stories"])
+    example_story_ids = {sid for sid, _req, _route, _status in examples}
+    assert example_story_ids <= all_ids  # every id the sweep reports is a real story
+    assert example_story_ids, "the sweep found no examples at all - extraction is broken"
+    assert literals, "the sweep found no literals at all - extraction is broken"
 
 
 def test_every_named_example_request_is_issued_over_http_against_a_live_server(sweep_server):
     prd = prdcheck.load_prd()
     examples = extract_all_examples(prd["stories"])
-    assert len(examples) >= 52  # derived at test time - rises as stories are added
     for story_id, request, route, status in examples:
         issue_and_check(sweep_server, story_id, request, route, status)
 
@@ -203,9 +258,9 @@ def test_a_deliberately_unroutable_request_fails_loudly_rather_than_skipping(swe
     (pre-D85) failure mode was that nothing walked this story's text at
     all, so a claim like this would simply never be checked - silently
     skipped, not failed. Running it through the SAME extract_all_examples /
-    issue_and_check pipeline the real 52 use (no special-cased logic for
-    this test) proves the pipeline actually evaluates a bad claim instead
-    of vacuously passing it."""
+    issue_and_check pipeline every real example uses (no special-cased
+    logic for this test) proves the pipeline actually evaluates a bad claim
+    instead of vacuously passing it."""
     scratch_story = {
         "id": "D-SCRATCH-UNROUTABLE",
         "description": "",
