@@ -20,6 +20,10 @@ class FakeResponse:
         self.status_code = status_code
         self.content = content
 
+    def json(self):
+        # Same shape as httpx: a non-JSON body raises rather than returning None.
+        return json.loads(self.content)
+
 
 class FakeClient:
     """plan: {url: FakeResponse}. Raises loudly on any unplanned GET, which is
@@ -276,3 +280,23 @@ def test_a_second_run_today_does_not_eat_this_mornings_baseline(tmp_path, monkey
     assert len(written) == 2, [p.name for p in written]
     # The bare date must sort first, so _previous picks the later run.
     assert written[0].name.count("T") == 0 and "T" in written[1].name
+
+
+def test_the_watcher_carries_the_lifecycle_without_special_casing_it(tmp_path, monkeypatch):
+    """watch.py calls s4's judge verbatim and passes the verdict dict through
+    untouched - which is exactly why the lifecycle lives INSIDE the verdict and
+    not beside it in stage 4's row. Nothing here had to change to receive it.
+    """
+    _census(str(tmp_path / "snapshots"))
+    monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
+                        lambda host: "gone.com")
+    run, _ = _run(tmp_path, monkeypatch,
+                  {"live.example": DNS_OK, "vhost.example": DNS_OK,
+                   "gone.example": DNS_GONE, "dark.example": DNS_OK},
+                  {"https://rdap.example-registry.com/domain/gone.com":
+                   FakeResponse(200, b'{"status": ["pending delete"]}')})
+
+    # Still not takeoverable - it is registered today, just not for much longer.
+    assert run["takeoverable"] == []
+    life = run["not_takeoverable"][0]["verdict"]["rdap_lifecycle"]
+    assert life["pending_release_reasons"] == ["pending_delete"]

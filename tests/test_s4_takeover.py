@@ -1,3 +1,5 @@
+import json
+
 from darkhosts.stages import s4_takeover
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
@@ -10,6 +12,10 @@ class FakeResponse:
     def __init__(self, status_code, content=b""):
         self.status_code = status_code
         self.content = content
+
+    def json(self):
+        # Same shape as httpx: a non-JSON body raises rather than returning None.
+        return json.loads(self.content)
 
 
 class FakeClient:
@@ -71,7 +77,9 @@ def test_rdap_unregistered_takes_priority(tmp_path):
 
     v = next(r for r in verdicts if r["target_id"] == "ghost.example.com:443")["verdict"]
     assert v == {"takeoverable": True, "method": "RDAP_UNREGISTERED",
-                 "platform": None, "confidence": "high", "review": False}
+                 "platform": None, "confidence": "high", "review": False,
+                 # a 404 carries no domain object, so there is no lifecycle
+                 "rdap_lifecycle": None}
 
 
 def test_dangling_cname_confirmed_by_body(tmp_path):
@@ -91,7 +99,8 @@ def test_dangling_cname_confirmed_by_body(tmp_path):
 
     v = next(r for r in verdicts if r["target_id"] == "old.example2.com:443")["verdict"]
     assert v == {"takeoverable": True, "method": "PROVIDER_FINGERPRINT",
-                 "platform": "Amazon S3", "confidence": "high", "review": False}
+                 "platform": "Amazon S3", "confidence": "high", "review": False,
+                 "rdap_lifecycle": None}
     body_calls = [c for c in client.calls if c == "https://ghostbucket.s3.amazonaws.com/"]
     assert len(body_calls) == 1
 
@@ -124,7 +133,7 @@ def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
 
     v = next(r for r in verdicts if r["target_id"] == "dead.example4.zzz:443")["verdict"]
     assert v == {"takeoverable": False, "method": "NONE", "platform": None,
-                 "confidence": "low", "review": True}
+                 "confidence": "low", "review": True, "rdap_lifecycle": None}
 
 
 def test_alive_and_inconclusive_targets_are_excluded_and_no_extra_gets(tmp_path):
@@ -217,3 +226,56 @@ def test_missing_contact_raises_before_any_request(tmp_path):
         pass
     else:
         raise AssertionError("expected ValueError")
+
+
+def test_a_dark_name_in_redemption_is_flagged_without_becoming_takeoverable(tmp_path):
+    """The population this whole feature exists for: NXDOMAIN (so it reads dark),
+    RDAP 200 (so it reads REGISTERED and used to be dropped as uninteresting),
+    and in redemption - meaning anyone can buy it in roughly 5-35 days.
+
+    `takeoverable` must stay False. It means "someone could take this over now",
+    and right now nobody can: the domain is held. Overloading it would put names
+    into the takeoverable count that no notified party can act on today.
+    """
+    state = [_state("ghost.expiring.com", 443, "NO_DNS")]
+    captures = [_capture("203.0.113.5", 443, "ghost.expiring.com",
+                         {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []})]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/expiring.com": FakeResponse(
+            200, json.dumps({
+                "objectClassName": "domain",
+                "status": ["redemptionPeriod", "client transfer prohibited"],
+                "events": [{"eventAction": "expiration",
+                            "eventDate": "1999-04-01T00:00:00Z"}],
+            }).encode()),
+    })
+    row = _run(tmp_path, state_path, captures_path, client)[0]
+
+    assert row["rdap_status"] == "REGISTERED"      # unchanged, as every caller expects
+    assert row["verdict"]["takeoverable"] is False
+    life = row["verdict"]["rdap_lifecycle"]
+    assert life["pending_release"] is True
+    assert life["pending_release_reasons"] == ["expiration_passed", "redemption_period"]
+    assert life["epp_statuses"] == ["client transfer prohibited", "redemption period"]
+    assert life["events"] == {"expiration": "1999-04-01T00:00:00Z"}
+
+
+def test_a_registry_that_publishes_nothing_still_gets_a_lifecycle(tmp_path):
+    """An empty domain object is a registry declining to publish, not a crash
+    and not an absence of an answer - so the arrays are empty but present."""
+    state = [_state("ghost.quiet.com", 443, "NO_DNS")]
+    captures = [_capture("203.0.113.6", 443, "ghost.quiet.com",
+                         {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []})]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/quiet.com":
+            FakeResponse(200, b'{"objectClassName": "domain"}'),
+    })
+    row = _run(tmp_path, state_path, captures_path, client)[0]
+
+    assert row["verdict"]["rdap_lifecycle"] == {
+        "epp_statuses": [], "events": {}, "pending_release": False,
+        "pending_release_reasons": []}

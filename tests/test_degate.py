@@ -111,7 +111,9 @@ def test_an_unclaimed_slot_on_a_live_name_is_takeoverable(tmp_path):
 
     assert rows[0]["verdict"] == {
         "takeoverable": True, "method": "PROVIDER_FINGERPRINT",
-        "platform": "Vercel", "confidence": "high", "review": False}
+        "platform": "Vercel", "confidence": "high", "review": False,
+        # RDAP is not applicable to a resolving name, so nothing was parsed
+        "rdap_lifecycle": None}
     # RDAP must NOT have been asked: the name resolves, so its apex is
     # registered by construction and a lookup is a wasted third-party request.
     assert rows[0]["rdap_status"] == rdap.NOT_APPLICABLE

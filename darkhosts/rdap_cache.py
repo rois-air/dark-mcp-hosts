@@ -46,6 +46,14 @@ class RdapCache:
         # and a TTL of zero seconds turns that into 125 identical requests to
         # one endpoint, which the throttle paces but never deduplicates.
         self.fresh = set()
+        # domain -> rdap.parse_domain() output for lookups made in THIS process.
+        # Deliberately not persisted: rdap_cache.json's {status, checked_at}
+        # schema is read elsewhere, and a stale lifecycle is worse than none (a
+        # domain sits in redemption for ~30 days, then the answer inverts). In
+        # memory it still does the job it has to do - those same 125 dark names
+        # sharing one registrable domain all report the same lifecycle, instead
+        # of the first name getting it and the other 124 getting nothing.
+        self.details = {}
         self.hits = 0
         self.misses = 0
         if os.path.exists(self.path):
@@ -73,8 +81,16 @@ class RdapCache:
         self.hits += 1
         return e["status"]
 
-    def put(self, domain, status):
+    def put(self, domain, status, details=None):
         self.entries[domain] = {"status": status, "checked_at": _now().isoformat()}
+        if details:
+            self.details[domain] = details
+
+    def details_for(self, domain):
+        """Parsed RDAP detail for a domain asked during this process; {} if the
+        answer came from an earlier run (which stored the status only).
+        """
+        return self.details.get(domain, {})
 
     def mark_asked(self, domain):
         """Record that a registry answered for `domain` during THIS process.

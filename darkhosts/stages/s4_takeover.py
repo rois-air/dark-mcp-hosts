@@ -189,14 +189,16 @@ def _mechanisms(cname_chain, platform):
     return ("claim_custom_domain", "claim_tenant_slot")
 
 
-async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
-                                  bucket, rdap_bootstrap, resolver=None,
-                                  throttle=None, cache=None):
+async def _judge(host, dns_result, dark_reason, client, contact, bucket,
+                 rdap_bootstrap, resolver, throttle, cache, rdap_detail):
     """Takeover verdict for ONE name, judged on its own DNS evidence — never on
     a sibling host or a target-level status.
 
     `dark_reason` None means the name RESOLVES: it is here for the platform lane
     (the classic subdomain takeover), not the buy-the-domain lane.
+
+    `rdap_detail` is filled in with the parsed RDAP domain object when there was
+    one; the wrapper below turns it into the verdict's lifecycle keys.
     """
     cname_chain = dns_result.get("cname_chain") or []
     final_target = cname_chain[-1] if cname_chain else host
@@ -234,7 +236,7 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
             rdap_status = await rdap.lookup(
                 domain, client, contact, bootstrap=rdap_bootstrap,
                 bucket=bucket, resolver=resolver, throttle=throttle, cache=cache,
-                max_age_days=0)
+                max_age_days=0, details=rdap_detail)
 
     if rdap_status == rdap.UNREGISTERED:
         return {
@@ -367,9 +369,43 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
     }, rdap_status
 
 
+async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
+                                  bucket, rdap_bootstrap, resolver=None,
+                                  throttle=None, cache=None):
+    """_judge, plus the RDAP lifecycle keys the registry's 200 carried.
+
+    They are attached HERE, once, rather than repeated across _judge's six
+    return sites — and inside the VERDICT dict rather than beside it, because
+    the verdict is the only thing both callers (this stage's run() and watch.py,
+    which calls this function verbatim) pass through untouched. Anything added
+    to the row instead would have needed watch.py to special-case it.
+
+    `rdap_lifecycle` is None when no domain object was parsed: RDAP was
+    NOT_APPLICABLE, the answer was 404/inconclusive, or a previous run's cached
+    status answered it. That is distinct from a lifecycle whose arrays are
+    empty, which means the registry answered and publishes no status/events.
+
+    Deliberately NOT folded into `takeoverable`: that field means "someone could
+    take this over now", and a domain in redemption is the opposite - it is
+    registered now, and nobody, including us, can have it for another 5-35 days.
+    Merging the two would put names into the takeoverable count that no notified
+    party can act on and no attacker can register today. `pending_release` is a
+    separate, later, and less certain claim, so it gets a separate field.
+    """
+    rdap_detail = {}
+    verdict, rdap_status = await _judge(
+        host, dns_result, dark_reason, client, contact, bucket, rdap_bootstrap,
+        resolver, throttle, cache, rdap_detail)
+    verdict["rdap_lifecycle"] = rdap.lifecycle(rdap_detail)
+    return verdict, rdap_status
+
+
 _REVIEW_VERDICT = {
     "takeoverable": False, "method": "NONE", "platform": None,
     "confidence": "low", "review": True,
+    # No name was judged, so no registry was asked - same "not None because
+    # empty, None because unasked" rule as every other row.
+    "rdap_lifecycle": None,
 }
 
 

@@ -1,4 +1,5 @@
 import asyncio
+import datetime
 
 import dns.resolver
 import pytest
@@ -221,3 +222,221 @@ def test_contact_without_at_raises_before_any_request():
 
     with pytest.raises(ValueError):
         asyncio.run(_run())
+
+
+# ---------------------------------------------------------------------------
+# Lifecycle: what the 200 actually said, not just that it was a 200.
+#
+# A domain in redemption or pendingDelete is out of the zone already, so it
+# reaches us as NXDOMAIN and lands in the dark population - and RDAP answers 200
+# for it, so the four-value status calls it REGISTERED and we drop it as
+# uninteresting. It is the population that becomes purchasable in 5-35 days.
+# ---------------------------------------------------------------------------
+
+# A future date, so "expiration in the past" tests cannot pass by accident, and
+# a long-past one, so they cannot fail when the suite is run in 2027.
+FUTURE = "2099-04-01T00:00:00Z"
+PAST = "1999-04-01T00:00:00Z"
+
+
+def _domain_object(status=None, events=None):
+    payload = {"objectClassName": "domain", "ldhName": "example.com"}
+    if status is not None:
+        payload["status"] = status
+    if events is not None:
+        payload["events"] = events
+    return payload
+
+
+def _lookup_with_details(payload, status_code=200, **kw):
+    """(status string, details dict) for one RDAP answer."""
+    details = {}
+    client = FakeClient([FakeResponse(status_code, payload)])
+
+    async def _run():
+        return await rdap.lookup("example.com", client, CONTACT,
+                                 bootstrap=BOOTSTRAP, bucket=NoThrottle(),
+                                 details=details, **kw)
+
+    return asyncio.run(_run()), details
+
+
+def test_a_normal_registered_domain_reports_no_lifecycle_flag():
+    status, details = _lookup_with_details(_domain_object(
+        status=["client transfer prohibited", "clientUpdateProhibited"],
+        events=[{"eventAction": "registration", "eventDate": "2015-01-01T00:00:00Z"},
+                {"eventAction": "last changed", "eventDate": "2025-01-01T00:00:00Z"},
+                {"eventAction": "expiration", "eventDate": FUTURE}]))
+
+    assert status == rdap.REGISTERED
+    assert details["epp_statuses"] == ["client transfer prohibited",
+                                       "client update prohibited"]
+    assert details["events"]["expiration"] == FUTURE
+    assert details["events"]["last_changed"] == "2025-01-01T00:00:00Z"
+    life = rdap.lifecycle(details)
+    assert life["pending_release"] is False
+    assert life["pending_release_reasons"] == []
+
+
+def test_redemption_period_is_registered_and_pending_release():
+    """The four-value contract must not move: this domain IS registered today.
+    What changes is that we now also record that it stops being registered."""
+    status, details = _lookup_with_details(
+        _domain_object(status=["redemption period"],
+                       events=[{"eventAction": "expiration", "eventDate": FUTURE}]))
+
+    assert status == rdap.REGISTERED
+    life = rdap.lifecycle(details)
+    assert life["pending_release"] is True
+    assert life["pending_release_reasons"] == ["redemption_period"]
+
+
+def test_pending_delete_is_pending_release():
+    _, details = _lookup_with_details(_domain_object(status=["pendingDelete"]))
+
+    assert rdap.lifecycle(details)["pending_release_reasons"] == ["pending_delete"]
+
+
+@pytest.mark.parametrize("spelling", [
+    "redemptionPeriod",     # the EPP spelling
+    "redemption period",    # the RFC 9083 spelling
+    "Redemption Period",    # seen in the wild
+    "REDEMPTION PERIOD",
+    "redemption-period",
+])
+def test_every_spelling_of_redemption_folds_onto_the_same_signal(spelling):
+    """Registries are inconsistent about case and spacing. A set lookup on the
+    raw string catches one spelling in five and silently drops the rest."""
+    _, details = _lookup_with_details(_domain_object(status=[spelling]))
+
+    assert details["epp_statuses"] == ["redemption period"]
+    assert rdap.lifecycle(details)["pending_release_reasons"] == ["redemption_period"]
+
+
+def test_an_expiration_already_in_the_past_is_pending_release():
+    _, details = _lookup_with_details(_domain_object(
+        status=["ok"], events=[{"eventAction": "expiration", "eventDate": PAST}]))
+
+    assert rdap.lifecycle(details)["pending_release_reasons"] == ["expiration_passed"]
+
+
+def test_an_expiration_still_ahead_is_not_a_signal():
+    _, details = _lookup_with_details(_domain_object(
+        status=["ok"], events=[{"eventAction": "expiration", "eventDate": FUTURE}]))
+
+    assert rdap.lifecycle(details)["pending_release"] is False
+
+
+def test_both_signals_are_reported_not_just_the_first():
+    _, details = _lookup_with_details(_domain_object(
+        status=["pendingDelete"],
+        events=[{"eventAction": "expiration", "eventDate": PAST}]))
+
+    assert rdap.lifecycle(details)["pending_release_reasons"] == [
+        "expiration_passed", "pending_delete"]
+
+
+@pytest.mark.parametrize("status", ["client hold", "serverHold", "inactive",
+                                    "pending transfer"])
+def test_a_suspension_is_not_a_countdown(status):
+    """Deliberately conservative: hold is reversible by the registrant, inactive
+    is a nameserver configuration, and a transfer changes who holds the name,
+    not whether it is held. None of them end in the domain becoming buyable."""
+    _, details = _lookup_with_details(_domain_object(status=[status]))
+
+    assert rdap.lifecycle(details)["pending_release"] is False
+
+
+def test_a_domain_object_with_no_status_and_no_events_does_not_crash():
+    """Many registries publish neither array. That is a normal 200, and the
+    empty lifecycle it produces means "the registry said nothing", which is a
+    different fact from "we never got an answer"."""
+    status, details = _lookup_with_details(_domain_object())
+
+    assert status == rdap.REGISTERED
+    assert details == {"epp_statuses": [], "events": {}}
+    assert rdap.lifecycle(details) == {
+        "epp_statuses": [], "events": {}, "pending_release": False,
+        "pending_release_reasons": []}
+
+
+@pytest.mark.parametrize("payload", [None, "<html>rate limited</html>", [],
+                                     {"status": "redemptionPeriod"},
+                                     {"events": [None, {"eventAction": "expiration"}]}])
+def test_a_malformed_200_still_answers_the_registration_question(payload):
+    """A registry that answers 200 with HTML, with a JSON array, or with a bare
+    string where an array belongs has still told us the name is registered. The
+    body must never cost us the status."""
+    status, details = _lookup_with_details(payload)
+
+    assert status == rdap.REGISTERED
+    # Nothing usable was in the body, so nothing may be claimed from it.
+    life = rdap.lifecycle(details)
+    assert life is None or life["pending_release_reasons"] == []
+
+
+def test_an_unparseable_expiration_date_is_not_evidence():
+    _, details = _lookup_with_details(_domain_object(
+        events=[{"eventAction": "expiration", "eventDate": "whenever"}]))
+
+    assert rdap.lifecycle(details)["pending_release"] is False
+
+
+def test_a_404_leaves_the_details_untouched():
+    status, details = _lookup_with_details(None, status_code=404)
+
+    assert status == rdap.UNREGISTERED
+    # No domain object exists for an unregistered name, and None (not {}) is how
+    # a caller tells "nothing was parsed" from "the registry published nothing".
+    assert details == {}
+    assert rdap.lifecycle(details) is None
+
+
+def test_a_naive_expiration_date_is_read_as_utc():
+    # Some servers omit the offset entirely. Assuming UTC is the only reading
+    # that cannot silently shift a date across the boundary by a whole day.
+    assert rdap.pending_release_reasons(
+        {"events": {"expiration": "1999-04-01T00:00:00"}}) == ["expiration_passed"]
+
+
+def test_a_second_dark_name_on_the_same_domain_sees_the_same_lifecycle():
+    """125 dark names once shared one registrable domain. The in-process cache
+    dedupes the request (see RdapCache.fresh) - it must dedupe the lifecycle
+    with it, or name #1 reports redemption and names #2..125 report nothing."""
+    from darkhosts.rdap_cache import RdapCache
+
+    cache = RdapCache(path="/nonexistent/never-written.json")
+    client = FakeClient([FakeResponse(200, _domain_object(status=["redemptionPeriod"]))])
+
+    async def _run(details):
+        return await rdap.lookup("example.com", client, CONTACT, bootstrap=BOOTSTRAP,
+                                 bucket=NoThrottle(), cache=cache, max_age_days=0,
+                                 details=details)
+
+    first, second = {}, {}
+    assert asyncio.run(_run(first)) == rdap.REGISTERED
+    assert asyncio.run(_run(second)) == rdap.REGISTERED
+    assert len(client.calls) == 1          # one request, as before
+    assert second == first                 # ...and one lifecycle, twice
+    assert rdap.lifecycle(second)["pending_release"] is True
+
+
+def test_a_previous_runs_cached_status_carries_no_lifecycle():
+    """The on-disk cache stores {status, checked_at} only, so a cross-run hit
+    can answer "registered" and nothing else. It must report that as unknown
+    (None) rather than as an absence of lifecycle events."""
+    from darkhosts.rdap_cache import RdapCache
+
+    cache = RdapCache(path="/nonexistent/never-written.json")
+    cache.entries["example.com"] = {
+        "status": rdap.REGISTERED,
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    details = {}
+
+    async def _run():
+        return await rdap.lookup("example.com", FakeClient([]), CONTACT,
+                                 bootstrap=BOOTSTRAP, bucket=NoThrottle(),
+                                 cache=cache, details=details)
+
+    assert asyncio.run(_run()) == rdap.REGISTERED
+    assert rdap.lifecycle(details) is None
