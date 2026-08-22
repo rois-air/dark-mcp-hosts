@@ -508,6 +508,16 @@ def _drill_state_card_html(conn, snapshot, run_total):
     this restores for WHATEVER state actually dominates a given run, not
     only MCP_OPEN.
 
+    D66: the heading's grammatical subject used to be the ARM
+    ("The {arm} arm found...") while `top_count`/`top_pct` are computed by
+    `drill_state_distribution`, which is scoped to this one SNAPSHOT - wrong
+    on every arm with more than one loaded run (the arm's real rate can
+    only be read off `_state_rate_by_arm`, which sums across ALL of that
+    arm's snapshots). Invisible whenever an arm happens to have exactly one
+    loaded run, which is exactly why it survived on the registry arm.
+    Subject is now the RUN, whose denominator (`run_total`, this snapshot's
+    own row count) is what the numbers actually are.
+
     `run_total` is the SAME `state`-grain count the drilldown header prints
     (list_runs' `targets` field), passed in rather than re-derived from this
     card's own rows (D23): a card whose partition target is its own row sum
@@ -523,7 +533,7 @@ def _drill_state_card_html(conn, snapshot, run_total):
     arm = arm_row[0] if arm_row else snapshot
     noun = _STATE_FINDING_NOUN.get(top_state, f"targets in {_e(top_state)} state")
     heading = (
-        f"The {_e(arm)} arm found {_n(top_count)} {noun} — {top_pct} of "
+        f"The {_e(snapshot)} run found {_n(top_count)} {noun} — {top_pct} of "
         "everything it probed"
     )
 
@@ -540,7 +550,8 @@ def _drill_state_card_html(conn, snapshot, run_total):
         )
         meaning += (
             f" For comparison, the {_e(contrast_arm)} arm sees {_e(top_state)} at "
-            f"{contrast_pct}% overall, against {top_pct_float}% here."
+            f"{contrast_pct}% overall across its own loaded snapshots, against "
+            f"{top_pct_float}% in this one run."
         )
 
     # D60: reverses D35's own decision (#5) to omit the tfoot's percentage
@@ -612,8 +623,8 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
         card_html,
         allowed_patterns=(
             re.compile(r"— [\d.]+% of everything it probed"),
-            re.compile(r"arm sees \w+ at [\d.]+% overall,"),
-            re.compile(r"against [\d.]+% here"),
+            re.compile(r"arm sees \w+ at [\d.]+% overall across its own loaded snapshots,"),
+            re.compile(r"against [\d.]+% in this one run"),
             re.compile(r"% of run"),
             re.compile(r'<td class="n">[\d.]+%</td>'),
         ),

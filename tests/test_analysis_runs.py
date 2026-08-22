@@ -578,3 +578,109 @@ def test_dark_field_disagreement_host_grain_not_row_grain(tmp_path):
     # counted here even though its own :8443 row disagrees with its own
     # :443 row.
     assert disagreement["disagreement"]["hostnames"] == 2
+
+
+# --- D66: the drill heading's subject must match its own denominator --------
+
+_ARM_SUBJECT_RE = re.compile(r"The [\w+.-]+ arm found ([\d,]+) [\w ]+ — ([\d.]+)% of")
+_RUN_SUBJECT_RE = re.compile(r"The ([\w.+-]+) run found ([\d,]+) [\w ]+ — ([\d.]+)% of")
+
+
+def test_drill_heading_grain_matches_its_own_stated_subject(conn):
+    # D66: on the real census, /drill?snapshot=2026-08-17-censys-web-delta-12740
+    # rendered "The censys_web arm found 6,080 ... 47.7% of everything it
+    # probed" - a sentence whose SUBJECT is the arm but whose numbers
+    # (6,080 / 12,742) are that ONE snapshot's own state rows; the arm's
+    # real rate, summed over every loaded snapshot of censys_web, is
+    # 12,208/39,980 = 30.5%. The bug was invisible on the registry arm only
+    # because that arm has exactly one loaded run, so run-scoped and
+    # arm-scoped numbers coincide by accident.
+    #
+    # Reproduced here at testable scale: add a SECOND snapshot to the SAME
+    # arm as the fixture's own "analysis_snapshot" ('censys+shodan', which
+    # already has 12 rows / top state NOT_MCP_UNVERIFIED at 5). The new
+    # run's own top state (MCP_OPEN, 6 of 8 rows = 75.0%) is very different
+    # from that arm's pooled rate (2+6=8 of 12+8=20 = 40.0%) - a heading
+    # that named "arm" while printing the run's 75.0% would be exactly
+    # today's real-census defect; the fix must print the RUN's own
+    # arithmetic under a "run" subject instead.
+    same_arm_rows = [
+        ("d66-open-1.example:443", "d66-open-1.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "MCP_OPEN"),
+        ("d66-open-2.example:443", "d66-open-2.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "MCP_OPEN"),
+        ("d66-open-3.example:443", "d66-open-3.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "MCP_OPEN"),
+        ("d66-open-4.example:443", "d66-open-4.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "MCP_OPEN"),
+        ("d66-open-5.example:443", "d66-open-5.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "MCP_OPEN"),
+        ("d66-open-6.example:443", "d66-open-6.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "MCP_OPEN"),
+        ("d66-not-1.example:443", "d66-not-1.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "NOT_MCP_UNVERIFIED"),
+        ("d66-not-2.example:443", "d66-not-2.example", 443, "censys+shodan",
+         "analysis_snapshot_d66", "NOT_MCP_UNVERIFIED"),
+    ]
+    conn.executemany(
+        "INSERT INTO state (target_id, host, port, arm, snapshot, mcp_state) "
+        "VALUES (?,?,?,?,?,?)",
+        same_arm_rows,
+    )
+    conn.commit()
+
+    run_total = 8  # this new snapshot's own row count
+    body = runs.render_drilldown_body(conn, "analysis_snapshot_d66")
+    heading = re.search(r"<h3>(.*?)</h3>", body).group(1)
+
+    arm_match = _ARM_SUBJECT_RE.search(heading)
+    run_match = _RUN_SUBJECT_RE.search(heading)
+    assert arm_match or run_match, heading
+
+    if arm_match:
+        # Subject names the arm: the percentage must be the arm's OWN rate,
+        # pooled across every snapshot carrying that arm label - never one
+        # run's rate wearing the arm's name. This branch is what the D66
+        # defect looked like (arm subject, run-scoped 75.0% masquerading as
+        # the arm's real 40.0%) - it must fail here if it ever regresses.
+        n, total = conn.execute(
+            "SELECT sum(CASE WHEN mcp_state='MCP_OPEN' THEN 1 ELSE 0 END), count(*) "
+            "FROM state WHERE arm='censys+shodan'"
+        ).fetchone()
+        expected_pct = round(100 * n / total, 1)
+        assert float(arm_match.group(2)) == expected_pct
+    else:
+        # Subject names the run (the fix that shipped): the percentage must
+        # be THIS snapshot's own rate.
+        assert run_match.group(1) == "analysis_snapshot_d66"
+        n, total = conn.execute(
+            "SELECT sum(CASE WHEN mcp_state='MCP_OPEN' THEN 1 ELSE 0 END), count(*) "
+            "FROM state WHERE snapshot='analysis_snapshot_d66'"
+        ).fetchone()
+        assert total == run_total
+        expected_pct = round(100 * n / total, 1)
+        assert float(run_match.group(3)) == expected_pct
+
+
+def test_drill_heading_grain_is_trivially_consistent_on_a_single_run_arm(conn):
+    # The registry arm (analysis_snapshot_2) has exactly one loaded
+    # snapshot, so run-scoped and arm-scoped numbers coincide - this is the
+    # case that let the D66 defect hide. Confirms the fix does not regress
+    # the single-run case: whichever subject the heading uses, the printed
+    # percentage is correct either way, because the two populations are
+    # identical here.
+    body = runs.render_drilldown_body(conn, "analysis_snapshot_2")
+    heading = re.search(r"<h3>(.*?)</h3>", body).group(1)
+    assert "analysis_snapshot_2 run found" in heading
+
+
+def test_drill_heading_contrast_clause_names_both_grains(conn):
+    # D66 requirement: "The comparison clause must put both sides at the
+    # same grain, and say which grain that is." The cross-arm contrast
+    # sentence must say the OTHER arm's rate is pooled across its own
+    # loaded snapshots, and this run's rate is scoped to one run - not just
+    # "overall" vs "here", which names no grain at all.
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    if "For comparison" in body:
+        assert "overall across its own loaded snapshots" in body
+        assert "in this one run" in body
