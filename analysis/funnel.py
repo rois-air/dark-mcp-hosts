@@ -527,16 +527,20 @@ _COMPOSITION_NOTE = (
 
 def _composition_strip_html(rows, expected_total):
     """The mockup's `.strip` colour bars + `.legend` swatches (mockup.html
-    lines 166-175), keyed to the SAME per-run composition on every funnel
-    stage (D08/D36: 'a per-run composition strip under EACH stage') - a
-    constant reminder of which runs are behind the numbers on this page.
-    D38: the legend is followed by an explicit sentence naming the grain and
-    stating outright that this is not a re-partition of the stage it sits
-    under (and not always what /runs prints for the same run, when a target
-    is shared across runs), and the printed total is checked against
-    `expected_total` (the header's own `probe_targets`) so a stale/hand-
-    edited total can never render silently - `FunnelPartitionError` names
-    the gap instead."""
+    lines 166-175), keyed to the per-run composition of the deduplicated
+    union. D53: mockup.html renders exactly ONE of these, on the "Seeded &
+    probed" rung - D08/D36's original 'a strip under EACH stage' put the
+    SAME bars (always summing to the header's whole-union total) under every
+    rung's own, differently-scoped number, which reads as a decomposition of
+    a figure it does not partition (a 797-target rung under a 65,659-wide
+    bar). Every other rung now gets `_COMPOSITION_XREF`, a one-line pointer
+    back to this one. D38: the legend is followed by an explicit sentence
+    naming the grain and stating outright that this is not a re-partition of
+    the stage it sits under (and not always what /runs prints for the same
+    run, when a target is shared across runs), and the printed total is
+    checked against `expected_total` (the header's own `probe_targets`) so a
+    stale/hand-edited total can never render silently - `FunnelPartitionError`
+    names the gap instead."""
     if not rows:
         return ""
     total = sum(r["targets"] for r in rows)
@@ -560,6 +564,18 @@ def _composition_strip_html(rows, expected_total):
         f'<div class="strip">{bars}</div><div class="legend">{legend}</div>'
         f'<p class="gloss">{note}</p>'
     )
+
+
+# D53: mockup.html's #funnel has exactly ONE `<div class="strip">`, on the
+# "Seeded & probed" rung - not one per stage. Every other rung gets this
+# one-line cross-reference instead of a repeated (and, for a filtered/scoped
+# rung, actively misleading - it decomposes a total 82x larger than the
+# rung's own number) copy of the same bar.
+_COMPOSITION_XREF = (
+    '<p class="gloss">Per-run composition: see the <b>Seeded &amp; probed</b> '
+    "rung above — the same deduplicated-union split applies to every rung on "
+    "this page, not just its own count.</p>"
+)
 
 
 def _stage_html(title, subtitle, val_html):
@@ -594,20 +610,20 @@ def _watch_absence_reason(watch_dir):
     return None
 
 
-def _takeoverable_stage_html(conn, watch_dir, provenance, composition_html):
+def _takeoverable_stage_html(conn, watch_dir, provenance, composition_note_html):
     total_names = header_counts(conn)["names"]
     reason = _watch_absence_reason(watch_dir)
     if reason:
-        return _fallback_coverage_stage_html(conn, total_names, reason, composition_html)
+        return _fallback_coverage_stage_html(conn, total_names, reason, composition_note_html)
     run = watch_reader.load_run(watch_dir)
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     return watch_reader.render_takeoverable_stage(
-        run, total_names, provenance=provenance, composition_html=composition_html,
+        run, total_names, provenance=provenance, composition_html=composition_note_html,
         verdicts_fallback=fallback,
     )
 
 
-def _fallback_coverage_stage_html(conn, total_names, reason, composition_html):
+def _fallback_coverage_stage_html(conn, total_names, reason, composition_note_html):
     """The Takeoverable rung when no watch/<date>.json run exists yet - D41:
     the question is not unmeasured just because the watcher hasn't run.
     Stage 4's own verdict already sits in this snapshot's `verdicts` table
@@ -644,7 +660,7 @@ def _fallback_coverage_stage_html(conn, total_names, reason, composition_html):
         '<div class="big"><a href="/targets?takeover=takeoverable">'
         f'{_n(takeover["takeoverable"])}</a> <small>of {_n(takeover["judged"])} '
         'judged</small></div>'
-        f'{composition_html}'
+        f'{composition_note_html}'
         f'<div class="caveat danger">{caveat}</div></div></div>'
     )
 
@@ -702,7 +718,7 @@ def render_body(conn, watch_dir=None, provenance=None):
             for band in _CONFIDENCE_ORDER if band in conf_bands
         )
         + "</div>"
-        + composition_html
+        + _COMPOSITION_XREF
         + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=_n(host_rows), targets=_n(probe_targets))}</p>'
     )
 
@@ -720,7 +736,7 @@ def render_body(conn, watch_dir=None, provenance=None):
             for band in _ACCESS_ORDER if band in acc_bands
         )
         + "</div>"
-        + composition_html
+        + _COMPOSITION_XREF
         + f'<p class="gloss">{access_gloss}</p>'
     )
 
@@ -734,7 +750,7 @@ def render_body(conn, watch_dir=None, provenance=None):
     dark_val = (
         f'<div class="big">{_n(narrow["hostnames"])} hostnames dark <small>&middot; '
         f'{_n(narrow["probe_targets"])} probe targets</small></div>'
-        f'{composition_html}'
+        f'{_COMPOSITION_XREF}'
         f'<p class="gloss">{_DARK_WIDE_GLOSS.format(no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames), wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier)}</p>'
         f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]))}</div>'
     )
@@ -756,7 +772,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
         + _stage_html("Access", "a separate axis, not a rung", access_val)
         + _stage_html("Live / dark", "narrow definition", dark_val)
-        + _takeoverable_stage_html(conn, watch_dir, provenance, composition_html)
+        + _takeoverable_stage_html(conn, watch_dir, provenance, _COMPOSITION_XREF)
         + query_details
     )
     funnel_section = (

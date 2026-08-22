@@ -134,9 +134,10 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
     `provenance` narrows the table only - the headline `.big` number and the
     coverage caveat are always computed from the full, unfiltered run, per
     the acceptance rule that provenance is a filter beneath the count, never
-    a split of it. `composition_html` (D36) is funnel.py's per-run
-    composition strip, rendered on every stage - built and owned there since
-    this reader has no DB connection to compute it from.
+    a split of it. `composition_html` (D53: the actual composition STRIP
+    renders once, on the seed rung, never here - this is funnel.py's one-line
+    cross-reference to it) is built and owned in funnel.py since this reader
+    has no DB connection to compute a strip from.
 
     `verdicts_fallback` (D41) is funnel.py's own in-snapshot RDAP coverage
     (derivations.rdap_coverage_from_verdicts) - passed in, never recomputed

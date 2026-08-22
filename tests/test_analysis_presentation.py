@@ -213,16 +213,33 @@ def test_drilldown_state_table_glosses_mcp_state(scale_server):
     ))
 
 
-# --- criterion 3: a composition strip on every funnel stage ----------------
+# --- criterion 3 (D53-amended): exactly one composition strip, on the seed
+# rung, not one per funnel stage --------------------------------------------
 
-def test_every_funnel_stage_carries_a_composition_strip(scale_server):
+def test_only_the_seed_rung_carries_a_composition_strip(scale_server):
+    # D53: the mockup has exactly one `<div class="strip">`, on "Seeded &
+    # probed" - repeating it under every rung's own, differently-scoped
+    # number visually decomposed a total the rung does not partition. This
+    # replaces the old "one strip per stage" assertion, which pinned that
+    # defect as if it were the requirement.
     status, body = _get(scale_server, "/funnel")
     assert status == 200
     stage_count = body.count('<div class="stage">')
     strip_count = body.count('<div class="strip">')
     assert stage_count >= 4  # seed, confidence, access, dark, (+ takeoverable when watch_dir configured)
-    assert strip_count == stage_count, (
-        f"{stage_count} funnel stages but only {strip_count} carry a composition strip"
+    assert strip_count == 1, (
+        f"{stage_count} funnel stages but {strip_count} carry a composition strip - expected 1"
+    )
+    # The one strip sits inside the FIRST stage block (Seeded & probed).
+    first_stage_start = body.index('<div class="stage">')
+    second_stage_start = body.index('<div class="stage">', first_stage_start + 1)
+    assert '<div class="strip">' in body[first_stage_start:second_stage_start]
+    assert '<div class="strip">' not in body[second_stage_start:]
+    # Every other rung carries a one-line cross-reference instead.
+    xref_count = body.count("Per-run composition: see the")
+    assert xref_count == stage_count - 1, (
+        f"{stage_count} funnel stages but {xref_count} carry the composition cross-reference "
+        f"- expected {stage_count - 1} (every rung except the seed rung)"
     )
 
 

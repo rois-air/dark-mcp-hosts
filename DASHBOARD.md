@@ -517,6 +517,28 @@ implementer had silently picked one side. Each is a decision now, not a guess:
 
 ---
 
+## D53 — one composition strip, not five
+
+D08 required "each stage carries a per-run composition strip"; mockup.html carries
+exactly one, on the "Seeded & probed" rung. The shipped renderer reused the same
+`composition_html` string — always summing to the header's whole-union `probe_targets`
+— under all five rungs, including ones with their own much smaller, differently-scoped
+number: the dark rung's headline read "615 hostnames dark · 797 probe targets" with the
+same 65,659-wide segmented bar sitting underneath it, visually decomposing a total 82x
+larger than the number above it. A bar graphic reads as a partition of the number it sits
+under regardless of what the accompanying prose says, so this was a second instance of
+the same defect class DASHBOARD.md exists to catch — a figure computed over one
+population and displayed against another.
+
+Fixed: the strip renders once, on the seed rung, where its total legitimately equals the
+rung's own number. Every other rung carries a one-line cross-reference
+(`_COMPOSITION_XREF` in `analysis/funnel.py`) back to it instead of a repeated copy of the
+bar or of D40's ~100-word disclaimer. D08's requirement is amended in `prd.json` to match.
+A regression test (`tests/test_analysis_presentation.py`) now asserts exactly one
+`<div class="strip">` per funnel render, on the seed rung, rather than one per stage.
+
+---
+
 ## Stories
 
 `analysis/` on `main` currently holds only `hosting.py` and `censys_seed.py` —

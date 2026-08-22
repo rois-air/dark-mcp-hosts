@@ -880,9 +880,12 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
         status, funnel_body = _get(srv, "/funnel")
         assert status == 200
         assert _counts(funnel_body) == {
-            # D36: a per-run composition strip now renders under every one of
-            # the five funnel stages (seed/confidence/access/dark/takeoverable),
-            # not just the first.
+            # D53: mockup.html carries exactly ONE composition strip, on the
+            # seed rung - D36's "one strip under every stage" reused the same
+            # whole-union bar under each rung's own, differently-scoped
+            # number, which reads as a decomposition of a total it doesn't
+            # partition. Now 1 strip with 2 chips (one per loaded run's
+            # legend swatch), not 5 strips with 10 chips.
             # D45: the PaaS-zone card now offers up to three follow-up
             # questions (mirroring the mockup's own three) instead of one.
             # D48: the PaaS-zone card gained its own tfoot (an external-total
@@ -890,7 +893,7 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
             # future scope change fails loudly instead of silently) -
             # "tfoot" goes from 1 (evidence-tier card only) to 2.
             "h2": 2, "h3": 2, "table": 2, "tfoot": 2, "followups": 2,
-            "followup_links": 3, "strips": 5, "chips": 10, "cards": 3,
+            "followup_links": 3, "strips": 1, "chips": 2, "cards": 3,
         }
         # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
         assert _get(srv, "/")[1] == funnel_body
