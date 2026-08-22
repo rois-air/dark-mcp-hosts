@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D61 evidence-tier gloss/code rows",
+  "seed": {
+    "source_counts": {
+      "censys": 3
+    },
+    "sources": [
+      "censys"
+    ],
+    "targets": 3
+  },
+  "snapshot": "analysis_snapshot_d61_evidence_gloss",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-22",
+  "why": "Synthetic fixture for D61 - one NOT_MCP_UNVERIFIED target per evidence-tier description that needs a .gloss or <code> restored (response body, CORS mcp-session-id, Censys endpoint_type=MCP)."
+}

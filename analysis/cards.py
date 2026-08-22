@@ -14,7 +14,11 @@ collapsed in <details> -> optional follow-up questions.
 `heading`/`meaning`/`caveat` are trusted HTML authored by the caller (same
 convention as targets.py's static caveat block) - they are Python string
 literals written by a developer, never request data. Table CELL VALUES come
-from the database and are always escaped.
+from the database and are always escaped, with one narrow exception: `raw`
+maps a column to a FIXED, developer-authored `{cell_value: trusted_html}`
+table (a closed enum a CASE SQL expression can produce), for a cell that
+needs an inline `<code>`/`<span>` a plain gloss can't give it. Never key a
+`raw` entry on open-ended DB text.
 
 Two invariants are enforced by `render_card` itself, so every caller gets
 them for free rather than by discipline: a heading with no digit in it is
@@ -75,7 +79,8 @@ def assert_no_topic_codes(*texts):
 
 
 def _check_visible_text(heading, meaning, caveat=None, followups=None,
-                         gloss=None, partition=None, headers=None, extra_html=None):
+                         gloss=None, partition=None, headers=None, extra_html=None,
+                         raw=None):
     if not any(ch.isdigit() for ch in heading):
         raise ValueError(f"card heading carries no number: {heading!r}")
     texts = [heading, meaning, caveat, extra_html]
@@ -88,6 +93,9 @@ def _check_visible_text(heading, meaning, caveat=None, followups=None,
     if gloss:
         for col_gloss in gloss.values():
             texts.extend(col_gloss.values())
+    if raw:
+        for col_raw in raw.values():
+            texts.extend(col_raw.values())
     _reject_topic_codes(*texts)
 
 
@@ -147,12 +155,15 @@ def _fmt_numeric(value):
     return _e(value)
 
 
-def _render_table(card, headers, numeric_columns, gloss, partition, mono_columns=(), pill=None):
+def _render_table(card, headers, numeric_columns, gloss, partition, mono_columns=(), pill=None, raw=None):
     seen_gloss = collections.defaultdict(set)
 
     def cell(col_name, value):
         numeric = col_name in numeric_columns
         cls = ' class="n"' if numeric else (' class="mono"' if col_name in mono_columns else "")
+        raw_map = (raw or {}).get(col_name) if raw else None
+        if raw_map and value in raw_map:
+            return f"<td{cls}>{raw_map[value]}</td>"
         pill_spec = (pill or {}).get(col_name) if pill else None
         col_gloss = gloss.get(col_name) if gloss else None
         if pill_spec is not None:
@@ -216,7 +227,7 @@ def _render_table(card, headers, numeric_columns, gloss, partition, mono_columns
 def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
                  gloss=None, partition=None, caveat=None, overstate=False,
                  followups=None, anchor=None, mono_columns=(), pill=None,
-                 details_note=None, extra_html=""):
+                 details_note=None, extra_html="", raw=None):
     """Render one finding card from a `derivations.Card`.
 
     Raises `ValueError` if the visible-text checks fail (no number in the
@@ -234,12 +245,20 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
     SQL details - for content that isn't table-shaped (e.g. a drilldown's
     otherwise-collapsed remaining states, made reachable rather than left
     unreachable everywhere on the page).
+
+    `raw` is `{col_name: {exact_cell_value: trusted_html}}` - for a FIXED,
+    developer-authored set of cell values (e.g. the closed enum a CASE SQL
+    expression can produce) that need markup a plain gloss/pill can't give
+    them, such as an inline `<code>` around one token inside a longer
+    sentence. Like `heading`/`meaning`/`caveat`, the HTML is trusted - only
+    use it keyed on values from a closed set you wrote yourself, never on
+    open-ended DB text.
     """
-    _check_visible_text(heading, meaning, caveat, followups, gloss, partition, headers, extra_html)
+    _check_visible_text(heading, meaning, caveat, followups, gloss, partition, headers, extra_html, raw)
     try:
         table_html = _render_table(
             card, headers or card.columns, set(numeric_columns), gloss, partition,
-            mono_columns=set(mono_columns), pill=pill,
+            mono_columns=set(mono_columns), pill=pill, raw=raw,
         )
     except PartitionMismatch as exc:
         raise PartitionMismatch(f'card "{heading}": {exc}') from exc

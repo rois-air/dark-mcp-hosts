@@ -1,0 +1,59 @@
+[
+  {
+    "aliases": [],
+    "authority": "gloss-body.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: modelcontextprotocol in response body",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": null,
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "gloss-body.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "gloss-cors.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "low: CORS headers advertise mcp-session-id, no endpoint found",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": null,
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "gloss-cors.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "gloss-endpoint.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "high: censys typed endpoint_type=MCP",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": null,
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "gloss-endpoint.example:443"
+  }
+]

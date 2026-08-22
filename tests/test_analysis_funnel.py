@@ -1069,3 +1069,48 @@ def test_diff_caveat_over_http_never_asserts_byte_identity(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D61: evidence-tier rows restore their gloss + <code> markup -----------
+
+FIXTURE_D61 = os.path.join(HERE, "fixtures", "analysis_snapshot_d61_evidence_gloss")
+
+
+def _evidence_tbody_first_cells(body):
+    # Parse the evidence-tiers card's OWN <tbody> only, so a <code> sitting
+    # in the collapsed SQL <pre> right below it can never satisfy an
+    # assertion meant for a table cell (this story's own AC2 wording).
+    section = body.split('id="evidence-tiers"')[1]
+    tbody = section.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    rows = re.findall(r"<tr>(.*?)</tr>", tbody, re.DOTALL)
+    cells = [re.findall(r"<td[^>]*>(.*?)</td>", row, re.DOTALL) for row in rows]
+    return [row[0] for row in cells if row]
+
+
+def test_evidence_tier_gloss_and_code_over_http(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route and
+    # parse the evidence-tiers card's own cell subtree, not render_body()
+    # in-process and not a bare substring anywhere on the page.
+    db_path = str(tmp_path / "d61_http.sqlite")
+    load.load_snapshot(FIXTURE_D61, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        first_cells = _evidence_tbody_first_cells(body)
+
+        body_cell = next(c for c in first_cells if "response body" in c)
+        gloss_match = re.search(r'<span class="gloss">([^<]*)</span>', body_cell)
+        assert gloss_match, body_cell
+        gloss_text = gloss_match.group(1).lower()
+        innocuous_explanations = ["document", "js bundle"]
+        assert sum(1 for e in innocuous_explanations if e in gloss_text) >= 2, gloss_text
+
+        session_cell = next(c for c in first_cells if "mcp-session-id" in c)
+        assert re.search(r"<code>[^<]*mcp-session-id[^<]*</code>", session_cell), session_cell
+
+        endpoint_cell = next(c for c in first_cells if "endpoint_type=MCP" in c)
+        assert re.search(r"<code>[^<]*endpoint_type=MCP[^<]*</code>", endpoint_cell), endpoint_cell
+    finally:
+        srv.shutdown()
+        srv.server_close()

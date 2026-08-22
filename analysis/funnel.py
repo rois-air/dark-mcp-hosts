@@ -889,6 +889,22 @@ _EVIDENCE_HEADERS = ["What the source actually saw", "Tier", "Targets"]
 # guessed onto the ladder.
 _EVIDENCE_TIER_PILL = {"low": "m", "medium": "g", "high": "r", "untiered": ""}
 
+# D61: mockup.html:296-299's own two markup details, lost when this card was
+# first wired up - a .gloss naming why the weakest tiers are innocuous (the
+# evidence FOR the tier assignment, not decoration) and <code> around the
+# machine tokens. Keyed on `derivations._DESCRIPTION_CASE_SQL`'s exact,
+# fixed output strings (a closed enum from one CASE ladder), passed to
+# `cards.render_card` as `raw` - never on open-ended DB text.
+_EVIDENCE_DESCRIPTION_RAW = {
+    '"modelcontextprotocol" mentioned in the response body':
+        '"modelcontextprotocol" mentioned in the response body '
+        '<span class="gloss">— could be documentation, or a JS bundle</span>',
+    'CORS headers advertise mcp-session-id, no endpoint located':
+        'CORS headers advertise <code>mcp-session-id</code>, no endpoint located',
+    'Censys typed the endpoint endpoint_type=MCP':
+        'Censys typed the endpoint <code>endpoint_type=MCP</code>',
+}
+
 
 # D50: the previous version named the probe's path-list length ("six") as
 # "a fixed engineering fact about the pipeline, never a census measurement
@@ -1083,6 +1099,7 @@ def _evidence_tier_card_html(conn):
         headers=_EVIDENCE_HEADERS,
         numeric_columns={"targets"},
         pill={"tier": _EVIDENCE_TIER_PILL},
+        raw={"description": _EVIDENCE_DESCRIPTION_RAW},
         partition=cards.PartitionSpec(column="targets", expected_total=total, label="Highest tier per target"),
         caveat=caveat,
         details_note=details_note,
