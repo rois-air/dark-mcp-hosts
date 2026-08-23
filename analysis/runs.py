@@ -410,12 +410,20 @@ def render_runs_body(conn):
         '<section id="runs"><h2>How the runs relate '
         '<span class="n">arms are not versions</span></h2>' + body + "</section>"
     )
-    # D55: the pooled-% guard used to run over the funnel page only. This
-    # route's only percentage is the overlap headline - DASHBOARD.md's own
-    # exception, "a property of the union, not a measurement rate" - so it
-    # is the one allowed pattern.
-    cards.assert_no_bare_percentage(
-        "runs", page, allowed_patterns=(re.compile(r"\([\d.]+%\) appear in more than one run"),)
+    # D55 ran `cards.assert_no_bare_percentage` here - the generic version,
+    # which vets a caller-supplied pattern by SHAPE alone and never checks
+    # whether an arm name it mentions is one this DB actually has loaded.
+    # D71: this route's only percentage is the overlap headline - "a
+    # property of the union, not a measurement rate" (DASHBOARD.md) - which
+    # names no arm at all, so it is still the one caller-vetted exemption.
+    # Routed through funnel's OWN guard now, with `loaded_arms` supplied, so
+    # a per-arm rate landing on this page in future (from a card added here
+    # that names a real or fake arm) gets the same fake-arm-name check the
+    # funnel page already enforces, rather than a permissive shape-only one.
+    funnel._assert_no_pooled_percentage(
+        page,
+        loaded_arms=set(funnel._arm_run_counts(conn)),
+        extra_allowed_patterns=(re.compile(r"\([\d.]+%\) appear in more than one run"),),
     )
     return page
 
@@ -584,12 +592,24 @@ def _drill_state_card_html(conn, snapshot, run_total):
     )
     other_rates = [r for r in _state_rate_by_arm(conn, top_state) if r[0] != arm and r[2] > 0]
     if other_rates:
-        contrast_arm, _open, _total, contrast_pct = max(
+        contrast_arm, _count, contrast_total, contrast_pct = max(
             other_rates, key=lambda r: abs(r[3] - top_pct_float)
         )
+        # D71: this rate is read from `state`, grouped by arm alone - when
+        # `contrast_arm` has more than one loaded run (censys_web pools its
+        # 08-16 web run and its 08-17 delta run), it IS a weighted average
+        # across near-disjoint populations, the exact thing DASHBOARD.md's
+        # founding rule forbids pooling silently. Naming the run count and
+        # the grain unconditionally (never only when it happens to exceed
+        # one) is what keeps the disclosure from depending on a branch that
+        # could silently stop firing.
+        contrast_n_runs = funnel._arm_run_counts(conn).get(contrast_arm, 1)
+        run_word = "run" if contrast_n_runs == 1 else "runs"
+        target_word = "probe target" if contrast_total == 1 else "probe targets"
         meaning += (
-            f" For comparison, the {_e(contrast_arm)} arm sees {_e(top_state)} at "
-            f"{contrast_pct}% overall across its own loaded snapshots, against "
+            f" For comparison, {contrast_pct}% of the {_e(contrast_arm)} arm sees "
+            f"{_e(top_state)} at the state grain across {_n(contrast_n_runs)} "
+            f"loaded {run_word} ({_n(contrast_total)} {target_word}), against "
             f"{top_pct_float}% in this one run."
         )
 
@@ -686,19 +706,29 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
     commit = _short_commit(run["code_commit"])
     subtitle = f'arm: {run["arm"]} &middot; {_n(run["targets"])} targets &middot; code_commit {_e(commit)}'
     card_html = _drill_state_card_html(conn, snapshot, run["targets"])
-    # D55: checked on `card_html` alone, before `extra_html` (the chat panel)
-    # is appended - the chat renders arbitrary query results the model
-    # chose, not developer-authored copy, and a text column legitimately
-    # containing a literal '%' would otherwise be a false positive this
-    # route has no business raising. On a single run every percentage is
-    # legitimate (DASHBOARD.md: "the denominator is one run and means
-    # something"), so every shape this card renders is allowed here.
-    cards.assert_no_bare_percentage(
-        "drill",
+    # D55 checked this on `card_html` alone, before `extra_html` (the chat
+    # panel) is appended - the chat renders arbitrary query results the
+    # model chose, not developer-authored copy, and a text column
+    # legitimately containing a literal '%' would otherwise be a false
+    # positive this route has no business raising. That is still true, but
+    # D55's own reasoning for the ALLOWED patterns ("on a single run every
+    # percentage is legitimate") was wrong for one of them: the "For
+    # comparison" clause names a CONTRAST arm's rate, and that arm can carry
+    # more than one loaded run of its own (censys_web pools two) - a real
+    # weighted average, not a single-run figure, and `assert_no_bare_
+    # percentage`'s allowed_patterns never checked the arm name it was
+    # exempting against this DB's actually-loaded arms. D71: routed through
+    # funnel's own `_assert_no_pooled_percentage` instead, WITH `loaded_arms`
+    # - the contrast-arm clause is now phrased to match its per-arm shape
+    # ("N% of the ARM arm"), so a fake or unloaded arm name would still trip
+    # the bare-'%' check below rather than sailing through unchecked. The
+    # remaining patterns name shapes this card renders that are genuinely
+    # single-run or name no arm at all, so they stay as explicit exemptions.
+    funnel._assert_no_pooled_percentage(
         card_html,
-        allowed_patterns=(
+        loaded_arms=set(funnel._arm_run_counts(conn)),
+        extra_allowed_patterns=(
             re.compile(r"— [\d.]+% of everything it probed"),
-            re.compile(r"arm sees \w+ at [\d.]+% overall across its own loaded snapshots,"),
             re.compile(r"against [\d.]+% in this one run"),
             re.compile(r"% of run"),
             re.compile(r'<td class="n">[\d.]+%</td>'),

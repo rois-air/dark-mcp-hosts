@@ -747,13 +747,88 @@ def test_drill_heading_grain_is_trivially_consistent_on_a_single_run_arm(conn):
 def test_drill_heading_contrast_clause_names_both_grains(conn):
     # D66 requirement: "The comparison clause must put both sides at the
     # same grain, and say which grain that is." The cross-arm contrast
-    # sentence must say the OTHER arm's rate is pooled across its own
-    # loaded snapshots, and this run's rate is scoped to one run - not just
-    # "overall" vs "here", which names no grain at all.
+    # sentence must say the OTHER arm's rate is at the state grain, across
+    # however many runs are loaded under that arm, and this run's rate is
+    # scoped to one run - not just "overall" vs "here", which names no
+    # grain at all.
     body = runs.render_drilldown_body(conn, "analysis_snapshot")
     if "For comparison" in body:
-        assert "overall across its own loaded snapshots" in body
+        assert "at the state grain across" in body
         assert "in this one run" in body
+
+
+# --- D71: the pooled-percentage guard must run on /drill and /runs too, and
+# a contrast clause naming an arm with more than one loaded run must
+# disclose the run count and the grain ---------------------------------------
+
+FIXTURE_D71_SHODAN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_d71_shodan2")
+
+
+def test_pooled_percentage_guard_rejects_the_pre_d71_drill_phrasing():
+    # Reproduces the actual pre-fix defect verbatim: a named arm's rate
+    # stated as "sees STATE at N% overall across its own loaded snapshots" -
+    # a real per-arm rate, correctly loaded_arms-vetted, but in a shape
+    # `_PER_ARM_PCT_RE` never recognises (only "N% of the ARM arm" is
+    # stripped). This must keep failing even though "censys_web" IS a
+    # loaded arm - the SHAPE is the defect, not the arm name, so the fix
+    # cannot be "delete the sentence from one page".
+    page = (
+        "<p>the censys_web arm sees MCP_OPEN at 10.7% overall across its "
+        "own loaded snapshots, against 30.5% in this one run.</p>"
+    )
+    with pytest.raises(funnel.FunnelPooledPercentageError):
+        funnel._assert_no_pooled_percentage(page, loaded_arms={"censys_web"})
+
+
+def _load_d71_pool_db(tmp_path):
+    path = str(tmp_path / "census_d71.sqlite")
+    for fixture in (FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY, FIXTURE_D71_SHODAN2):
+        load.load_snapshot(fixture, path)
+    return sqlite3.connect(path)
+
+
+def test_drill_contrast_clause_discloses_pooling_when_the_contrast_arm_has_two_runs(tmp_path):
+    # analysis_snapshot_d71_shodan2 shares the 'shodan' arm with
+    # analysis_snapshot_d11_legacy (both single-target, both MCP_OPEN) -
+    # pooling that arm to 2 loaded runs / 2 probe targets. Drilling into
+    # analysis_snapshot_2 (registry, top state MCP_OPEN, 33.3%) still picks
+    # 'shodan' as the contrast arm (its 100.0% pooled rate diverges from
+    # 33.3% far more than censys+shodan's 16.7%) - now a REAL weighted
+    # average across two near-disjoint runs, which must say so rather than
+    # reading as one run's own rate.
+    c = _load_d71_pool_db(tmp_path)
+    try:
+        n_runs, total = c.execute(
+            "SELECT count(DISTINCT snapshot), count(*) FROM state WHERE arm='shodan'"
+        ).fetchone()
+        assert (n_runs, total) == (2, 2)
+        body = runs.render_drilldown_body(c, "analysis_snapshot_2")
+        assert "For comparison" in body
+        assert (
+            f"at the state grain across {n_runs} loaded runs ({total} probe targets)"
+            in body
+        )
+    finally:
+        c.close()
+
+
+def test_drill_and_runs_pages_run_the_funnel_pooled_percentage_guard_for_every_loaded_snapshot(tmp_path):
+    # D71 requirement: "Run the funnel's own pooled-percentage guard on the
+    # /runs and /drill bodies too, with loaded_arms supplied." Proven by
+    # actually rendering every route for every loaded snapshot in the pooled
+    # DB - the one combination where the pre-fix phrasing would have raised -
+    # and confirming no FunnelPooledPercentageError escapes: the guard ran,
+    # and the current phrasing satisfies it, across the whole loaded set.
+    c = _load_d71_pool_db(tmp_path)
+    try:
+        runs.render_runs_body(c)  # must not raise
+        for snapshot in (
+            "analysis_snapshot", "analysis_snapshot_2",
+            "analysis_snapshot_d11_legacy", "analysis_snapshot_d71_shodan2",
+        ):
+            runs.render_drilldown_body(c, snapshot)  # must not raise
+    finally:
+        c.close()
 
 
 # --- D69: a "servers" headline must count hosts, not probe targets ----------

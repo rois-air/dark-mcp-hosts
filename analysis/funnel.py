@@ -404,13 +404,20 @@ _DETAILS_RE = re.compile(r"<details>.*?</details>", re.DOTALL)
 _HREF_RE = re.compile(r'href="[^"]*"')
 
 
-def _assert_no_pooled_percentage(stage_html, loaded_arms=None):
+def _assert_no_pooled_percentage(stage_html, loaded_arms=None, extra_allowed_patterns=()):
     """`loaded_arms` is the set of arm names this DB actually has loaded
     (funnel.render_body passes `set(_arm_run_counts(conn))`) - a per-arm
     rate naming any other token is left in place so it trips the bare-'%'
     check below, rather than being stripped as if it were real. Callers with
     no arm set to check against (direct unit-test calls exercising the
-    other patterns) get the pre-D55 behaviour: any single token passes."""
+    other patterns) get the pre-D55 behaviour: any single token passes.
+
+    `extra_allowed_patterns` (D71) lets a caller outside this module - /drill
+    and /runs, whose pages carry percentage shapes this module never renders
+    (a single-run '% of everything it probed', an overlap ratio with no arm
+    in it at all) - vet those shapes too, without reopening this function's
+    own arm-name validation to every caller the way `cards.assert_no_bare_
+    percentage`'s permissive `allowed_patterns` already does."""
     remaining = _DETAILS_RE.sub("", stage_html)
     remaining = _HREF_RE.sub("", remaining)
     if loaded_arms is None:
@@ -419,7 +426,7 @@ def _assert_no_pooled_percentage(stage_html, loaded_arms=None):
         remaining = _PER_ARM_PCT_RE.sub(
             lambda m: "" if m.group(1) in loaded_arms else m.group(0), remaining
         )
-    for pattern in _ALLOWED_PCT_PATTERNS:
+    for pattern in _ALLOWED_PCT_PATTERNS + tuple(extra_allowed_patterns):
         remaining = pattern.sub("", remaining)
     if "%" in remaining:
         raise FunnelPooledPercentageError(

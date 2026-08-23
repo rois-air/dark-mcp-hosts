@@ -1,0 +1,15 @@
+{
+  "seed": {
+    "source": "shodan",
+    "targets": 1
+  },
+  "snapshot": "analysis_snapshot_d71_shodan2",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-05",
+  "why": "D71 fixture: a SECOND loaded snapshot for the 'shodan' arm analysis_snapshot_d11_legacy already carries, so _arm_run_counts sees that arm pooling two runs and the /drill cross-arm contrast clause must disclose the run count and grain rather than reading as one run's own rate."
+}

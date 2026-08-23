@@ -596,7 +596,14 @@ def test_assert_no_bare_percentage_still_rejects_what_the_vetted_pattern_does_no
 def test_bare_percentage_guard_runs_on_targets_runs_and_drill_over_http(tmp_path, monkeypatch):
     # VERIFY AGAINST THE RENDERED BYTES: a pooled percentage smuggled into
     # each of the three non-funnel routes must turn that live route's
-    # response into a 500 naming BarePercentageError, not render silently.
+    # response into a 500, not render silently. /targets still runs the
+    # generic `cards.assert_no_bare_percentage` (untouched by D71); /runs and
+    # /drill were rewired by D71 onto funnel's OWN `_assert_no_pooled_
+    # percentage`, with `loaded_arms` supplied - the injected "pooled arm" is
+    # deliberately a FAKE arm name this DB never loaded (FIXTURE_A's only
+    # real arm is "censys+shodan"), so it must still trip that guard's own
+    # error, `FunnelPooledPercentageError`, rather than being waved through
+    # as if it were a real per-arm rate.
     from analysis import runs, targets
 
     db_path = str(tmp_path / "census.sqlite")
@@ -615,6 +622,11 @@ def test_bare_percentage_guard_runs_on_targets_runs_and_drill_over_http(tmp_path
     srv = server.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent")
     thread = threading.Thread(target=srv.serve_forever, daemon=True)
     thread.start()
+    expected_error = {
+        "/targets": "BarePercentageError",
+        "/runs": "FunnelPooledPercentageError",
+        "/drill": "FunnelPooledPercentageError",
+    }
     try:
         for path in ("/targets", "/runs", "/drill"):
             conn = http.client.HTTPConnection(*srv.server_address)
@@ -625,7 +637,7 @@ def test_bare_percentage_guard_runs_on_targets_runs_and_drill_over_http(tmp_path
             finally:
                 conn.close()
             assert resp.status == 500, f"{path}: expected the pooled '%' to fail the route, got {resp.status}"
-            assert "BarePercentageError" in body, f"{path}: 500 body did not name the guard: {body}"
+            assert expected_error[path] in body, f"{path}: 500 body did not name the guard: {body}"
     finally:
         srv.shutdown()
         srv.server_close()
