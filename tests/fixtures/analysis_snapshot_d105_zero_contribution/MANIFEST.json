@@ -1,0 +1,26 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D105 zero-contribution-source snapshot",
+  "seed": {
+    "source_counts": {
+      "registry:official": 1,
+      "registry:pulsemcp": 1,
+      "registry:smithery": 1
+    },
+    "sources": [
+      "registry:official",
+      "registry:pulsemcp",
+      "registry:smithery"
+    ],
+    "targets": 3
+  },
+  "snapshot": "analysis_snapshot_d105_zero_contribution",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-21",
+  "why": "D105 reopened regression fixture - a third real source seeds a target but contributes none to the top state, so a plain GROUP BY over that state drops its row instead of reporting 0."
+}

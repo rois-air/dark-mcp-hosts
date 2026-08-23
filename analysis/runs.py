@@ -525,16 +525,30 @@ def _source_breakdown_sql(snapshot, state):
     question right next to this SQL says "the 8 sources". The question's
     own count comes from `provenance` rows keyed by the FULL source string
     (`_source_count_rows` in load.py), so the breakdown must group by that
-    same full string to be answerable by re-running it."""
+    same full string to be answerable by re-running it.
+
+    REOPENED: grouping by full source string over a plain JOIN still drops
+    any source that seeded targets but landed none of them in `state`
+    unioned across all sources feeding a snapshot's seed rows,
+    LEFT JOINed against the (source, target) hits that actually won
+    `mcp_state=state` - a zero-contribution source keeps its row, with
+    `count()` reading 0 from the unmatched LEFT JOIN instead of the row
+    disappearing outright."""
     lit_snapshot = derivations._sql_literal(snapshot)
     lit_state = derivations._sql_literal(state)
     return (
-        "SELECT json_extract(s.value,'$.source') AS source, count(*) AS targets "
+        "SELECT src.source AS source, count(hit.target_id) AS targets "
+        "FROM (SELECT DISTINCT json_extract(s.value,'$.source') AS source "
+        "FROM seed sd, json_each(sd.sources) s "
+        f"WHERE sd.snapshot = {lit_snapshot}) src "
+        "LEFT JOIN (SELECT st.target_id AS target_id, "
+        "json_extract(s.value,'$.source') AS source "
         "FROM state st JOIN seed sd "
         "ON sd.target_id = st.target_id AND sd.snapshot = st.snapshot, "
         "json_each(sd.sources) s "
-        f"WHERE st.snapshot = {lit_snapshot} AND st.mcp_state = {lit_state} "
-        "GROUP BY source ORDER BY targets DESC"
+        f"WHERE st.snapshot = {lit_snapshot} AND st.mcp_state = {lit_state}) hit "
+        "ON hit.source = src.source "
+        "GROUP BY src.source ORDER BY targets DESC"
     )
 
 

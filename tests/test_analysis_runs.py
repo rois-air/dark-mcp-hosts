@@ -392,6 +392,51 @@ def test_drill_source_followup_names_n_distinct_sources_not_families(tmp_path):
     assert {row[0] for row in result.rows} == {"registry:official", "registry:pulsemcp"}
 
 
+def test_drill_source_followup_keeps_a_zero_contribution_source(tmp_path):
+    # D105 (reopened): grouping by the full source string still drops a
+    # source outright when it seeded targets but none of them won the top
+    # state - on the real census, registry:smithery seeded 233 targets with
+    # zero MCP_OPEN among them, so a plain GROUP BY over MCP_OPEN hits
+    # returns 7 rows while the question above the link says "the 8 sources".
+    # This fixture has three real sources, one (registry:smithery) that
+    # seeds a target landing in NOT_MCP_UNVERIFIED, not the top state
+    # (MCP_OPEN) - the seeded SQL must still return all 3, with the
+    # zero-contribution source's own row reading 0, not absent.
+    fixture = os.path.join(HERE, "fixtures", "analysis_snapshot_d105_zero_contribution")
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(fixture, db_path)
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill?snapshot=analysis_snapshot_d105_zero_contribution")
+        assert status == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    match = re.search(
+        r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which of the (\d+) sources? feeding', body
+    )
+    assert match, "the drill source followup link is missing"
+    from urllib.parse import unquote_plus
+
+    seeded_sql = unquote_plus(match.group(1))
+    n = int(match.group(2))
+    assert n == 3, "the question must still name all 3 real sources"
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "source" in result.columns
+    assert len(result.rows) == n, (
+        "the seeded SQL must return one row per source named in the "
+        "question, including the one that contributed none"
+    )
+    by_source = dict(result.rows)
+    assert by_source == {
+        "registry:official": 1,
+        "registry:pulsemcp": 1,
+        "registry:smithery": 0,
+    }
+
+
 # --- server wiring -------------------------------------------------------------
 
 def _running_server(db_path):

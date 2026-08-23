@@ -1,0 +1,59 @@
+[
+  {
+    "aliases": [],
+    "authority": "d105c-open1.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d105c-open1.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "d105c-open2.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: pulsemcp",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:pulsemcp"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d105c-open2.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "d105c-zero.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: smithery",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:smithery"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d105c-zero.example:443"
+  }
+]
