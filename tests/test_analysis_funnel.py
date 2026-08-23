@@ -1548,6 +1548,46 @@ def test_evidence_tier_gloss_and_code_over_http(tmp_path):
         srv.server_close()
 
 
+# --- D90: EVERY low-tier evidence row carries a gloss, not just one --------
+
+def _evidence_tbody_rows(body):
+    # All <td> cells per row (not just the first), so the Tier cell is
+    # available to select rows by - the row set this story checks must come
+    # from the RENDERED Tier column, never a hardcoded description string.
+    section = body.split('id="evidence-tiers"')[1]
+    tbody = section.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    rows = re.findall(r"<tr>(.*?)</tr>", tbody, re.DOTALL)
+    return [re.findall(r"<td[^>]*>(.*?)</td>", row, re.DOTALL) for row in rows]
+
+
+def test_every_low_tier_evidence_row_carries_a_gloss_over_http(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: strip <style> (emitted on every
+    # route and full of incidental ".gloss"/"low" substrings), then select
+    # every row whose OWN Tier cell reads "low" and assert its description
+    # cell (the first <td>) contains a <span class="gloss">. Deriving the
+    # row set from the rendered Tier column - rather than naming "the
+    # response-body row" - is exactly what D61 failed to do: its own
+    # acceptance criterion checked one row, so only one row got fixed.
+    db_path = str(tmp_path / "d90_http.sqlite")
+    load.load_snapshot(FIXTURE_D61, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        body = re.sub(r"<style>.*?</style>", "", body, flags=re.DOTALL)
+        rows = _evidence_tbody_rows(body)
+
+        low_tier_rows = [row for row in rows if re.search(r">low<", row[1])]
+        assert low_tier_rows, "fixture must contain at least one low-tier evidence row"
+
+        for row in low_tier_rows:
+            description_cell = row[0]
+            assert '<span class="gloss">' in description_cell, description_cell
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- D57: evidence-tier heading restores mockup.html:283's causal half -----
 
 def test_evidence_tier_heading_states_both_the_count_and_the_cause_over_http(db_path, conn):

@@ -1168,12 +1168,17 @@ _EVIDENCE_TIER_PILL = {"low": "m", "medium": "g", "high": "r", "untiered": ""}
 # machine tokens. Keyed on `derivations._DESCRIPTION_CASE_SQL`'s exact,
 # fixed output strings (a closed enum from one CASE ladder), passed to
 # `cards.render_card` as `raw` - never on open-ended DB text.
+# D90: D61's own acceptance criterion named only the response-body row, so
+# only the response-body row got a gloss - the CORS row (mockup.html:290,
+# the OTHER low-tier row) kept its <code> but shipped with no gloss at all.
+# Both low-tier descriptions carry one now.
 _EVIDENCE_DESCRIPTION_RAW = {
     '"modelcontextprotocol" mentioned in the response body':
         '"modelcontextprotocol" mentioned in the response body '
         '<span class="gloss">— could be documentation, or a JS bundle</span>',
     'CORS headers advertise mcp-session-id, no endpoint located':
-        'CORS headers advertise <code>mcp-session-id</code>, no endpoint located',
+        'CORS headers advertise <code>mcp-session-id</code>, no endpoint located '
+        '<span class="gloss">— advertises it would accept MCP, no endpoint found</span>',
     'Censys typed the endpoint endpoint_type=MCP':
         'Censys typed the endpoint <code>endpoint_type=MCP</code>',
 }
