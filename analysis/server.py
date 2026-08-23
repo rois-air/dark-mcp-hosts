@@ -13,11 +13,16 @@ import http.server
 import os
 import sqlite3
 import threading
+from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlsplit
 
-from . import chat, funnel, load, review, runs, targets
+from . import chat, decisions, funnel, load, review, runs, targets
 
 DEFAULT_PORT = 8765
+
+
+def _default_now():
+    return datetime.now(timezone.utc).isoformat()
 
 NAV = (
     ("funnel", "Funnel"),
@@ -492,7 +497,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif tab == "review":
             params = dict(parse_qsl(split.query))
             selected = (params["target"], params.get("host")) if params.get("target") else None
-            body = review.render_body(self.server.runs_dir, selected=selected)
+            body = review.render_body(
+                self.server.runs_dir, selected=selected, decisions_db_path=self.server.db_path,
+            )
         else:
             params = dict(parse_qsl(split.query))
             snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
@@ -514,7 +521,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if route is None:
                 self._send(404, "not found")
                 return
-            if route != "drill":
+            if route not in ("drill", "review"):
                 # D57: this used to be a bare 404 - the route exists (GET
                 # works on it), only the method doesn't, which is exactly
                 # what 405 + Allow (RFC 7231 SS6.5.5) is for. D110: the
@@ -538,6 +545,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send(400, "POST body is not valid UTF-8")
                 return
             params = dict(parse_qsl(decoded_body))
+
+            if route == "review":
+                status, page = self._handle_review_post(params)
+                self._send(status, page)
+                return
+
             question = (params.get("q") or "").strip()
             sql_context = params.get("sql") or None
 
@@ -559,6 +572,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, page)
         except Exception as exc:
             self._send_error(exc)
+
+    def _handle_review_post(self, params):
+        """R07: POST /review saves one decision (or one per row in a
+        group), server-side-enforced independent of the form - a crafted
+        request bypassing the UI is refused exactly like a click would be.
+        Never advances the queue: the response re-renders the SAME target
+        that was posted for, now carrying its recorded decision."""
+        target_id = params.get("target_id")
+        host = params.get("host")
+        verdict = params.get("decision")
+        reason = params.get("reason") or ""
+        scope = params.get("scope") or "single"
+
+        if not target_id or verdict not in decisions.VALID_VERDICTS:
+            return 400, "a target and one of confirmed/rejected/unknown are required"
+
+        rows = review.load_verdict_rows(self.server.runs_dir)
+        pairs = review.group_members(rows, target_id, host) if scope == "group" else [(target_id, host)]
+
+        reviewer = decisions.configured_reviewer()
+        ts = self.server.now_fn()
+        try:
+            for pair_target, pair_host in pairs:
+                row = next(
+                    (r for r in rows if r.get("target_id") == pair_target and r.get("host") == pair_host),
+                    None,
+                )
+                decisions.write_decision(
+                    pair_target, pair_host, verdict, reason, reviewer, ts,
+                    row.get("run_id") if row else None,
+                    db_path=self.server.db_path,
+                )
+        except decisions.DecisionError as exc:
+            return 400, html.escape(str(exc))
+
+        conn = self.server.get_conn()
+        data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
+        body = review.render_body(
+            self.server.runs_dir, selected=(target_id, host), decisions_db_path=self.server.db_path,
+        )
+        page = render_page("review", render_banner(data), body)
+        return 200, page
 
     def _send(self, status, body, extra_headers=None, write_body=True):
         encoded = body.encode("utf-8")
@@ -672,14 +727,17 @@ class DashboardServer(http.server.ThreadingHTTPServer):
 
 
 def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None,
-                run_fn=None, runs_dir=None):
+                run_fn=None, runs_dir=None, now_fn=None):
     """Build (but do not start) the server. Binds 127.0.0.1 ONLY - there is
     no parameter to change the host, on purpose. `run_fn`, if given,
     replaces chat.py's subprocess call - the test seam that lets a test
     drive a real POST /drill without spawning the `claude` binary.
     `runs_dir` (R03) is the directory of pipeline run directories /review
     reads - same "not configured" vs "configured but empty" distinction as
-    `watch_dir`, handled in review.discover_run_dirs rather than here."""
+    `watch_dir`, handled in review.discover_run_dirs rather than here.
+    `now_fn` (R07), if given, replaces the wall clock a saved decision is
+    timestamped with - the test seam that lets a decision-save test assert
+    on a fixed `ts` instead of sleeping on real time."""
     db_path = db_path or load.DB_PATH
     if not os.path.exists(db_path):
         raise MissingDatabaseError(db_path)
@@ -691,15 +749,18 @@ def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=
     server.watch_dir = watch_dir
     server.runs_dir = runs_dir
     server.run_fn = run_fn
+    server.now_fn = now_fn or _default_now
     return server
 
 
 def serve(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, ready=None,
-          run_fn=None, runs_dir=None):
+          run_fn=None, runs_dir=None, now_fn=None):
     """Blocking call: build the server and serve forever. `ready`, if given,
     is called with the bound server once it is listening - the test seam
     that lets a test hit a real ephemeral port without a race."""
-    server = make_server(port, db_path, snapshots_root, watch_dir, run_fn=run_fn, runs_dir=runs_dir)
+    server = make_server(
+        port, db_path, snapshots_root, watch_dir, run_fn=run_fn, runs_dir=runs_dir, now_fn=now_fn,
+    )
     if ready is not None:
         ready(server)
     try:

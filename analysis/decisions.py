@@ -36,6 +36,16 @@ JSONL_PATH = os.path.join(DB_DIR, "decisions.jsonl")
 
 VALID_VERDICTS = {"confirmed", "rejected", "unknown"}
 
+# R07: the reviewer's identity is the operator's configured contact, read
+# from the environment rather than typed per decision - and the console must
+# never print the literal value it reads here (CLAUDE.md's contact-address
+# guard), only the fact that it is configured.
+REVIEWER_ENV_VAR = "DARKHOSTS_REVIEWER_CONTACT"
+
+
+def configured_reviewer():
+    return os.environ.get(REVIEWER_ENV_VAR)
+
 
 class DecisionError(ValueError):
     """Raised before anything is written - the store is left unchanged."""
@@ -145,3 +155,30 @@ def write_decision(
         f.write(json.dumps(record) + "\n")
 
     return new_id
+
+
+def read_decision(target_id, host, db_path=None):
+    """The live (non-superseded) decision for (target_id, host), or None -
+    the console's read side of the store, used to show a reviewer their own
+    recorded verdict without re-deriving anything. Never creates the DB file
+    (a bare `sqlite3.connect` on a missing path would) - no decision has
+    ever been recorded is a real, common answer, not an error."""
+    db_path = db_path or DB_PATH
+    if not os.path.exists(db_path):
+        return None
+    conn = sqlite3.connect(db_path)
+    try:
+        ensure_schema(conn)
+        row = conn.execute(
+            "SELECT verdict, reason, reviewer, ts, run_id FROM review_decision "
+            "WHERE target_id=? AND host_key=? AND superseded_by IS NULL",
+            (target_id, _host_key(host)),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return {
+        "verdict": row[0], "reason": row[1], "reviewer": row[2],
+        "ts": row[3], "run_id": row[4],
+    }

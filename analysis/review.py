@@ -28,7 +28,7 @@ import os
 from darkhosts.config import BODY_SNIPPET_MAX as _BODY_SNIPPET_MAX
 from darkhosts.platforms import PLATFORMS as _DEFAULT_PLATFORMS
 
-from . import pipeline_reader
+from . import decisions, pipeline_reader
 
 VERDICTS_FILE = pipeline_reader.VERDICTS_FILE
 UNKNOWN = pipeline_reader.UNKNOWN
@@ -133,6 +133,28 @@ def build_groups(rows):
     return groups
 
 
+def group_members(rows, target_id, host):
+    """Every (target_id, host) pair sharing the group `(target_id, host)`
+    itself belongs to - R07's "one decision can resolve a whole group".
+    Groups are only defined over the two review queues (verify/resolve);
+    a row outside both is its own one-row group. Order-preserving dedupe,
+    since the same pair can appear once per run directory that judged it."""
+    pool = verify_queue(rows) + resolve_queue(rows)
+    row = next(
+        (r for r in pool if r.get("target_id") == target_id and r.get("host") == host), None,
+    )
+    if row is None:
+        return [(target_id, host)]
+    key = group_key(row)
+    pairs = []
+    for r in pool:
+        if group_key(r) == key:
+            pair = (r.get("target_id"), r.get("host"))
+            if pair not in pairs:
+                pairs.append(pair)
+    return pairs
+
+
 def contradictions_stats(rows):
     """(targets carrying a non-empty contradictions list, targets where the
     candidates.json schema doesn't say - absent file or absent key, total
@@ -206,13 +228,70 @@ def _render_queue_region(title, rows, groups, question):
     )
 
 
-def _render_evidence_region(rows, selected):
+_DECISION_VERDICTS = ("confirmed", "rejected", "unknown")
+_DECISION_LABELS = {"confirmed": "Confirmed", "rejected": "Rejected", "unknown": "Still unknown"}
+# Never interpolate the actual reviewer value here - CLAUDE.md's contact
+# guard exists precisely to keep a personal/team address out of a rendered
+# page, and this phrase is the one this module is allowed to print instead.
+_CONFIGURED_CONTACT_PHRASE = "the operator&#8217;s configured contact"
+
+
+def _recorded_decision_html(existing):
+    if existing is None:
+        return ""
+    reason_html = f' Reason: {_e(existing["reason"])}' if existing.get("reason") else ""
+    return (
+        '<div class="caveat"><b>Recorded decision: '
+        f'{_e(existing["verdict"])}</b>, recorded as {_CONFIGURED_CONTACT_PHRASE} at '
+        f'{_e(existing["ts"])}.{reason_html}</div>'
+    )
+
+
+def _decision_bar_html(target_id, host, group_pairs):
+    """R07: the decision deck - three equal, unselected decision controls,
+    an equally unselected scope choice when this target belongs to a group
+    of more than one, and a reason field that is mandatory on reject
+    (enforced server-side in server.py; the textarea here has no default
+    text of its own). No control here carries `checked` - a preselected
+    control is a decision the human did not make."""
+    host_input = f'<input type="hidden" name="host" value="{_e(host)}">' if host is not None else ""
+    decision_html = "".join(
+        f'<label><input type="radio" name="decision" value="{v}"> {_e(_DECISION_LABELS[v])}</label>'
+        for v in _DECISION_VERDICTS
+    )
+    scope_html = ""
+    if len(group_pairs) > 1:
+        scope_html = (
+            '<div class="scope">'
+            '<label><input type="radio" name="scope" value="single"> just this row</label>'
+            f'<label><input type="radio" name="scope" value="group"> the whole group ({len(group_pairs)})</label>'
+            "</div>"
+        )
+    return (
+        '<div class="deck"><div class="rh"><span class="t">Decision</span>'
+        '<span class="c">no default &middot; no auto-advance &middot; undecided until a human '
+        "says otherwise</span></div>"
+        '<div class="dec"><form method="post" action="/review">'
+        f'<input type="hidden" name="target_id" value="{_e(target_id)}">{host_input}'
+        f'<div class="opts">{decision_html}</div>'
+        f"{scope_html}"
+        '<textarea name="reason" placeholder="Reason. Mandatory on reject &mdash; this text is '
+        'what becomes a platforms.json fix or a code change."></textarea>'
+        f'<div class="foot">recorded as <b>{_CONFIGURED_CONTACT_PHRASE}</b> &middot; keyed on '
+        "<code>(target_id, host)</code> &middot; survives a re-run</div>"
+        '<button class="btn save" type="submit">Save decision</button>'
+        "</form></div></div>"
+    )
+
+
+def _render_evidence_region(rows, selected, decisions_db_path=None):
     """The mockup's right-hand `Evidence` region: a placeholder until a row
-    is selected, and the six-stage panel (`render_target_panel`) once one
-    is. `selected` is a (target_id, host) pair, read off the query string
-    by the server - `rows` (already tagged with `_run_dir`) is how the
-    region finds which run directory that pair came from without a second
-    directory scan."""
+    is selected, and the six-stage panel (`render_target_panel`) plus the
+    decision deck (R07) once one is. `selected` is a (target_id, host)
+    pair, read off the query string by the server - `rows` (already tagged
+    with `_run_dir`) is how the region finds which run directory that pair
+    came from without a second directory scan, and how the deck finds the
+    pair's group."""
     if selected is None:
         return (
             '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
@@ -229,20 +308,25 @@ def _render_evidence_region(rows, selected):
             f'<p class="null">No verdict row for <code>{_e(target_id)}</code>'
             f' / <code>{_e(host)}</code> in this run set.</p>'
         )
+        deck_html = ""
     else:
         panel_html = render_target_panel(match["_run_dir"], target_id, host)
+        existing = decisions.read_decision(target_id, host, db_path=decisions_db_path)
+        group_pairs = group_members(rows, target_id, host)
+        deck_html = _recorded_decision_html(existing) + _decision_bar_html(target_id, host, group_pairs)
     return (
         '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
         f'<span class="c"><code>{_e(target_id)}</code></span></div>'
-        f'<div class="rb">{panel_html}</div></div>'
+        f'<div class="rb">{panel_html}{deck_html}</div></div>'
     )
 
 
-def render_body(runs_dir, selected=None):
+def render_body(runs_dir, selected=None, decisions_db_path=None):
     """The /review page body: the mockup's two-column `.cols` layout - a
     collapsible queue region on the left, an evidence panel on the right
-    that renders `render_target_panel` for `selected` (a (target_id, host)
-    pair) once a row is picked, and a placeholder before that.
+    that renders `render_target_panel` plus the decision deck (R07) for
+    `selected` (a (target_id, host) pair) once a row is picked, and a
+    placeholder before that.
     """
     rows = load_verdict_rows(runs_dir)
     if not rows:
@@ -292,7 +376,7 @@ def render_body(runs_dir, selected=None):
         )
     )
 
-    evidence_html = _render_evidence_region(rows, selected)
+    evidence_html = _render_evidence_region(rows, selected, decisions_db_path)
 
     return (
         '<div class="cols">'
