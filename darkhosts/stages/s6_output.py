@@ -150,8 +150,6 @@ def _contradictions(candidate):
             found.append("mcp_served_but_slot_claimable")
         if verdict.get("review"):
             found.append("takeoverable_and_review")
-        if verdict.get("confidence") == "low":
-            found.append("takeoverable_at_low_confidence")
     if served and candidate["resolution_status"] in DARK_STATUSES:
         found.append("mcp_served_but_target_dark")
     return sorted(set(found))

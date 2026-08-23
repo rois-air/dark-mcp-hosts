@@ -425,9 +425,8 @@ def test_dark_name_on_a_live_target_is_not_a_contradiction():
 def test_contradiction_takeoverable_row_also_flagged_for_review():
     c = _cand("ALIVE_NOT_MCP", "ALIVE_NOT_MCP",
               [{"host": "d.example", "reason": "NO_DNS"}],
-              [_v("d.example", review=True, confidence="low")])
-    assert s6_output._contradictions(c) == [
-        "takeoverable_and_review", "takeoverable_at_low_confidence"]
+              [_v("d.example", review=True)])
+    assert s6_output._contradictions(c) == ["takeoverable_and_review"]
 
 
 def test_contradiction_handshake_on_a_target_with_no_dns():
