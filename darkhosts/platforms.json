@@ -49,9 +49,10 @@
     "body_fingerprint": "The deployment could not be found on Vercel",
     "confirmation": "body",
     "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_tenant_slot": true,
     "claim_evidence": "Vercel add-a-domain docs: a TXT verification is demanded only 'If the domain is in use by another Vercel account'; a domain no account still holds needs nothing but the CNAME.",
-    "caveat": "claim_tenant_slot is UNKNOWN: Vercel documents the generated URL shapes but never says whether deleting a project releases its <project>.vercel.app production alias for a different team to take."
+    "caveat": "claim_tenant_slot is UNKNOWN: Vercel documents the generated URL shapes but never says whether deleting a project releases its <project>.vercel.app production alias for a different team to take. claim_tenant_slot set true 2026-08-23 on a Vercel staff statement, NOT on documentation: Anshuman Bhardwaj (Vercel) - 'The .vercel.app domains from a deleted project are released back in the pool' (community.vercel.com/t/how-to-reclaim-a-deleted-vercel-app-domain-on-the-same-vercel-account/37938, 2026-04-08). No vercel.com docs page or changelog states this, so treat it as medium confidence. Community reports of a possible multi-day hold after deletion are user speculation and uncorroborated. body_confirms_tenant_slot FALSE, and this is the load-bearing finding: the 'The deployment could not be found on Vercel.' 404 does NOT discriminate a free slot from a held one. Vercel staff Amy Egan, asked about exactly this: 'The developer may have temporarily removed their production deployment while working on the project. Or `liny` could be the name of a team which reserves that subdomain due to the team name.' (community.vercel.com/t/vercel-app-subdomain-squatting-policy/1339, 2024-10-03; quote verified against the thread directly). So the fingerprint proves only that no deployment is currently served at that hostname - necessary but not sufficient for claimability. Paused (503 DEPLOYMENT_PAUSED), disabled (402), blocked (403) and retention-deleted (410) ARE distinguishable by status; the case that matters - project or team slug holds the name, production deployment absent - is not. Mechanism A is unaffected: a dangling custom domain is a different question and keeps its own evidence.",
+    "body_confirms_tenant_slot": false
   },
   {
     "platform": "Azure App Service",
