@@ -952,7 +952,7 @@
         "WHEN data/rdap_cache.json is inspected, THEN it contains no gone.com entry",
         "WHEN the suite runs, THEN it is green, offline, and asserts everything it asserted before"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T33",

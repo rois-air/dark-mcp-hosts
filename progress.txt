@@ -3604,3 +3604,5 @@ Modified (data, not code): data/rdap_cache.json (removed the gone.com entry).
   identical before and after the run.
 
 READY_FOR_VERIFICATION: T32
+
+VERIFIED_PASS: T32 — Adversarially confirmed all 5 acceptance criteria: (1) data/rdap_cache.json byte-identical (md5 831d1f292eb9130237bdb1dbd3455477) and mtime-identical across two full suite runs; (2) RdapCache() with no explicit path resolves into tmp_path via the new autouse _isolate_darkhosts_paths fixture, confirmed by test_conftest_isolation.py and by inspecting rdap_cache.py's lazy env-var read; (3) manually injected a throwaway test writing into data/ and confirmed the session-scoped guard raised AssertionError naming the file and failed the run, then removed the probe test/file; (4) data/rdap_cache.json's 356 entries contain no gone.com key; (5) pytest -q is green (492 passed, 4 skipped) and a diff of tests/test_watch.py and tests/test_config.py between the pre-T32 and T32 commits is byte-identical, confirming no assertions changed — only tests/conftest.py and tests/test_conftest_isolation.py were added. prd.json T32 passes set to true.
