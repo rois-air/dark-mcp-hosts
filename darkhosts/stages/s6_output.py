@@ -40,6 +40,9 @@ CSV_FIELDS = [
     # review that never appears in it has been recorded, not surfaced - and a
     # domain in redemption is time-limited by definition.
     "verdict_review", "rdap_pending_release", "rdap_pending_release_reasons",
+    # Cross-stage guard (see _contradictions): a row here means two stages
+    # made claims that cannot both be true. Empty on a healthy run.
+    "contradictions",
     "llm_is_plausibly_mcp", "llm_priority", "llm_one_line_verdict",
     "protocol_version", "protocol_version_source",
     "observed_at", "days_since_last_seen",
@@ -115,13 +118,52 @@ def _candidate_ip(seed_record):
     return connect_ips[0] if connect_ips else ""
 
 
+# Stage 3 asks "did a server answer on this name?" and stage 4 asks "is this
+# slot claimable?". Neither can see the other's answer, so a pair that cannot
+# both be true - a completed MCP handshake on a slot reported as free - is
+# invisible inside either stage. This join is the only place both are in hand.
+#
+# Reported, never repaired. A guard that quietly rewrote the verdict would hide
+# the bug it exists to find; the point is that a contradiction is a defect in
+# the pipeline, not a row to be cleaned up.
+
+# The positive states that REQUIRE an HTTP response, so they cannot coexist
+# with a dark target. MCP_ENDPOINT_PROBE_FAILED and MCP_PRESENT_UNREACHED are
+# positive evidence WITHOUT a reply, so they legitimately can.
+MCP_SERVED_STATES = MCP_POSITIVE_STATES - {
+    "MCP_ENDPOINT_PROBE_FAILED", "MCP_PRESENT_UNREACHED"}
+
+DARK_STATUSES = {"NO_DNS", "DEAD_A_RECORD", "DANGLING_CNAME", "INCONCLUSIVE"}
+
+
+def _contradictions(candidate):
+    """Names of cross-stage claims that cannot both be true. Sorted, deduped."""
+    found = []
+    served = candidate.get("mcp_state") in MCP_SERVED_STATES
+    # A dark name on a live IP is the legitimate version of this shape: the
+    # target answered, but not on the name being judged. Only a judged host
+    # that is NOT dark contradicts the handshake.
+    dark_names = {d["host"] for d in candidate.get("dark_hosts") or []}
+    for entry in candidate["takeover_verdicts"]:
+        verdict = entry["verdict"]
+        if served and entry["host"] not in dark_names:
+            found.append("mcp_served_but_slot_claimable")
+        if verdict.get("review"):
+            found.append("takeoverable_and_review")
+        if verdict.get("confidence") == "low":
+            found.append("takeoverable_at_low_confidence")
+    if served and candidate["resolution_status"] in DARK_STATUSES:
+        found.append("mcp_served_but_target_dark")
+    return sorted(set(found))
+
+
 def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, now):
     target_id = record["target_id"]
     rep = _pick_representative(verdict_recs)
     seed_observed_at = _sources_observed_at(seed_record) if seed_record else None
     hosts = record.get("evidence", {}).get("hosts") or (
         [record["host"]] if record.get("host") else [])
-    return {
+    candidate = {
         "target": target_id,
         "ip": _candidate_ip(seed_record),
         "port": record.get("port"),
@@ -151,6 +193,8 @@ def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, no
         "observed_at": observed_at,
         "days_since_last_seen": _days_since_last_seen(seed_observed_at, now),
     }
+    candidate["contradictions"] = _contradictions(candidate)
+    return candidate
 
 
 def _sort_key(candidate):
@@ -178,6 +222,7 @@ def _csv_row(candidate):
             "pending_release", ""),
         "rdap_pending_release_reasons": ";".join(
             (verdict.get("rdap_lifecycle") or {}).get("pending_release_reasons", [])),
+        "contradictions": ";".join(candidate.get("contradictions") or []),
         "llm_is_plausibly_mcp": llm.get("is_plausibly_mcp", ""),
         "llm_priority": llm.get("priority", ""),
         "llm_one_line_verdict": llm.get("one_line_verdict", ""),
@@ -310,6 +355,10 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
                 1 for r in verdicts if r["verdict"]["takeoverable"]
             ),
         },
+        # Zero on a healthy run. A non-zero count is a pipeline defect, not
+        # a finding - see _contradictions.
+        "contradictions": dict(sorted(Counter(
+            name for c in candidates for name in c["contradictions"]).items())),
         "stage_timings": stage_timings or {},
     }
 

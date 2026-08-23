@@ -389,3 +389,53 @@ def test_review_and_rdap_lifecycle_reach_the_csv(tmp_path):
     assert row["verdict_review"] == "True"
     assert row["rdap_pending_release"] == "True"
     assert row["rdap_pending_release_reasons"] == "redemption_period"
+
+
+def _cand(mcp_state, resolution_status, dark_hosts, takeover_verdicts):
+    """The four fields _contradictions actually reads."""
+    return {
+        "mcp_state": mcp_state,
+        "resolution_status": resolution_status,
+        "dark_hosts": dark_hosts,
+        "takeover_verdicts": takeover_verdicts,
+    }
+
+
+def _v(host, **over):
+    verdict = {"takeoverable": True, "review": False, "confidence": "high"}
+    verdict.update(over)
+    return {"host": host, "verdict": verdict}
+
+
+def test_contradiction_mcp_served_on_a_slot_called_claimable():
+    # The shape stage 4's mcp_seen check now prevents. The guard is the
+    # backstop for the next way it gets reintroduced.
+    c = _cand("MCP_OPEN", "ALIVE_MCP", [], [_v("a.example")])
+    assert s6_output._contradictions(c) == ["mcp_served_but_slot_claimable"]
+
+
+def test_dark_name_on_a_live_target_is_not_a_contradiction():
+    # The legitimate version: the target answered, but not on the judged name.
+    c = _cand("MCP_OPEN", "ALIVE_MCP",
+              [{"host": "dark.example", "reason": "DANGLING_CNAME"}],
+              [_v("dark.example")])
+    assert s6_output._contradictions(c) == []
+
+
+def test_contradiction_takeoverable_row_also_flagged_for_review():
+    c = _cand("ALIVE_NOT_MCP", "ALIVE_NOT_MCP",
+              [{"host": "d.example", "reason": "NO_DNS"}],
+              [_v("d.example", review=True, confidence="low")])
+    assert s6_output._contradictions(c) == [
+        "takeoverable_and_review", "takeoverable_at_low_confidence"]
+
+
+def test_contradiction_handshake_on_a_target_with_no_dns():
+    c = _cand("MCP_OPEN", "NO_DNS", [], [])
+    assert s6_output._contradictions(c) == ["mcp_served_but_target_dark"]
+
+
+def test_unreached_mcp_evidence_on_a_dark_target_is_expected():
+    # Positive evidence WITHOUT a reply legitimately coexists with darkness.
+    c = _cand("MCP_PRESENT_UNREACHED", "NO_DNS", [], [])
+    assert s6_output._contradictions(c) == []
