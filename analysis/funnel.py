@@ -1231,6 +1231,27 @@ def _paas_zone_card_html(conn):
             "<code>web.</code> query prefixes; it was which seed arm looked, not about "
             "the zone."
         )
+        # D95: the heading's per-arm figures (state grain, one name counted
+        # once per arm that observed it) and the tfoot's whole-watchlist
+        # total (inventory_derived, dedup union - one name counted once,
+        # under whichever arm's observation won the "latest wins" tie-break)
+        # are two different populations with the same "MCP-present names"
+        # label. Nothing on the card said so. Named here from the two
+        # RENDERED numbers themselves, never a hardcoded gap, so the clause
+        # tracks whichever arms/zones are actually loaded.
+        progression_total = sum(n for _arm, _p, n in prog_rows)
+        if progression_total != watchlist_total:
+            diff = progression_total - watchlist_total
+            comparison = "more than" if diff > 0 else "fewer than"
+            meaning += (
+                f" These {len(prog_rows)} per-arm counts sum to "
+                f"{progression_total:,}, {abs(diff):,} {comparison} the "
+                f"{watchlist_total:,} whole-watchlist total in the table's own "
+                "footer below — counted per arm, a name MCP-present in more "
+                "than one arm is counted once per arm it appeared in, while "
+                "the footer total dedups across arms to one winning verdict "
+                "per name."
+            )
     else:
         heading = (
             f"{open_total:,} MCP servers found open across the seeded PaaS zone watchlist "

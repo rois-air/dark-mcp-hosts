@@ -1135,6 +1135,41 @@ def test_paas_zone_heading_over_http_credits_the_arm_that_actually_observed_it(t
         srv.server_close()
 
 
+def test_paas_zone_heading_and_footer_totals_are_reconciled_over_http(tmp_path):
+    # D95: on this same fixture pair the heading's per-arm figures (state
+    # grain, 2 + 1 = 3) and the card's own whole-watchlist footer total
+    # (dedup union, 2) disagree, both labelled "MCP-present names", with
+    # nothing on the card saying so. Assert the two RENDERED numbers and a
+    # named reconciliation clause all appear together - never a hardcoded
+    # gap, so this fails again if a future edit reintroduces a silent
+    # mismatch with a different gap size.
+    db_path = str(tmp_path / "d95_http.sqlite")
+    load.load_snapshot(FIXTURE_D70_ARM1, db_path)
+    load.load_snapshot(FIXTURE_D70_ARM2, db_path)
+    conn = sqlite3.connect(db_path)
+    try:
+        progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
+        progression_total = sum(n for _arm, _p, n in progression)
+        watchlist_total = derivations.paas_zone_watchlist_mcp_present_total(conn)
+        assert progression_total != watchlist_total  # the defect only reproduces if these differ
+    finally:
+        conn.close()
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        body = re.sub(r"<style>.*?</style>", "", body, flags=re.DOTALL)
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        diff = progression_total - watchlist_total
+        assert f"sum to {progression_total:,}" in section
+        assert f"{abs(diff):,} more than" in section
+        assert f"{watchlist_total:,} whole-watchlist total" in section
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- D18: materialisation timing guard --------------------------------------
 
 _BASE_TABLES = ("captures", "state", "verdicts")
