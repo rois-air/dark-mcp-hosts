@@ -19,6 +19,7 @@ FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registr
 FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
 FIXTURE_D62 = os.path.join(HERE, "fixtures", "analysis_snapshot_d62_resolution_gloss")
+FIXTURE_D99_TWO_SIDED = os.path.join(HERE, "fixtures", "analysis_snapshot_d99_two_sided")
 NOW = "2026-08-18T00:00:00+00:00"
 
 
@@ -1256,7 +1257,15 @@ def _ground_truth_orphans_hidden(conn, filters):
 
 def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonzero(tmp_path):
     db_path = str(tmp_path / "census.sqlite")
-    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA):
+    # D99 verifier fail: across all 12 filter axes x every fixture value, no
+    # case produced BOTH orphans>0 AND hidden>0 - the two-sided branch (the
+    # story's own contrast example, access=OPEN) never ran under regression
+    # coverage. FIXTURE_D99_TWO_SIDED adds exactly that: one host whose
+    # representative port loses to a stronger AUTH_GATED port while its own
+    # losing port is OPEN (an access=OPEN orphan), and a second host whose
+    # representative port IS OPEN but carries a second, UNREACHED port (an
+    # access=OPEN hidden) - both nonzero under the same filter value.
+    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA, FIXTURE_D99_TWO_SIDED):
         load.load_snapshot(fixture, db_path)
 
     # Ground truth computed and the connection closed BEFORE the server

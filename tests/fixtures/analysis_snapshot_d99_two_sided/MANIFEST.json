@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D99 two-sided orphans/hidden regression case",
+  "seed": {
+    "source_counts": {
+      "shodan": 4
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 4
+  },
+  "snapshot": "analysis_snapshot_d99_two_sided",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-23",
+  "why": "D99 verifier fail: no filter value in the existing fixture set produced orphans>0 AND hidden>0 simultaneously, so the two-sided 'Neither figure contains the other' branch had no regression coverage. Two 2-port hosts under access=OPEN: authgated-loses-to-open.example (representative port AUTH_GATED, losing port OPEN -> orphan) and open-hides-unreached.example (representative port OPEN, losing port UNREACHED -> hidden)."
+}
