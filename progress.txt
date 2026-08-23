@@ -3342,3 +3342,87 @@ a coincidental pass. All 5 acceptance criteria verified against tests/test_rdap.
   under monkeypatched socket.socket) but reproduces identically on HEAD~1 before
   this story's changes — pre-existing order-dependent flake, not a T29 regression,
   and it passes within the full suite run. Set passes:true for T29 in prd.json.
+
+## T30 - Stage 6: the contradiction guard watches the exit and ignores the waiting room
+
+### What was implemented
+`_contradictions()` in `darkhosts/stages/s6_output.py` had two blind spots
+per the story: (a) it only ever received `candidate["takeover_verdicts"]`,
+which `_build_candidate` pre-filters to `takeoverable == True` rows, so a row
+stage 4 sent to human review (`review: true`, `takeoverable: false`) was
+invisible even though a served MCP state contradicts it the same way a
+claimable slot does; (b) it only compared a joined candidate against itself,
+so two verdict rows for the SAME host that are each internally consistent and
+disagree only with each other (the T29 race shape: same domain, two ports,
+two different `rdap_status` answers) could never be seen.
+
+Fixed both without touching the three existing codes' behaviour or the
+published `takeover_verdicts` list:
+
+- `_contradictions(candidate, all_verdicts=None, sibling_disagreement=False)`:
+  two new optional params, both default to falsy so every pre-existing
+  caller (including the five existing unit tests, called with just
+  `candidate`) is untouched and produces exactly the same three codes as
+  before.
+  - New code `mcp_served_but_review_pending`: fires when the target is
+    served, the row's host is not one of the candidate's own dark names, the
+    row's verdict carries `review: true`, and it is NOT already takeoverable
+    (avoids double-flagging the takeoverable+review case, which already gets
+    `mcp_served_but_slot_claimable` + `takeoverable_and_review` from the
+    existing loop).
+  - New code `sibling_verdict_disagreement`: fires when the caller says this
+    candidate's host is one of the ones flagged by `_sibling_disagreements`.
+- `_sibling_disagreements(verdicts)`: new module-level function. Groups the
+  FULL stage-4 verdict list (not scoped to one target_id) by the row's `host`
+  field, strips `target_id` and `checked_at` from each row, and flags any
+  host whose rows aren't all equal after stripping. This has to run over the
+  whole run's verdicts before they're split up by target, since the
+  motivating case (same host, two ports) puts the two disagreeing rows in
+  two different target_ids/candidates - a check scoped to one candidate's own
+  verdict_recs can never see it.
+- `_build_candidate` now takes an optional `disagreeing_hosts` set, builds
+  `all_verdicts` (every verdict_rec's host+verdict, not just takeoverable
+  ones) and a `sibling_disagreement` bool (`any` of this candidate's own
+  verdict rows' hosts is in `disagreeing_hosts`), and passes both into
+  `_contradictions`. Neither is added to the published candidate dict -
+  `takeover_verdicts` and every other field are unchanged.
+- `run()` computes `disagreeing_hosts = _sibling_disagreements(verdicts)`
+  once, over the raw stage-4 output, before the per-target grouping, and
+  threads it through to every `_build_candidate` call.
+- No change to `CSV_FIELDS`, the header's `contradictions` Counter, or the
+  CSV writer - both are already generic over whatever codes a candidate's
+  `contradictions` list contains, so the two new codes show up in the header
+  count and the CSV column for free.
+
+### Files changed
+Modified: `darkhosts/stages/s6_output.py` (`_sibling_disagreements` added,
+`_contradictions` gained two optional params, `_build_candidate` and `run`
+thread the new sibling set through), `tests/test_s6_output.py` (13 new
+tests: 4 for the review-blind-spot code including a takeoverable+review
+non-double-flag check, 4 unit tests for `_sibling_disagreements` and the
+`sibling_disagreement` flag, 1 full end-to-end `run()` test reproducing the
+measured T29 shape - same host, two ports, two `rdap_status` answers - that
+checks both candidates get flagged, the header counter counts 2, the CSV
+`contradictions` column carries the code on both rows, and each candidate's
+`verdict`/`rdap_status` fields are byte-identical to their un-guarded input).
+
+### Learnings
+- The story's phrasing ("a candidate has two verdict rows for the same
+  host") reads as if the comparison is local to one candidate, but the
+  motivating example (`mail.coriafrican.com` on :443 and :80) has the two
+  disagreeing rows on two DIFFERENT target_ids/candidates - a single
+  target's own `verdict_recs` list can only ever hold rows for that one
+  target_id. The fix necessarily computes the disagreement set once, up
+  front, over the whole run's verdicts, then threads a per-candidate
+  boolean down - not a per-candidate self-comparison.
+- Deliberately did NOT special-case the header counter to report a
+  disagreeing host "once" globally: each of the two affected candidates
+  legitimately carries the code (a human reading either row should see the
+  contradiction), so the header count for `sibling_verdict_disagreement` is
+  2 for a 2-row disagreement, consistent with how the three pre-existing
+  codes are already counted (per flagged candidate, not per underlying
+  incident).
+- `pytest -q`: 484 passed (was 475), 4 skipped, offline, ~10s. No existing
+  test's expected codes changed.
+
+READY_FOR_VERIFICATION: T30

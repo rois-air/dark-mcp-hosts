@@ -136,7 +136,30 @@ MCP_SERVED_STATES = MCP_POSITIVE_STATES - {
 DARK_STATUSES = {"NO_DNS", "DEAD_A_RECORD", "DANGLING_CNAME", "INCONCLUSIVE"}
 
 
-def _contradictions(candidate):
+def _sibling_disagreements(verdicts):
+    """Hosts whose verdict rows disagree with each other outside target_id and
+    checked_at - e.g. the T29 race shape, where two concurrent RDAP lookups for
+    the same name recorded two different answers on two different target_ids
+    (same host, different port). Each row can be internally consistent and
+    still contradict its sibling; that pair is invisible to any check that
+    only looks at one row (or one target) at a time."""
+    by_host = defaultdict(list)
+    for v in verdicts:
+        host = v.get("host")
+        if host:
+            by_host[host].append(v)
+    disagreeing = set()
+    for host, rows in by_host.items():
+        if len(rows) < 2:
+            continue
+        normalized = [{k: val for k, val in row.items() if k not in ("target_id", "checked_at")}
+                      for row in rows]
+        if any(n != normalized[0] for n in normalized[1:]):
+            disagreeing.add(host)
+    return disagreeing
+
+
+def _contradictions(candidate, all_verdicts=None, sibling_disagreement=False):
     """Names of cross-stage claims that cannot both be true. Sorted, deduped."""
     found = []
     served = candidate.get("mcp_state") in MCP_SERVED_STATES
@@ -150,12 +173,25 @@ def _contradictions(candidate):
             found.append("mcp_served_but_slot_claimable")
         if verdict.get("review"):
             found.append("takeoverable_and_review")
+    # The waiting room: `takeover_verdicts` only holds takeoverable rows, so a
+    # row stage 4 sent to human review WITHOUT calling it takeoverable is
+    # invisible to the loop above even though a served MCP state contradicts
+    # it exactly the same way (nobody puts authentication in front of a
+    # vacant slot).
+    for entry in all_verdicts or []:
+        verdict = entry["verdict"]
+        if (served and entry["host"] not in dark_names
+                and verdict.get("review") and not verdict.get("takeoverable")):
+            found.append("mcp_served_but_review_pending")
+    if sibling_disagreement:
+        found.append("sibling_verdict_disagreement")
     if served and candidate["resolution_status"] in DARK_STATUSES:
         found.append("mcp_served_but_target_dark")
     return sorted(set(found))
 
 
-def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, now):
+def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, now,
+                      disagreeing_hosts=None):
     target_id = record["target_id"]
     rep = _pick_representative(verdict_recs)
     seed_observed_at = _sources_observed_at(seed_record) if seed_record else None
@@ -197,7 +233,11 @@ def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, no
         "observed_at": observed_at,
         "days_since_last_seen": _days_since_last_seen(seed_observed_at, now),
     }
-    candidate["contradictions"] = _contradictions(candidate)
+    all_verdicts = [{"host": vr.get("judged_host"), "verdict": vr["verdict"]}
+                    for vr in verdict_recs]
+    sibling_disagreement = any(
+        vr.get("host") in (disagreeing_hosts or ()) for vr in verdict_recs)
+    candidate["contradictions"] = _contradictions(candidate, all_verdicts, sibling_disagreement)
     return candidate
 
 
@@ -316,6 +356,11 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
     seed_by_target = {r["target_id"]: r for r in seed}
     observed_at_by_target = _latest_observed_at(captures_path)
     now = (now_fn or _default_now)()
+    # Sibling disagreement is a property of a HOST across the whole run, not
+    # of one target's own verdict rows - two target_ids (e.g. the same name on
+    # two ports) each see only their own row, so the comparison has to happen
+    # over every verdict before it is split up by target below.
+    disagreeing_hosts = _sibling_disagreements(verdicts)
 
     candidates = [
         _build_candidate(
@@ -325,6 +370,7 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
             seed_by_target.get(record["target_id"]),
             observed_at_by_target.get(record["target_id"]),
             now,
+            disagreeing_hosts,
         )
         for record in state
     ]

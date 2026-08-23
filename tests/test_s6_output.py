@@ -456,3 +456,114 @@ def test_unreached_mcp_evidence_on_a_dark_target_is_expected():
     # Positive evidence WITHOUT a reply legitimately coexists with darkness.
     c = _cand("MCP_PRESENT_UNREACHED", "NO_DNS", [], [])
     assert s6_output._contradictions(c) == []
+
+
+# T30 (a): the waiting room. `takeover_verdicts` only holds takeoverable rows,
+# so a row stage 4 sent to human review WITHOUT calling it takeoverable was
+# invisible to the guard even though a served MCP state contradicts it the
+# same way a claimable slot does.
+
+def test_contradiction_mcp_served_but_review_only_row_not_takeoverable():
+    c = _cand("MCP_AUTH_PROTECTED", "ALIVE_MCP", [], [])
+    all_verdicts = [_v("a.example", takeoverable=False, review=True)]
+    assert s6_output._contradictions(c, all_verdicts) == ["mcp_served_but_review_pending"]
+
+
+def test_review_only_row_on_a_dark_name_is_not_a_contradiction():
+    # The legitimate version: served, but not on the judged (dark) name.
+    c = _cand("MCP_AUTH_PROTECTED", "ALIVE_MCP",
+              [{"host": "dark.example", "reason": "DANGLING_CNAME"}], [])
+    all_verdicts = [_v("dark.example", takeoverable=False, review=True)]
+    assert s6_output._contradictions(c, all_verdicts) == []
+
+
+def test_review_only_row_without_a_served_state_is_not_a_contradiction():
+    c = _cand("ALIVE_NOT_MCP", "ALIVE_NOT_MCP", [], [])
+    all_verdicts = [_v("a.example", takeoverable=False, review=True)]
+    assert s6_output._contradictions(c, all_verdicts) == []
+
+
+def test_takeoverable_review_row_does_not_also_trigger_the_review_pending_code():
+    # Already covered by mcp_served_but_slot_claimable + takeoverable_and_review;
+    # the new code targets the blind spot (not-takeoverable rows), not this one.
+    c = _cand("MCP_OPEN", "ALIVE_MCP", [], [_v("a.example", review=True)])
+    all_verdicts = [_v("a.example", review=True)]
+    assert s6_output._contradictions(c, all_verdicts) == [
+        "mcp_served_but_slot_claimable", "takeoverable_and_review"]
+
+
+# T30 (b): sibling disagreement. Two rows for the SAME host that are each
+# internally consistent and disagree only with each other - the T29 race
+# shape (same domain, two ports/target_ids, two different RDAP answers).
+
+def test_sibling_disagreement_flag_adds_the_code():
+    c = _cand("ALIVE_NOT_MCP", "ALIVE_NOT_MCP", [], [])
+    assert s6_output._contradictions(c, sibling_disagreement=True) == [
+        "sibling_verdict_disagreement"]
+
+
+def test_sibling_disagreements_flags_a_host_whose_rows_differ():
+    rows = [
+        {"target_id": "mail.example.com:443", "host": "mail.example.com",
+         "rdap_status": "REGISTERED", "checked_at": "2026-08-22T00:00:00+00:00"},
+        {"target_id": "mail.example.com:80", "host": "mail.example.com",
+         "rdap_status": "INCONCLUSIVE", "checked_at": "2026-08-22T00:01:00+00:00"},
+    ]
+    assert s6_output._sibling_disagreements(rows) == {"mail.example.com"}
+
+
+def test_sibling_disagreements_reports_a_host_exactly_once_even_with_three_rows():
+    rows = [
+        {"target_id": "a:443", "host": "a.example", "rdap_status": "REGISTERED"},
+        {"target_id": "a:80", "host": "a.example", "rdap_status": "INCONCLUSIVE"},
+        {"target_id": "a:8443", "host": "a.example", "rdap_status": "UNREGISTERED"},
+    ]
+    disagreeing = s6_output._sibling_disagreements(rows)
+    assert disagreeing == {"a.example"}
+    assert len(disagreeing) == 1
+
+
+def test_sibling_disagreements_ignores_rows_that_only_differ_by_target_id_and_checked_at():
+    rows = [
+        {"target_id": "a:443", "host": "a.example", "rdap_status": "REGISTERED",
+         "checked_at": "2026-08-22T00:00:00+00:00"},
+        {"target_id": "a:80", "host": "a.example", "rdap_status": "REGISTERED",
+         "checked_at": "2026-08-22T00:01:00+00:00"},
+    ]
+    assert s6_output._sibling_disagreements(rows) == set()
+
+
+def test_sibling_disagreement_end_to_end_flags_both_sibling_candidates(tmp_path):
+    """The measured T29 shape: the same host judged on two ports, disagreeing
+    only on rdap_status. Both candidates that carry the row are flagged, and
+    the candidates' verdict fields are untouched by the guard."""
+    state = [
+        _state("mail.coriafrican.com", 443, "NO_DNS"),
+        _state("mail.coriafrican.com", 80, "NO_DNS"),
+    ]
+    v443 = _verdict("mail.coriafrican.com", 443, "NO_DNS", False,
+                     rdap_status="REGISTERED")
+    v80 = _verdict("mail.coriafrican.com", 80, "NO_DNS", False,
+                    rdap_status="INCONCLUSIVE")
+    paths = _setup(tmp_path, state, verdicts=[v443, v80])
+    output_path, csv_path, result = _run(tmp_path, *paths)
+
+    by_target = {c["target"]: c for c in result["candidates"]}
+    c443 = by_target["mail.coriafrican.com:443"]
+    c80 = by_target["mail.coriafrican.com:80"]
+    assert c443["contradictions"] == ["sibling_verdict_disagreement"]
+    assert c80["contradictions"] == ["sibling_verdict_disagreement"]
+    # Reported, never repaired: each candidate's own verdict is byte-identical
+    # to what building it without the guard would have produced.
+    assert c443["verdict"] == v443["verdict"]
+    assert c80["verdict"] == v80["verdict"]
+    assert c443["rdap_status"] == "REGISTERED"
+    assert c80["rdap_status"] == "INCONCLUSIVE"
+
+    header = read_stage(str(output_path))["header"]
+    assert header["contradictions"]["sibling_verdict_disagreement"] == 2
+
+    with open(csv_path, newline="") as f:
+        rows = {row["target"]: row for row in csv.DictReader(f)}
+    assert rows["mail.coriafrican.com:443"]["contradictions"] == "sibling_verdict_disagreement"
+    assert rows["mail.coriafrican.com:80"]["contradictions"] == "sibling_verdict_disagreement"
