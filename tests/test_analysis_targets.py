@@ -148,6 +148,47 @@ def test_last_seen_live_option_labels_are_relative_to_the_census_freeze_date(con
     assert "last 24h before the 2026-08-16 freeze" in body
 
 
+# --- D108: the tail beyond the widest named range --------------------------
+
+def test_last_seen_live_older_filter_narrows_to_the_tail_beyond_3d(conn):
+    # dark1/dark2/dead1 are all 2026-08-01, older than the 3d cutoff from
+    # census_now (2026-08-16) but not NULL - before D108 no option reached
+    # them at all: not 'never' (they have a real date), not '24h'/'3d' (too
+    # old), so they fell into the 12,321-row gap on the real census. `now`
+    # is omitted so it anchors to census_now (2026-08-16), not the wall clock.
+    rows, total = targets.query_targets(conn, {"last_seen_live": "older"})
+    assert total == 3
+    assert _hosts(rows) == ["dark1.example", "dark2.example", "dead1.example"]
+
+
+def test_last_seen_live_older_excludes_rows_already_reached_by_other_options(conn):
+    # never/24h/3d rows must not double up into 'older' too.
+    rows, _ = targets.query_targets(conn, {"last_seen_live": "older"})
+    older_hosts = set(_hosts(rows))
+    assert older_hosts.isdisjoint({"listed.example", "stale.example"})  # never
+    assert older_hosts.isdisjoint({"gated.example", "multi.example", "203.0.113.9"})  # 24h/3d
+
+
+def test_every_rendered_host_row_is_reachable_by_some_last_seen_live_option(conn):
+    # AC: driven from the rendered option list over HTTP, so adding a range
+    # without covering the tail (D108's own defect) fails this test.
+    body = targets.render_body(conn, "")
+    select_html = re.search(
+        r'<select name="last_seen_live">(.*?)</select>', body, re.DOTALL,
+    ).group(1)
+    option_values = [v for v in re.findall(r'<option value="([^"]*)"', select_html) if v]
+    assert set(option_values) == {"24h", "3d", "older", "never"}
+
+    rows, _ = targets.query_targets(conn, {})
+    for row in rows:
+        host = row["host"]
+        reached = any(
+            targets.query_targets(conn, {"last_seen_live": v, "host": host})[1] >= 1
+            for v in option_values
+        )
+        assert reached, f"{host} unreachable by any last_seen_live option"
+
+
 def test_domain_class_filter_narrows_to_ip_literal(conn):
     rows, total = targets.query_targets(conn, {"domain_class": "IP_LITERAL"}, now=NOW)
     assert total == 1

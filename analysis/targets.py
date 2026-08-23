@@ -77,6 +77,13 @@ END"""
 # separately since it isn't a range at all.
 _LAST_SEEN_LIVE_RANGES = {"24h": 1, "3d": 3}
 
+# D108: the ranges above are nested (24h subset of 3d), so together with
+# 'never' they only ever reach rows dated within the widest range or NULL -
+# a row with a real, non-NULL date older than the widest range had no option
+# that returned it at all. 'older' is the tail: everything before the widest
+# range's cutoff that isn't NULL.
+_LAST_SEEN_LIVE_WIDEST_DAYS = max(_LAST_SEEN_LIVE_RANGES.values())
+
 # Straight `column = ?` filters - the column already exists under this exact
 # name on both halves of the host-grain union.
 _EQUALITY_FILTERS = (
@@ -307,6 +314,12 @@ def _apply_filters(filters, now):
     last_seen_live = filters.get("last_seen_live")
     if last_seen_live == "never":
         where.append("last_seen_live IS NULL")
+    elif last_seen_live == "older":
+        # D108: the tail beyond the widest named range - a real date exists
+        # but is older than every range option can reach.
+        cutoff = (_parse_now(now) - datetime.timedelta(days=_LAST_SEEN_LIVE_WIDEST_DAYS)).replace(microsecond=0)
+        where.append("last_seen_live IS NOT NULL AND last_seen_live < ?")
+        params.append(cutoff.isoformat())
     elif last_seen_live in _LAST_SEEN_LIVE_RANGES:
         # microsecond=0 so the cutoff's isoformat() matches last_seen_live's
         # own canonical shape (derive.py's strftime drops microseconds too) -
@@ -551,6 +564,7 @@ def _last_seen_live_options(freeze_date):
     return (
         ("24h", f"last 24h before the {freeze_date} freeze"),
         ("3d", f"last 3 days before the {freeze_date} freeze"),
+        ("older", f"more than {_LAST_SEEN_LIVE_WIDEST_DAYS} days before the {freeze_date} freeze"),
         ("never", "never seen live by us"),
     )
 
@@ -890,7 +904,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     filters["kind"], kind_note = _validate_choice(
         filters["kind"], _KIND_OPTIONS, "kind", "all kinds")
     filters["last_seen_live"], last_seen_live_note = _validate_choice(
-        filters["last_seen_live"], tuple(_LAST_SEEN_LIVE_RANGES) + ("never",),
+        filters["last_seen_live"], tuple(_LAST_SEEN_LIVE_RANGES) + ("older", "never"),
         "last-seen-live range", "all dates")
     filters["paas_zone"], zone_note = _parse_paas_zone(filters["paas_zone"])
     filters["host"], host_note = _validate_host(filters["host"])
