@@ -2895,3 +2895,27 @@ exist as the actual decision mechanism).
   completes stages 1-6 with no network.
 
 READY_FOR_VERIFICATION: T26
+
+VERIFIED_FAIL: T26 — resume path breaks the scheme correction. All 6 acceptance
+criteria pass for a single fresh s2_probe.run() invocation (464 passed/4 skipped,
+offline, test_detection_only green), but `scheme_state` (s2_probe.py:1275) is
+rebuilt fresh per process run and is only ever updated from a LIVE (uncached)
+MODERN-probe result (the correction lives inside `if cached is None:`,
+s2_probe.py:1048-1070). If a target's captures file already holds the MODERN
+record from a prior interrupted run — corrected or not — but the POST/GET was
+never written, a resumed run takes the `else: modern_result = cached` branch,
+never re-derives scheme_state from the cached record, and issues the remaining
+POST/GET at the ORIGINAL wrong-guess scheme. That capture is then cached
+permanently (CLAUDE.md: never re-probe), silently reintroducing the exact
+false-negative this story exists to fix. Reproduced directly: seeded a captures
+file with only the (already-corrected, https, 404) MODERN record for a
+port-3739 target, no POST; s2_probe.run() then POSTed to http://... (wrong
+scheme) instead of https://..., recording a connection failure instead of the
+planned alive https response. This codebase already has the exact test pattern
+that should have caught this — test_rerun_issues_missing_post_without_losing_
+prior_get_proof seeds a partial capture file (GET present, POST missing) and
+asserts the rerun completes correctly; T26 needed the equivalent on a
+non-allowlist port with only the MODERN capture cached, and doesn't have it.
+Fix direction: persist the corrected scheme in a way each cache hit can
+re-derive it (e.g. read the cached MODERN record's own recorded scheme instead
+of trusting a fresh in-memory guess), not just guard the live path.
