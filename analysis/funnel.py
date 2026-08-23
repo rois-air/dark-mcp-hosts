@@ -1033,11 +1033,28 @@ def render_body(conn, watch_dir=None, provenance=None):
 
 
 _PAAS_ZONE_MEANING = (
-    "Open MCP servers concentrate in the PaaS zones this census watches for — a zero "
-    "row means this census never looked there, never that the zone is empty."
+    "Open MCP servers concentrate in the PaaS zones this census watches for. A zero row "
+    "means this census never looked there only for a zone with Probed = 0; for a zone "
+    "that WAS probed, a zero means it looked and found none, never that the zone is "
+    "empty."
+)
+# D87: the base string used to open with an UNCONDITIONAL "a zero here means never
+# looked", true only for a zone whose Probed cell is 0. Three real watchlist zones
+# (cloudfront.net, elasticbeanstalk.com, icontainer.run) are probed, MCP-present and
+# carry a zero in the Open column - the census looked there and found none, the
+# opposite of "never looked". Split into the two clauses the two row shapes actually
+# need; neither clause enumerates a zone name, so it stays true for whichever rows
+# land in either bucket on a given render.
+_PAAS_ZONE_NEVER_LOOKED_CLAUSE = (
+    "<b>A zero here means this census never looked</b>, not that the zone is empty — "
+    "but only for a row whose Probed cell is 0."
+)
+_PAAS_ZONE_LOOKED_ZERO_CLAUSE = (
+    "For a zone this census DID probe (Probed &gt; 0), a zero in a later column means "
+    "the opposite: it looked there and found none — checked, clean, not unexamined."
 )
 _PAAS_ZONE_CAVEAT = (
-    "<b>A zero here means this census never looked</b>, not that the zone is empty. "
+    f"{_PAAS_ZONE_NEVER_LOOKED_CLAUSE} {_PAAS_ZONE_LOOKED_ZERO_CLAUSE} "
     "Zones are always rendered even at zero, because a zone missing from a table reads "
     "as \"checked, clean\". Every column here is counted by distinct host name (host "
     "grain, not probe targets), and \"Open\" is the same access='OPEN' population as the "

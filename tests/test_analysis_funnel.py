@@ -1473,3 +1473,65 @@ def test_paas_zone_open_column_matches_the_access_axis_over_http():
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+# --- D87: "never looked" must be scoped to Probed = 0, not asserted of every zero --
+
+def _paas_zone_table_rows(funnel_body):
+    section = funnel_body.split('id="paas-zone-watchlist"')[1].split("</table>", 1)[0]
+    return [
+        (zone, int(probed), int(mcp_present), int(open_count), seen_by)
+        for zone, probed, mcp_present, open_count, seen_by in re.findall(
+            r'<tr><td class="mono">([^<]+)</td><td class="n">(\d+)</td>'
+            r'<td class="n">(\d+)</td><td class="n">(\d+)</td>'
+            r'<td><span class="pill[^"]*">([^<]+)</span></td></tr>',
+            section,
+        )
+    ]
+
+
+def test_paas_zone_caveat_scopes_never_looked_to_probed_zero_rows_over_http(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route. FIXTURE_WEB
+    # loaded alone (single arm) reproduces the exact real-census shape this story was
+    # filed against: azurecontainerapps.io is probed, MCP-present, and 0 in the Open
+    # column - looked and found none, not "never looked". Other watchlist zones in
+    # this same render (e.g. cloudfront.net) are genuinely never-probed (Probed = 0).
+    db_path = str(tmp_path / "d87.sqlite")
+    load.load_snapshot(FIXTURE_WEB, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+
+        rows = _paas_zone_table_rows(body)
+        assert rows, "the PaaS zone table rendered no parseable rows"
+
+        # both row shapes this story distinguishes must actually be present on
+        # this render, computed from the table itself - never enumerated here.
+        never_looked = {zone for zone, probed, _m, _o, _s in rows if probed == 0}
+        looked_zero = {
+            zone for zone, probed, mcp_present, open_count, _s in rows
+            if probed > 0 and (mcp_present == 0 or open_count == 0)
+        }
+        assert never_looked
+        assert looked_zero
+
+        caveat_section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        caveat = caveat_section.split('<div class="caveat">')[1].split("</div>", 1)[0]
+
+        # the "never looked" claim must carry its own Probed = 0 qualifier, so it is
+        # never an unqualified assertion about every zero cell on the page.
+        assert funnel._PAAS_ZONE_NEVER_LOOKED_CLAUSE in caveat
+        assert "Probed cell is 0" in funnel._PAAS_ZONE_NEVER_LOOKED_CLAUSE
+
+        # a row that WAS probed and carries a zero must be covered by a SEPARATE,
+        # distinct clause that says the opposite of "never looked".
+        assert funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE in caveat
+        assert "never looked" not in funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE
+        assert "Probed &gt; 0" in funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE
+
+        # the two clauses are genuinely distinct sentences, not the same text twice.
+        assert funnel._PAAS_ZONE_NEVER_LOOKED_CLAUSE != funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE
+    finally:
+        srv.shutdown()
+        srv.server_close()
