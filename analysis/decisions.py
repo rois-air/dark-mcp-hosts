@@ -1,0 +1,147 @@
+"""R01: the review decision store.
+
+A reviewer's decision must survive a pipeline re-run and must never
+reappear unchanged once resolved, so it cannot live in the per-run "runs"
+tree - that tree is per-run and this layer is forbidden to write to it anyway.
+It lives in `analysis-db/`, the only writable path this layer has.
+
+`write_decision` is the ONLY writer: every call inserts one row into
+`review_decision` and appends one line to `decisions.jsonl` (in that
+order), superseding any previously-live row for the same (target_id, host)
+key first. No decision reaches the JSONL without reaching the table, and
+none reaches the table without reaching the JSONL, because there is
+exactly one function that does either.
+
+A NULL host is a real key, not a missing one - 533 of 571 review rows in
+the 2026-08-22 arms carry host NULL. sqlite's UNIQUE treats two NULLs in a
+unique index as DISTINCT, so `UNIQUE(target_id, host)` would let both rows
+live. `host_key` (`host`, or `''` when host is NULL) is what the partial
+unique index and the live-row lookup both key on instead.
+
+Never UPDATE a decided row in place: superseding writes a new row and sets
+the old row's `superseded_by` to the new row's id, so history is
+reconstructable from the table alone.
+
+stdlib only: json, os, sqlite3.
+"""
+import json
+import os
+import sqlite3
+
+from . import load
+
+DB_DIR = load.DB_DIR
+DB_PATH = load.DB_PATH
+JSONL_PATH = os.path.join(DB_DIR, "decisions.jsonl")
+
+VALID_VERDICTS = {"confirmed", "rejected", "unknown"}
+
+
+class DecisionError(ValueError):
+    """Raised before anything is written - the store is left unchanged."""
+
+
+def _host_key(host):
+    return host if host is not None else ""
+
+
+def ensure_schema(conn):
+    """Idempotent - safe to call on every write, same convention as
+    load.py's `_ensure_load_exclusions_table`."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS review_decision (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            target_id TEXT NOT NULL,
+            host TEXT,
+            host_key TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            reason TEXT,
+            reviewer TEXT,
+            ts TEXT NOT NULL,
+            run_id TEXT,
+            superseded_by INTEGER
+        )"""
+    )
+    # Partial unique index: only LIVE rows (superseded_by IS NULL) are
+    # constrained, so a supersede is a plain insert + one UPDATE, never a
+    # DELETE - the enforcement and the history live in the same index.
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_review_decision_live "
+        "ON review_decision (target_id, host_key) WHERE superseded_by IS NULL"
+    )
+
+
+def write_decision(
+    target_id, host, verdict, reason, reviewer, ts, run_id,
+    db_path=None, jsonl_path=None,
+):
+    """Insert one review_decision row and append one decisions.jsonl line.
+
+    Supersedes the previously-live row for (target_id, host), if any.
+    Raises DecisionError - store unchanged - for an unknown verdict or a
+    rejection with no reason.
+    """
+    if verdict not in VALID_VERDICTS:
+        raise DecisionError(
+            f"unknown verdict {verdict!r}, must be one of {sorted(VALID_VERDICTS)}"
+        )
+    if verdict == "rejected" and not (reason or "").strip():
+        raise DecisionError("a rejection requires a non-empty reason")
+
+    db_path = db_path or DB_PATH
+    jsonl_path = jsonl_path or JSONL_PATH
+    os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+
+    host_key = _host_key(host)
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("BEGIN")
+        ensure_schema(conn)
+        row = conn.execute(
+            "SELECT id FROM review_decision "
+            "WHERE target_id=? AND host_key=? AND superseded_by IS NULL",
+            (target_id, host_key),
+        ).fetchone()
+        previous_id = row[0] if row else None
+
+        # The partial unique index only constrains LIVE rows, so the
+        # previous row must stop being live (superseded_by set to a
+        # placeholder) BEFORE the new live row is inserted, or the insert
+        # collides with the row it is about to replace. The placeholder is
+        # overwritten with the real new_id once it exists.
+        if previous_id is not None:
+            conn.execute(
+                "UPDATE review_decision SET superseded_by=-1 WHERE id=?",
+                (previous_id,),
+            )
+
+        cur = conn.execute(
+            "INSERT INTO review_decision "
+            "(target_id, host, host_key, verdict, reason, reviewer, ts, run_id, superseded_by) "
+            "VALUES (?,?,?,?,?,?,?,?,NULL)",
+            (target_id, host, host_key, verdict, reason, reviewer, ts, run_id),
+        )
+        new_id = cur.lastrowid
+        if previous_id is not None:
+            conn.execute(
+                "UPDATE review_decision SET superseded_by=? WHERE id=?",
+                (new_id, previous_id),
+            )
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    record = {
+        "id": new_id, "target_id": target_id, "host": host, "verdict": verdict,
+        "reason": reason, "reviewer": reviewer, "ts": ts, "run_id": run_id,
+        "supersedes": previous_id,
+    }
+    os.makedirs(os.path.dirname(jsonl_path) or ".", exist_ok=True)
+    with open(jsonl_path, "a") as f:
+        f.write(json.dumps(record) + "\n")
+
+    return new_id
