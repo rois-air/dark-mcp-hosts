@@ -261,8 +261,17 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
     sentence. Like `heading`/`meaning`/`caveat`, the HTML is trusted - only
     use it keyed on values from a closed set you wrote yourself, never on
     open-ended DB text.
+
+    `followups` items are normally a plain question string, seeded with this
+    card's own `card.sql` - but a followup may instead be a `(question, sql)`
+    pair when the card's own query can't answer that particular question
+    (D82: a single-run state partition has no source column, so "which
+    source ..." needs a query of its own rather than being forced to share
+    one that can't answer it).
     """
-    _check_visible_text(heading, meaning, caveat, followups, gloss, partition, headers, extra_html, raw)
+    followup_pairs = [f if isinstance(f, (tuple, list)) else (f, card.sql) for f in (followups or [])]
+    followup_texts = [q for q, _sql in followup_pairs]
+    _check_visible_text(heading, meaning, caveat, followup_texts, gloss, partition, headers, extra_html, raw)
     try:
         table_html = _render_table(
             card, headers or card.columns, set(numeric_columns), gloss, partition,
@@ -281,7 +290,7 @@ def render_card(heading, meaning, card, *, headers=None, numeric_columns=(),
         f'<details><summary>show the query</summary><pre>{_e(card.sql)}</pre>'
         f'{note_html}</details>'
     )
-    followups_block = followups_html(card.sql, followups, snapshot=snapshot)
+    followups_block = followup_links_html(followup_pairs, snapshot=snapshot)
 
     anchor_attr = f' id="{_e(anchor)}"' if anchor else ""
     return (
@@ -312,10 +321,25 @@ def followups_html(sql, questions, snapshot=None):
     switch runs with no note whatsoever."""
     if not questions:
         return ""
-    _reject_topic_codes(*questions)
+    return followup_links_html([(q, sql) for q in questions], snapshot=snapshot)
+
+
+def followup_links_html(items, snapshot=None):
+    """Same block `followups_html` renders, for a card whose followups don't
+    all share one query (D82: a card's own `card.sql` can't answer every
+    question attached to it - e.g. a single-run state partition has no
+    source column, so "which source contributed the most ..." needs its own
+    query). `items` is `[(question, sql), ...]`, one pair per link, each
+    seeded with the query that can actually answer IT - never a shared `sql`
+    a caller with genuinely different per-question queries would otherwise
+    have to fake."""
+    if not items:
+        return ""
+    _reject_topic_codes(*(q for q, _sql in items))
     extra = {"snapshot": snapshot} if snapshot else {}
     links = "".join(
-        f'<a href="/drill?{urlencode({"q": q, "sql": sql, **extra})}">{_e(q)}</a>' for q in questions
+        f'<a href="/drill?{urlencode({"q": q, "sql": sql, **extra})}">{_e(q)}</a>'
+        for q, sql in items
     )
     return f'<div class="followups"><div class="lbl">Ask about this</div>{links}</div>'
 

@@ -163,6 +163,17 @@ MULTI_RUN_TARGETS_SQL = (
 )
 DISTINCT_TARGETS_SQL = "SELECT count(DISTINCT target_id) FROM state"
 
+# D82: the overlap card's own followup asks "Which N targets are shared
+# across more than one run?" but used to be seeded with OVERLAP_SQL, whose
+# columns are (snapshot, snapshot, count) - it names no target at all, so
+# the question it's attached to is unanswerable by it. This lists the
+# target_id itself plus which snapshots saw it, the thing the question asks.
+MULTI_RUN_TARGET_LIST_SQL = (
+    "SELECT target_id, group_concat(DISTINCT snapshot) AS snapshots, "
+    "count(DISTINCT snapshot) AS run_count FROM state "
+    "GROUP BY target_id HAVING run_count > 1 ORDER BY run_count DESC, target_id"
+)
+
 
 def multi_run_share(conn):
     """(targets seen in more than one run, distinct targets total). The one
@@ -323,7 +334,7 @@ def _overlap_card_html(conn):
         f"{_seedless_caveat_html(conn)}"
         "<details><summary>show the query</summary><pre>"
         f"{_e(OVERLAP_SQL)};\n{_e(derivations.SEEDLESS_STATE_SQL)}</pre></details>"
-        f"{cards.followups_html(OVERLAP_SQL, [f'Which {_n(multi)} targets are shared across more than one run?'])}"
+        f"{cards.followups_html(MULTI_RUN_TARGET_LIST_SQL, [f'Which {_n(multi)} targets are shared across more than one run?'])}"
     )
 
 
@@ -496,6 +507,29 @@ def _state_rate_by_arm(conn, state):
     ]
 
 
+def _source_breakdown_sql(snapshot, state):
+    """D82: the drill card's "which source contributed the most {state}
+    targets" followup used to be seeded with `card.sql`
+    (`derivations.drill_state_distribution`) - a state/targets/pct/meaning
+    partition for one snapshot with no source column whatsoever, so the
+    question it's attached to can't be answered by re-running it. `seed`
+    carries each target's own source list (D01); this joins it back to
+    `state` (same snapshot, same winning `mcp_state`) and fans it out with
+    the identical `json_each(sources)` + family-prefix expression
+    `derive._FAMILY_EXPR` already uses for the per-target evidence-tier
+    breakdown, so a source name is a real column in the result set."""
+    lit_snapshot = derivations._sql_literal(snapshot)
+    lit_state = derivations._sql_literal(state)
+    return (
+        f"SELECT {derive._FAMILY_EXPR} AS source, count(*) AS targets "
+        "FROM state st JOIN seed sd "
+        "ON sd.target_id = st.target_id AND sd.snapshot = st.snapshot, "
+        "json_each(sd.sources) s "
+        f"WHERE st.snapshot = {lit_snapshot} AND st.mcp_state = {lit_state} "
+        "GROUP BY source ORDER BY targets DESC"
+    )
+
+
 def _further_states_details_html(conn, snapshot, top_n):
     """The remaining states a drilldown's top-N table collapses into one
     'N further states' row, made individually reachable in a <details> -
@@ -650,6 +684,13 @@ def _drill_state_card_html(conn, snapshot, run_total):
         )
     else:
         source_followup = f"Which source contributed the most {noun} to {snapshot}?"
+    # D82: `render_card`'s own `followups=` would seed EVERY question with
+    # the SAME `card.sql` if left as plain strings - fine for arm_followup (a
+    # "why" question about the numbers this card's own state partition
+    # already carries), but source_followup asks "which source", and this
+    # card's SQL has no source column at all. Given as a `(question, sql)`
+    # pair, it gets a query that actually has one.
+    state_followups = [arm_followup, (source_followup, _source_breakdown_sql(snapshot, top_state))]
 
     # D60: reverses D35's own decision (#5) to omit the tfoot's percentage
     # total outright - the tfoot now prints the arithmetic sum of the body
@@ -679,7 +720,7 @@ def _drill_state_card_html(conn, snapshot, run_total):
             column="targets", expected_total=run_total, label="Total", pct_column="pct"
         ),
         extra_html=_further_states_details_html(conn, snapshot, DRILL_TOP_N),
-        followups=[arm_followup, source_followup],
+        followups=state_followups,
         anchor=f"drill-state-{snapshot}",
         snapshot=snapshot,
     )

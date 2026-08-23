@@ -18,6 +18,9 @@ FIXTURE_A = os.path.join(HERE, "fixtures", "analysis_snapshot")
 FIXTURE_B = os.path.join(HERE, "fixtures", "analysis_snapshot_2")
 FIXTURE_LEGACY = os.path.join(HERE, "fixtures", "analysis_snapshot_d11_legacy")
 FIXTURE_ORPHAN = os.path.join(HERE, "fixtures", "analysis_snapshot_d23_orphan")
+# D03's own overlap fixture pair - shared.example:443 is seen by both.
+FIXTURE_RUN1 = os.path.join(HERE, "fixtures", "analysis_snapshot_3")
+FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 
 
 @pytest.fixture
@@ -141,6 +144,29 @@ def test_overlap_matrix_off_diagonal_matches_intersection_for_an_overlapping_pai
 
     _, matrix = runs.overlap_matrix(conn)
     assert matrix["analysis_snapshot"]["analysis_snapshot_2"] == directly_computed
+
+
+def test_overlap_followup_is_seeded_with_a_query_that_names_the_shared_targets(tmp_path):
+    # D82: this followup used to be seeded with OVERLAP_SQL, whose columns
+    # are (snapshot, snapshot, count) - it names no target at all, so a
+    # "which targets are shared" question can't be answered by re-running
+    # it. analysis_snapshot_3/_4 share exactly one target_id
+    # (shared.example:443), the D03 fixture pair built to exercise overlap.
+    from urllib.parse import unquote_plus
+
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_RUN1, db_path)
+    load.load_snapshot(FIXTURE_RUN2, db_path)
+    conn2 = sqlite3.connect(db_path)
+    body = runs._overlap_card_html(conn2)
+    conn2.close()
+
+    match = re.search(r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which \d+ targets are shared', body)
+    assert match, "the overlap followup link is missing"
+    seeded_sql = unquote_plus(match.group(1))
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "target_id" in result.columns
+    assert list(result.rows) == [("shared.example:443", "analysis_snapshot_3,analysis_snapshot_4", 2)]
 
 
 def test_multi_run_share_is_a_permitted_percentage_over_the_union(conn):
@@ -302,6 +328,31 @@ def test_drill_followups_are_real_questions_not_a_top_state_template_over_http(d
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_drill_source_followup_is_seeded_with_a_query_that_actually_has_a_source_column(db_path):
+    # D82: this followup ("Which of the N sources ... contributed the most
+    # ...?") used to share the state-partition card's own SQL
+    # (drill_state_distribution: state/targets/pct/meaning) - no source
+    # column at all, so the question it names can't be answered by
+    # re-running it. analysis_snapshot_2's top state (MCP_OPEN) is fed by
+    # exactly one source family, 'registry'.
+    from urllib.parse import unquote_plus
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
+        assert status == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    match = re.search(r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which of the \d+ sources? feeding', body)
+    assert match, "the drill source followup link is missing"
+    seeded_sql = unquote_plus(match.group(1))
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "source" in result.columns
+    assert list(result.rows) == [("registry", 1)]
 
 
 # --- server wiring -------------------------------------------------------------

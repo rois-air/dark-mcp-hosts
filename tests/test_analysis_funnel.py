@@ -823,6 +823,23 @@ def test_findings_cards_sql_reproduces_their_rendered_rows_via_d05(conn, db_path
         assert list(result.rows) == list(card.rows)
 
 
+def test_paas_zone_which_sources_followup_is_seeded_with_a_query_that_names_them(conn, db_path):
+    # D82 audit: the paas-zone card's "Which {sources/registries/the X arm}
+    # listed ..." followup shares `card.sql` (paas_zone_by_watchlist), which
+    # already carries `seen_by` - the column that names whichever arm(s)
+    # actually saw the top zone. Unlike the two D82 defects found on the
+    # runs screen (a card sharing its OWN sql that had no matching column at
+    # all), this one already answers itself; this test pins that down as a
+    # passing case rather than a silent assumption.
+    body = funnel.render_body(conn)
+    match = re.search(r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which [^<]* listed', body)
+    assert match, "the paas-zone 'which ... listed' followup link is missing"
+    from urllib.parse import unquote_plus
+    seeded_sql = unquote_plus(match.group(1))
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "seen_by" in result.columns
+
+
 def test_paas_zone_headline_query_is_also_in_the_card_details_and_reproduces_via_d05(conn, db_path):
     # D48 requirement 2: the PaaS card's HEADING is derived from a
     # different query (the by-arm progression) than its TABLE (the by-zone
