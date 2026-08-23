@@ -109,6 +109,56 @@ def test_the_body_loader_prefers_GET_over_a_method_refusal(tmp_path):
     assert bodies["u.github.io"] == PAGES_NO_SITE
 
 
+@pytest.mark.parametrize("status", [405, 501, 502, 503, 504])
+def test_the_body_loader_returns_nothing_when_every_body_is_unusable(tmp_path, status):
+    """A method refusal (405/501) and a gateway error (502/503/504) are answers
+    from the transport, not from the platform: no fingerprint can match one. Used
+    as the confirmation body it reads as "something real is serving this name",
+    which _judge scores as a clean negative at HIGH confidence - the false
+    negative pointing the wrong way. No body at all is the honest answer, and it
+    routes to the live GET or to review instead."""
+    _setup(tmp_path, "u.github.io", LIVE)
+    _capture(tmp_path, "u.github.io", LIVE, "/", "GET", "502 Bad Gateway", status)
+    assert s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl")) == {}
+
+
+def test_usability_outranks_the_method_the_body_came_from(tmp_path):
+    """Ranking on method alone let a GET that drew a 503 beat a POST that drew
+    the platform's own page. The GET is the faithful request only when it landed
+    somewhere; when it did not, any usable capture is strictly more evidence."""
+    _setup(tmp_path, "vacant.vercel.app", LIVE)
+    _capture(tmp_path, "vacant.vercel.app", LIVE, "/", "GET", "503 Service Unavailable", 503)
+    _capture(tmp_path, "vacant.vercel.app", LIVE, "/mcp", "POST", VERCEL_UNCLAIMED, 404)
+    bodies = s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl"))
+    assert bodies["vacant.vercel.app"] == VERCEL_UNCLAIMED
+
+
+def test_GET_then_root_still_decides_among_usable_bodies(tmp_path):
+    """Usability sorts above the old preference; it does not replace it. Root via
+    GET is byte-for-byte the request _confirm_body would have made."""
+    _setup(tmp_path, "taken.vercel.app", LIVE)
+    _capture(tmp_path, "taken.vercel.app", LIVE, "/mcp", "POST", "<html>from POST</html>", 200)
+    _capture(tmp_path, "taken.vercel.app", LIVE, "/mcp", "GET", "<html>from /mcp</html>", 200)
+    _capture(tmp_path, "taken.vercel.app", LIVE, "/", "GET", "<html>from root</html>", 200)
+    _capture(tmp_path, "taken.vercel.app", LIVE, "/", "POST", "<html>later POST</html>", 405)
+    bodies = s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl"))
+    assert bodies["taken.vercel.app"] == "<html>from root</html>"
+
+
+def test_a_slot_whose_only_body_is_a_method_refusal_is_a_question_not_an_answer(tmp_path):
+    """End to end, and the reason the loader change matters: Vercel's
+    claim_tenant_slot is null, so with no usable body there is nothing worth
+    spending a request on and the row goes to review. Previously the 405 stood in
+    for the platform's answer and closed the name as occupied at HIGH
+    confidence. NoNetwork proves no GET was substituted for the missing body."""
+    _setup(tmp_path, "refused.vercel.app", LIVE)
+    _capture(tmp_path, "refused.vercel.app", LIVE, "/", "GET", "405 Not Allowed", 405)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is True
+    assert row["verdict"]["confidence"] == "low"
+
+
 def test_an_occupied_slot_is_a_clean_negative_with_no_request(tmp_path):
     """The platform served something real for this name, so the slot is
     somebody's - true under every mechanism at once, whether or not anyone has

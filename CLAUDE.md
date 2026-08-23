@@ -72,7 +72,7 @@ dark-mcp-hosts/
 │   ├── __main__.py, cli.py   # --contact (required), --from-stage/--only-stage/--force/--dry-run
 │   ├── config.py             # paths, rate limits, UA builder, MCP_SCANNER_PATH
 │   ├── platforms.json        # takeover fingerprint DB (seeded from mcprecon)
-│   ├── platforms.py          # match_cname / match_body
+│   ├── platforms.py          # match_cname / body_matches
 │   ├── rdap.py               # RDAP registered / unregistered / inconclusive
 │   ├── util_net.py, util_io.py
 │   └── stages/

@@ -5,7 +5,7 @@ Vendored in platforms.json (seeded from mcprecon/fingerprints.json) for
 reproducibility and offline tests - this means it goes stale. To refresh:
 pull the current platform list from https://github.com/EdOverflow/can-i-take-over-xyz,
 re-derive the fields below per platform, and replace platforms.json in place.
-The loader and the match_cname/match_body API do not need to change.
+The loader and the match_cname/body_matches API do not need to change.
 
 TWO MECHANISMS, NOT ONE
 -----------------------
@@ -87,31 +87,20 @@ def match_cname(target):
 def body_matches(text, platform):
     """Does THIS platform's fingerprint appear in text?
 
-    The judge only ever needs this question, and match_body answers a harder one
-    ("which platform is this?") whose answer depends on file order. A fingerprint
-    generic enough to match unrelated pages - Unbounce shipped the stock Apache
-    404, Fury the Next.js default - then SHADOWS a correct entry further down the
-    file, and the judge reads the mismatch as "some other platform is serving
-    this name", i.e. a confident clean negative. Asking directly cannot shadow.
+    The judge only ever needs this question. The retired match_body answered a
+    harder one ("which platform is this?") whose answer depended on file order:
+    a fingerprint generic enough to match unrelated pages - Unbounce shipped the
+    stock Apache 404, Fury the Next.js default - SHADOWED a correct entry further
+    down the file, and the judge read the mismatch as "some other platform is
+    serving this name", i.e. a confident clean negative. Asking about ONE
+    platform cannot shadow, so the harder question is no longer asked anywhere.
+
+    An entry with body_fingerprint None has no reliable signature (the platform
+    is only takeable once the name is released, or the signal is the target
+    failing to resolve at all), so it never matches here - only by CNAME.
     """
     fingerprint = platform.get("body_fingerprint")
     return bool(fingerprint) and fingerprint in (text or "")
-
-
-def match_body(text):
-    """Return (platform entry, matched snippet) for the first platform whose
-    body_fingerprint appears in text, or (None, None) if nothing matches.
-
-    Entries with body_fingerprint None have no reliable signature (the platform
-    is only takeable once the name is released, or the signal is the target
-    failing to resolve at all) and are skipped here - they can still be matched
-    by CNAME via match_cname.
-    """
-    for platform in PLATFORMS:
-        fingerprint = platform["body_fingerprint"]
-        if fingerprint and fingerprint in text:
-            return platform, fingerprint
-    return None, None
 
 
 def auto_confirmable(platform):

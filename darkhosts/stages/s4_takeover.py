@@ -135,6 +135,17 @@ def _load_host_dns(captures_path):
     return by_target
 
 
+# Statuses whose body is a transport-level artifact and says NOTHING about the
+# tenant slot. 405/501 is the server refusing the METHOD (stage 2 probes each
+# path with GET, POST and MODERN, and the non-GET attempts routinely draw an
+# nginx "405 Not Allowed"); 502/503/504 is a gateway that never reached whatever
+# is behind it. Either way no platform fingerprint matches, and _judge reads "no
+# match" as "a real app is serving this name" - a clean negative at HIGH
+# confidence on a name that may be wide open. That is a false negative in the
+# dangerous direction, so such a body is not evidence and must not be used as any.
+_UNUSABLE_STATUSES = frozenset((405, 501, 502, 503, 504))
+
+
 def _load_host_bodies(captures_path):
     """host -> a body stage 2 already captured FOR THAT HOST.
 
@@ -150,28 +161,38 @@ def _load_host_bodies(captures_path):
     unclaimed-slot page serves it for every path on that name, and a real app
     answering at all proves the slot is somebody's.
 
+    A host with only unusable captures (see _UNUSABLE_STATUSES) is omitted
+    entirely rather than answered with a body that cannot be read. _judge then
+    falls through to what it already does with no body - a live GET where the
+    mechanism is known true, review otherwise - instead of concluding "occupied".
+
     Only ever used for the resolving lane. A dark name's probe target is its
     CNAME target, which is not what these are keyed by.
     """
+    _NONE = (False, False, False)
     best, rank_seen = {}, {}
     for capture in read_jsonl(captures_path):
         host = (capture.get("host") or "").lower()
         body = capture.get("body_snippet")
         if not host or not body:
             continue
-        # METHOD first, path second. Stage 2 probes each path with GET, POST and
-        # MODERN, and the non-GET attempts routinely draw a transport-level
-        # refusal - nginx "405 Not Allowed" - that says nothing about the tenant
-        # slot. Taking the first body at "/" picked that 405 for 9 github.io
-        # names whose GET carried "There isn't a GitHub Pages site here", and
-        # scored them "slot occupied" at HIGH confidence on a platform whose
-        # claim_tenant_slot is True. GET is also the method _confirm_body uses,
-        # so this keeps the replacement faithful to the request it replaces.
-        rank = (capture.get("method") == "GET", capture.get("path") == "/")
-        if rank_seen.get(host, (False, False)) >= rank and host in best:
+        # USABILITY first, then method, then path. Stage 2 probes each path with
+        # GET, POST and MODERN, and the non-GET attempts routinely draw a
+        # transport-level refusal - nginx "405 Not Allowed" - that says nothing
+        # about the tenant slot. Taking the first body at "/" picked that 405 for
+        # 9 github.io names whose GET carried "There isn't a GitHub Pages site
+        # here", and scored them "slot occupied" at HIGH confidence on a platform
+        # whose claim_tenant_slot is True. Ranking by method alone still let a
+        # GET that drew a 503 outrank a POST that drew a real page, so usability
+        # has to sort above it. GET is also the method _confirm_body uses, so
+        # this keeps the replacement faithful to the request it replaces.
+        rank = (capture.get("http_status") not in _UNUSABLE_STATUSES,
+                capture.get("method") == "GET",
+                capture.get("path") == "/")
+        if rank_seen.get(host, _NONE) >= rank and host in best:
             continue
         best[host], rank_seen[host] = body, rank
-    return best
+    return {host: body for host, body in best.items() if rank_seen[host][0]}
 
 
 async def _confirm_body(client, host, contact, bucket, throttle=None):

@@ -4,7 +4,11 @@ from darkhosts import platforms
 import pytest
 
 from darkhosts.platforms import (PLATFORMS, auto_confirmable, body_matches,
-                                 match_body, match_cname)
+                                 match_cname)
+
+
+def _platform(name):
+    return next(p for p in PLATFORMS if p["platform"] == name)
 
 FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "http_bodies")
 
@@ -35,22 +39,19 @@ def test_match_cname_no_match_returns_none():
     assert match_cname("foo.example.com") is None
 
 
-def test_match_body_not_claimable_platform_says_the_custom_domain_lane_is_shut():
+def test_body_match_not_claimable_platform_says_the_custom_domain_lane_is_shut():
     """Was test_match_body_not_claimable_platform_reports_vulnerable_false. Same
     claim, now on the field that actually carries it: Fastly refuses a domain
     owned by another customer without a DNS challenge or a trusted certificate,
     which is a mechanism-A statement."""
-    platform, snippet = match_body("Fastly error: unknown domain, service not found")
-    assert platform is not None
-    assert platform["platform"] == "Fastly"
-    assert platform["claim_custom_domain"] is False
-    assert snippet in "Fastly error: unknown domain, service not found"
+    fastly = _platform("Fastly")
+    assert body_matches("Fastly error: unknown domain, service not found", fastly)
+    assert fastly["claim_custom_domain"] is False
 
 
-def test_match_body_no_match_returns_none_none():
-    platform, snippet = match_body("hello world")
-    assert platform is None
-    assert snippet is None
+def test_body_matches_is_false_for_a_page_no_platform_serves():
+    for platform in PLATFORMS:
+        assert body_matches("hello world", platform) is False, platform["platform"]
 
 
 def test_fixture_bodies_match_expected_platform_on_body_and_cname_lanes():
@@ -62,14 +63,16 @@ def test_fixture_bodies_match_expected_platform_on_body_and_cname_lanes():
     for filename, cname_target, expected_platform in cases:
         body = _read_fixture(filename)
 
-        body_platform, snippet = match_body(body)
-        assert body_platform is not None, filename
-        assert body_platform["platform"] == expected_platform, filename
-        assert snippet in body
-
         cname_platform = match_cname(cname_target)
         assert cname_platform is not None, filename
         assert cname_platform["platform"] == expected_platform, filename
+        # The judge's actual question: does the body confirm the platform the
+        # CNAME already named. NOT "which platform is this?" - the S3 fixture
+        # answers that ambiguously, because Google Cloud Storage speaks the same
+        # S3-compatible XML and its fingerprint `NoSuchBucket` is the <Code> in
+        # Amazon's own body. Under match_body, S3's earlier position in the file
+        # silently decided that tie; asking per-platform means nothing has to.
+        assert body_matches(body, cname_platform), filename
 
 
 def test_duckdns_is_unknown_on_the_tenant_slot_not_asserted_claimable():
@@ -179,22 +182,25 @@ def test_no_fingerprint_claims_a_generic_error_page(label):
     Apache 404 (it matched 108 Google Cloud Run pages) and Fury the Next.js
     default (57 live Vercel sites). Both are now null.
 
-    A fingerprint this generic is worse than none. match_body returns the FIRST
-    hit in file order, so it can shadow a correct entry further down, and the
-    judge reads the mismatch as "another platform is serving this name" - a
-    confident clean negative on a name that may be wide open.
+    A fingerprint this generic is worse than none. The judge asks about the one
+    platform the CNAME named, so a generic entry no longer shadows a correct one
+    further down the file - but it still answers YES for a page that proves
+    nothing, which turns a name that may be wide open into a confirmed finding,
+    and answers NO nowhere useful. Every entry is asked, because any of them
+    matching is the defect.
     """
-    platform, _snippet = match_body(DECOY_PAGES[label])
-    assert platform is None, (
-        f"{platform['platform']}'s body_fingerprint "
-        f"{platform['body_fingerprint']!r} matches a generic {label}")
+    body = DECOY_PAGES[label]
+    matched = [p for p in PLATFORMS if body_matches(body, p)]
+    assert not matched, "; ".join(
+        f"{p['platform']}'s body_fingerprint {p['body_fingerprint']!r} "
+        f"matches a generic {label}" for p in matched)
 
 
 def test_body_matches_cannot_be_shadowed_by_file_order():
     """The judge asks about ONE platform, so a generic entry elsewhere in the
     file cannot answer for it."""
-    vercel = next(e for e in PLATFORMS if e["platform"] == "Vercel")
-    pages = next(e for e in PLATFORMS if e["platform"] == "GitHub Pages")
+    vercel = _platform("Vercel")
+    pages = _platform("GitHub Pages")
     body = "The deployment could not be found on Vercel"
     assert body_matches(body, vercel) is True
     assert body_matches(body, pages) is False
