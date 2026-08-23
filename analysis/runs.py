@@ -600,13 +600,29 @@ def _drill_state_card_html(conn, snapshot, run_total):
     # ids"), and on the real census this was 1.9x on the delta arm's
     # MCP_AUTH_PROTECTED headline. `headline_count` stays `top_count` for
     # every other noun (already phrased as "targets").
+    #
+    # D86: `top_pct` (from drill_state_distribution) is ALWAYS a target-grain
+    # rate (n / sum(n) over `state`, one row per host:port) - D69 changed the
+    # subject of a "server" heading to a host-grain count but left this
+    # percentage untouched, so the rendered pair (host-grain count,
+    # target-grain rate) matched neither grain's own true rate. Whenever the
+    # noun is host-scoped, the percentage - and the denominator named beside
+    # it - must be host-scoped too: `heading_pct`/`heading_scope` below are
+    # always derived from the SAME query as `headline_count`, never `top_pct`.
     headline_count = top_count
+    heading_pct = top_pct
+    heading_scope = "everything it probed"
     grain_note = ""
     if "server" in noun:
         headline_count = conn.execute(
             "SELECT count(DISTINCT host) FROM state WHERE snapshot=? AND mcp_state=?",
             (snapshot, top_state),
         ).fetchone()[0]
+        host_total = conn.execute(
+            "SELECT count(DISTINCT host) FROM state WHERE snapshot=?", (snapshot,),
+        ).fetchone()[0]
+        heading_pct = f"{round(100 * headline_count / host_total, 1) if host_total else 0.0}%"
+        heading_scope = "every host it probed"
         if headline_count != top_count:
             grain_note = (
                 f" The heading counts {_n(headline_count)} distinct hosts (host grain) - "
@@ -614,8 +630,8 @@ def _drill_state_card_html(conn, snapshot, run_total):
                 "because one host can run MCP on more than one port."
             )
     heading = (
-        f"The {_e(snapshot)} run found {_n(headline_count)} {noun} — {top_pct} of "
-        "everything it probed"
+        f"The {_e(snapshot)} run found {_n(headline_count)} {noun} — {heading_pct} of "
+        f"{heading_scope}"
     )
 
     top_pct_float = round(100 * top_count / run_total, 1) if run_total else 0.0
@@ -770,6 +786,10 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
         loaded_arms=set(funnel._arm_run_counts(conn)),
         extra_allowed_patterns=(
             re.compile(r"— [\d.]+% of everything it probed"),
+            # D86: the host-grain heading's own single-run rate, over every
+            # distinct host this run probed - not a pooled rate, same
+            # exemption reasoning as the probe-target-grain pattern above.
+            re.compile(r"— [\d.]+% of every host it probed"),
             re.compile(r"against [\d.]+% in this one run"),
             re.compile(r"% of run"),
             re.compile(r'<td class="n">[\d.]+%</td>'),

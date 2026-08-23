@@ -976,10 +976,21 @@ def test_drill_heading_server_noun_counts_distinct_hosts_not_probe_targets(conn)
     assert printed == host_count
     assert printed != target_count
 
-    # The percentage stays at the probe-target (state) grain the run header
-    # above the card and the partition table below it both use.
-    expected_pct = round(100 * target_count / run_total, 1)
-    assert f"{expected_pct}% of everything it probed" in heading
+    # D86: the percentage must be at the SAME grain as the count it sits
+    # beside - host grain here, since the heading's own count (3) is
+    # count(DISTINCT host), not the probe-target/state-grain count (6) the
+    # run header above the card and the partition table below it use. Before
+    # D86, this line printed the run's target-grain rate (6/7 = 85.7%) next
+    # to a host-grain count of 3, a pair consistent with neither reading.
+    host_total = 4  # 3 open hosts + the 1 NOT_MCP_UNVERIFIED host
+    expected_pct = round(100 * host_count / host_total, 1)
+    assert f"{expected_pct}% of every host it probed" in heading
+    # And run_total/target_count (the OTHER, target-grain pair) must not
+    # appear as this heading's own percentage - proving the fix didn't just
+    # relabel the old target-grain number.
+    stale_pct = round(100 * target_count / run_total, 1)
+    assert stale_pct != expected_pct
+    assert f"{stale_pct}% of everything it probed" not in heading
 
     # The mismatch between the two grains is named on the page, next to the
     # numbers, not left for a reader to notice on their own.
@@ -997,6 +1008,96 @@ def test_drill_heading_server_noun_coincides_with_host_count_when_no_multi_port_
     body = runs.render_drilldown_body(conn, "analysis_snapshot_2")
     assert "open MCP servers" in body
     assert "host grain" not in body
+
+
+# --- D86: the drill heading's count and percentage must share one grain -----
+
+_DRILL_HEADING_RE = re.compile(
+    r"The ([\w.+-]+) run found ([\d,]+) ([\w ]+) — ([\d.]+)% of (everything|every host) it probed"
+)
+
+
+def _heading_state(conn, snapshot):
+    return conn.execute(
+        "SELECT mcp_state, count(*) AS n FROM state WHERE snapshot=? "
+        "GROUP BY mcp_state ORDER BY n DESC, mcp_state LIMIT 1",
+        (snapshot,),
+    ).fetchone()[0]
+
+
+def test_drill_heading_count_and_percentage_share_one_grain_for_every_loaded_snapshot(conn):
+    # D86: D69 rewrote a "servers" heading's COUNT to host grain but left the
+    # PERCENTAGE beside it at target (probe-target) grain - the two numbers
+    # in one clause read as neither reading's own true rate. This re-derives
+    # both grains independently from the DB for every loaded snapshot's own
+    # dominant state and checks the printed pair against EACH OTHER (the
+    # count implies a grain; the percentage must be that grain's own rate),
+    # never against a hardcoded constant - so it can't be satisfied by
+    # picking one fixture's coincidental numbers.
+    for snapshot, in conn.execute("SELECT DISTINCT snapshot FROM state").fetchall():
+        top_state = _heading_state(conn, snapshot)
+        body = runs.render_drilldown_body(conn, snapshot)
+        heading = re.search(r"<h3>(.*?)</h3>", body).group(1)
+        match = _DRILL_HEADING_RE.search(heading)
+        assert match, heading
+        printed_run, printed_count, _noun, printed_pct, scope = match.groups()
+        assert printed_run == snapshot
+        printed_count = int(printed_count.replace(",", ""))
+        printed_pct = float(printed_pct)
+
+        if scope == "every host":
+            count, total = conn.execute(
+                "SELECT count(DISTINCT CASE WHEN mcp_state=? THEN host END), "
+                "count(DISTINCT host) FROM state WHERE snapshot=?",
+                (top_state, snapshot),
+            ).fetchone()
+        else:
+            count, total = conn.execute(
+                "SELECT sum(CASE WHEN mcp_state=? THEN 1 ELSE 0 END), count(*) "
+                "FROM state WHERE snapshot=?",
+                (top_state, snapshot),
+            ).fetchone()
+        assert printed_count == count, (snapshot, scope)
+        assert printed_pct == (round(100 * count / total, 1) if total else 0.0), (snapshot, scope)
+
+
+def test_drill_route_reproduces_the_reported_d86_defect_shape_and_no_longer_shows_it(tmp_path):
+    # The exact shape D86 was filed against: a "servers" noun (host-grain
+    # count) whose fixture reproduces D69's own multi-port-host setup, hit
+    # over real HTTP. Before the fix this printed a target-grain percentage
+    # (6/7 = 85.7%) beside the host-grain count (3) - consistent with
+    # neither reading. Now it must print the host-grain rate (3/4 = 75.0%),
+    # and the stale target-grain number must not appear as this clause's own
+    # percentage.
+    db_path = str(tmp_path / "census_d86.sqlite")
+    load.load_snapshot(FIXTURE_A, db_path)
+    conn = sqlite3.connect(db_path)
+    rows = [
+        (f"d86-host-{h}.example:{p}", f"d86-host-{h}.example", p,
+         "censys+shodan", "analysis_snapshot_d86", "MCP_OPEN")
+        for h in (1, 2, 3) for p in (443, 8443)
+    ] + [
+        ("d86-not.example:443", "d86-not.example", 443,
+         "censys+shodan", "analysis_snapshot_d86", "NOT_MCP_UNVERIFIED"),
+    ]
+    conn.executemany(
+        "INSERT INTO state (target_id, host, port, arm, snapshot, mcp_state) "
+        "VALUES (?,?,?,?,?,?)",
+        rows,
+    )
+    conn.commit()
+    conn.close()
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill?snapshot=analysis_snapshot_d86")
+        assert status == 200
+        heading = re.search(r"<h3>(.*?)</h3>", body).group(1)
+        assert "found 3 open MCP servers — 75.0% of every host it probed" in heading
+        assert "85.7%" not in heading
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_drill_route_server_headline_counts_hosts_over_http(db_path):
