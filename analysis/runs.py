@@ -515,13 +515,21 @@ def _source_breakdown_sql(snapshot, state):
     question it's attached to can't be answered by re-running it. `seed`
     carries each target's own source list (D01); this joins it back to
     `state` (same snapshot, same winning `mcp_state`) and fans it out with
-    the identical `json_each(sources)` + family-prefix expression
-    `derive._FAMILY_EXPR` already uses for the per-target evidence-tier
-    breakdown, so a source name is a real column in the result set."""
+    `json_each(sources)`, so a source name is a real column in the result
+    set.
+
+    D105: this used to group by `derive._FAMILY_EXPR` (the part of
+    `sources[].source` before its first ':'), which is a FAMILY name, not a
+    source name - the registry arm's eight real sources (registry:official,
+    registry:pulsemcp, ...) all collapse to one row, 'registry', while the
+    question right next to this SQL says "the 8 sources". The question's
+    own count comes from `provenance` rows keyed by the FULL source string
+    (`_source_count_rows` in load.py), so the breakdown must group by that
+    same full string to be answerable by re-running it."""
     lit_snapshot = derivations._sql_literal(snapshot)
     lit_state = derivations._sql_literal(state)
     return (
-        f"SELECT {derive._FAMILY_EXPR} AS source, count(*) AS targets "
+        "SELECT json_extract(s.value,'$.source') AS source, count(*) AS targets "
         "FROM state st JOIN seed sd "
         "ON sd.target_id = st.target_id AND sd.snapshot = st.snapshot, "
         "json_each(sd.sources) s "

@@ -1,0 +1,24 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D105 multi-source-one-family snapshot",
+  "seed": {
+    "source_counts": {
+      "registry:official": 1,
+      "registry:pulsemcp": 1
+    },
+    "sources": [
+      "registry:official",
+      "registry:pulsemcp"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d105_multi_source",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-20",
+  "why": "D105 regression fixture - two real registry sources sharing one family prefix, so a per-family breakdown collapses them and a per-source one does not."
+}

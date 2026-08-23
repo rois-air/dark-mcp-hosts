@@ -337,7 +337,7 @@ def test_drill_source_followup_is_seeded_with_a_query_that_actually_has_a_source
     # (drill_state_distribution: state/targets/pct/meaning) - no source
     # column at all, so the question it names can't be answered by
     # re-running it. analysis_snapshot_2's top state (MCP_OPEN) is fed by
-    # exactly one source family, 'registry'.
+    # exactly one real source, 'registry:official'.
     from urllib.parse import unquote_plus
 
     srv = _running_server(db_path)
@@ -353,7 +353,43 @@ def test_drill_source_followup_is_seeded_with_a_query_that_actually_has_a_source
     seeded_sql = unquote_plus(match.group(1))
     result = sql.run_sql(seeded_sql, db_path=db_path)
     assert "source" in result.columns
-    assert list(result.rows) == [("registry", 1)]
+    assert list(result.rows) == [("registry:official", 1)]
+
+
+def test_drill_source_followup_names_n_distinct_sources_not_families(tmp_path):
+    # D105: the previous SQL grouped by `derive._FAMILY_EXPR` (the part of
+    # `sources[].source` before its first ':'), so a snapshot whose sources
+    # are all "registry:*" collapsed to one row ('registry') even though the
+    # question above the link, seeded from the `provenance` source_count
+    # rows, says "the 2 sources". This fixture has two real sources sharing
+    # one family (registry:official, registry:pulsemcp), both feeding the
+    # top state - the link's own SQL must return both, by full name, not one
+    # collapsed family row.
+    fixture = os.path.join(HERE, "fixtures", "analysis_snapshot_d105_multi_source")
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(fixture, db_path)
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill?snapshot=analysis_snapshot_d105_multi_source")
+        assert status == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    match = re.search(
+        r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which of the (\d+) sources? feeding', body
+    )
+    assert match, "the drill source followup link is missing"
+    from urllib.parse import unquote_plus
+
+    seeded_sql = unquote_plus(match.group(1))
+    n = int(match.group(2))
+    assert n == 2
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "source" in result.columns
+    assert len(result.rows) == n
+    assert {row[0] for row in result.rows} == {"registry:official", "registry:pulsemcp"}
 
 
 # --- server wiring -------------------------------------------------------------

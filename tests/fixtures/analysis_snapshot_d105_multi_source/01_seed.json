@@ -1,0 +1,40 @@
+[
+  {
+    "aliases": [],
+    "authority": "d105a.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d105a.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "d105b.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: pulsemcp",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:pulsemcp"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d105b.example:443"
+  }
+]
