@@ -556,7 +556,15 @@ def _further_states_details_html(conn, snapshot, top_n):
     """The remaining states a drilldown's top-N table collapses into one
     'N further states' row, made individually reachable in a <details> -
     D45: seven states (937 targets on the real registry-arm run) were
-    otherwise unreachable anywhere on the dashboard."""
+    otherwise unreachable anywhere on the dashboard.
+
+    D89: this used to render three headers (State/Targets/% of run) with the
+    meaning folded back into the State cell as `<code>` + a `.gloss` span -
+    verbatim the shape D60 removed from the PARENT partition table this
+    <details> continues, which now has its own Meaning column and renders
+    the state cell as plain `class="mono"` (no inline gloss). Matched here:
+    same four headers, same `class="mono"` state cell, meaning in its own
+    column."""
     rows = conn.execute(
         "SELECT mcp_state, count(*) AS n FROM state WHERE snapshot=? "
         "GROUP BY mcp_state ORDER BY n DESC, mcp_state",
@@ -567,15 +575,17 @@ def _further_states_details_html(conn, snapshot, top_n):
         return ""
     total = sum(n for _state, n in rows)
     body_rows = "".join(
-        f"<tr><td>{cards.first_use_gloss(state, derive.STATE_GLOSS, set())}</td>"
+        f'<tr><td class="mono">{_e(state)}</td>'
         f'<td class="n">{_n(n)}</td>'
-        f'<td class="n">{round(100 * n / total, 1) if total else 0.0}%</td></tr>'
+        f'<td class="n">{round(100 * n / total, 1) if total else 0.0}%</td>'
+        f"<td>{_e(derive.STATE_GLOSS.get(state, ''))}</td></tr>"
         for state, n in rest
     )
     return (
         f"<details><summary>show all {len(rest)} further states</summary>"
         '<table><thead><tr><th>State</th><th class="n">Targets</th>'
-        f'<th class="n">% of run</th></tr></thead><tbody>{body_rows}</tbody></table>'
+        '<th class="n">% of run</th><th>Meaning</th></tr></thead>'
+        f"<tbody>{body_rows}</tbody></table>"
         "</details>"
     )
 

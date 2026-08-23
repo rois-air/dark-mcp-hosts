@@ -1403,3 +1403,56 @@ def test_drill_route_server_headline_counts_hosts_over_http(db_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def _further_states_table_html(body):
+    # The "N further states" <details> table sits after the parent partition
+    # table, inside a <details> whose <summary> names it - located by that
+    # text rather than by position, so it can't accidentally grab the
+    # parent table instead.
+    marker = re.search(r"<summary>show all \d+ further states</summary>", body)
+    assert marker, "no 'further states' details block rendered"
+    table_start = body.index("<table>", marker.end())
+    table_end = body.index("</table>", table_start) + len("</table>")
+    return body[table_start:table_end]
+
+
+def test_drill_expansion_table_matches_parent_partition_table_shape_over_http(db_path):
+    # D89: the parent partition table (D60) has four headers -
+    # State / Targets / % of run / Meaning - and renders its state cell as
+    # plain `class="mono"` text. The <details> table holding the SAME
+    # partition's remaining rows used to keep the pre-D60 three-header shape,
+    # with the meaning folded back into the state cell as `<code>` + a
+    # `.gloss` span. Both tables are read from the SAME response so neither
+    # side can be hardcoded.
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill?snapshot=analysis_snapshot")
+        parent = _drill_state_table_html(body, "analysis_snapshot")
+        expansion = _further_states_table_html(body)
+
+        parent_thead = re.search(r"<thead>(.*?)</thead>", parent, re.DOTALL).group(1)
+        parent_headers = re.findall(r"<th[^>]*>(.*?)</th>", parent_thead)
+        expansion_thead = re.search(r"<thead>(.*?)</thead>", expansion, re.DOTALL).group(1)
+        expansion_headers = re.findall(r"<th[^>]*>(.*?)</th>", expansion_thead)
+        assert expansion_headers == parent_headers == ["State", "Targets", "% of run", "Meaning"]
+
+        parent_tbody = re.search(r"<tbody>(.*?)</tbody>", parent, re.DOTALL).group(1)
+        parent_rows = re.findall(r"<tr>(.*?)</tr>", parent_tbody, re.DOTALL)
+        expansion_tbody = re.search(r"<tbody>(.*?)</tbody>", expansion, re.DOTALL).group(1)
+        expansion_rows = re.findall(r"<tr>(.*?)</tr>", expansion_tbody, re.DOTALL)
+        assert parent_rows and expansion_rows
+        parent_cell_counts = {len(re.findall(r"<td[^>]*>", row)) for row in parent_rows}
+        expansion_cell_counts = {len(re.findall(r"<td[^>]*>", row)) for row in expansion_rows}
+        assert parent_cell_counts == expansion_cell_counts == {4}
+
+        # Same enum markup: the state cell is a bare `class="mono"` <td>,
+        # never a `<code>` + `.gloss` span like the pre-D89 shape.
+        for row in expansion_rows:
+            first_td = re.search(r"<td[^>]*>(.*?)</td>", row, re.DOTALL)
+            assert 'class="mono"' in row.split("</td>")[0]
+            assert "<code>" not in first_td.group(1)
+            assert "gloss" not in first_td.group(1)
+    finally:
+        srv.shutdown()
+        srv.server_close()
