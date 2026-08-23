@@ -581,11 +581,15 @@ def _checked_at_caveat(conn):
      unstamped) = conn.execute(CHECKED_AT_COVERAGE_SQL).fetchone()
     if present == total:
         return ""
+    bucket_count = sum(
+        1 for n in (not_dark_blank, never_checked_blank, ip_na_blank, unstamped) if n
+    )
+    number_word = ("zero", "one", "two", "three", "four")[bucket_count]
     parts = [
         f"<b>Checked is blank for {total - present:,} of {total:,} rows, "
         "counted across the whole census and not scoped to the filter above, "
-        "for up to three different reasons - matching the Takeover column's "
-        "own states.</b>"
+        f"for up to {number_word} different reasons - matching the Takeover "
+        "column's own states.</b>"
     ]
     if not_dark_blank:
         parts.append(

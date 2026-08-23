@@ -751,6 +751,49 @@ def test_targets_caveats_state_their_scope_and_dont_contradict_the_kind_filter(t
         srv.server_close()
 
 
+def test_checked_caveat_number_word_matches_the_bucket_count_over_http(tmp_path):
+    # D73: the caveat's opening sentence used to hardcode "three different
+    # reasons" no matter how many of the four Takeover-column buckets it
+    # then went on to enumerate. FIXTURE_DIR here has exactly two non-zero
+    # buckets (not_dark, unstamped) at host-row grain - if the word were
+    # still hardcoded this would render "three" and list only two, which is
+    # exactly today's-bytes defect the story names.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets")
+        assert status == 200
+        assert "for up to two different reasons" in body
+        assert "for up to three different reasons" not in body
+        # both buckets it names must actually be present in the same body
+        assert "were never in scope for a stage-4 verdict" in body
+        assert "DO carry a stage-4 verdict" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_checked_caveat_number_word_rises_to_three_with_a_third_bucket_over_http(tmp_path):
+    # Same route, a combined census with three non-zero buckets (not_dark,
+    # never_checked, ip_na) - proves the word tracks the DB rather than
+    # being pinned to whichever fixture the D73 fix was eyeballed against.
+    db_path = _db_with(
+        tmp_path,
+        os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry"),
+        os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"),
+        os.path.join(HERE, "fixtures", "analysis_snapshot_d09"),
+        os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra"),
+    )
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets")
+        assert status == 200
+        assert "for up to three different reasons" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_do_get_and_do_post_wrap_their_entire_body_in_a_try_except():
     # Structural guard, mirroring this project's other AST-based source
     # checks (test_detection_only, test_no_network_at_import): do_GET and
