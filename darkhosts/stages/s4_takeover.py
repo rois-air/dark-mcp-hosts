@@ -775,7 +775,10 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
                     verdicts.append({
                         "target_id": target_id, "host": None,
                         "resolution_status": "DEAD_A_RECORD",
-                        "rdap_status": rdap.INCONCLUSIVE,
+                        # No dark name to judge, so no registry was asked -
+                        # NOT_ASKED, never INCONCLUSIVE (that means asked and
+                        # unclear). See T27/rdap.NOT_ASKED.
+                        "rdap_status": rdap.NOT_ASKED,
                         "judged_host": None, "provenance": None,
                         "checked_at": _now(), "verdict": dict(_REVIEW_VERDICT)})
         finally:

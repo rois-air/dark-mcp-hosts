@@ -28,12 +28,13 @@ def _capture(ip, port, host, observed_at):
     }
 
 
-def _verdict(host, port, status, takeoverable, method="NONE", platform=None, confidence="low"):
+def _verdict(host, port, status, takeoverable, method="NONE", platform=None,
+             confidence="low", rdap_status="INCONCLUSIVE"):
     return {
         "target_id": f"{host}:{port}", "host": host,
         "resolution_status": status,
         "judged_host": host,
-        "rdap_status": "INCONCLUSIVE",
+        "rdap_status": rdap_status,
         "verdict": {
             "takeoverable": takeoverable, "method": method,
             "platform": platform, "confidence": confidence, "review": False,
@@ -193,6 +194,23 @@ def test_dark_takeoverable_candidates_sort_first(tmp_path):
     first = on_disk["candidates"][0]
     assert first["target"] == "ghost.example.com:443"
     assert first["verdict"]["takeoverable"] is True
+
+
+def test_rdap_status_survives_into_json_and_csv_not_collapsed_to_inconclusive(tmp_path):
+    state = [_state("dead.example.com", 443, "DEAD_A_RECORD")]
+    verdicts = [_verdict("dead.example.com", 443, "DEAD_A_RECORD", False,
+                          rdap_status="NOT_ASKED")]
+    paths = _setup(tmp_path, state, verdicts=verdicts)
+    output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    on_disk = read_stage(str(output_path))
+    candidate = next(c for c in on_disk["candidates"] if c["target"] == "dead.example.com:443")
+    assert candidate["rdap_status"] == "NOT_ASKED"
+
+    with open(csv_path, newline="") as f:
+        rows = list(csv.DictReader(f))
+    row = next(r for r in rows if r["target"] == "dead.example.com:443")
+    assert row["rdap_status"] == "NOT_ASKED"
 
 
 def test_ip_column_comes_from_seed_connect_ips(tmp_path):

@@ -1,5 +1,6 @@
 import json
 
+from darkhosts import rdap
 from darkhosts.stages import s4_takeover
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
@@ -131,9 +132,13 @@ def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
     client = FakeClient({})
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
-    v = next(r for r in verdicts if r["target_id"] == "dead.example4.zzz:443")["verdict"]
-    assert v == {"takeoverable": False, "method": "NONE", "platform": None,
+    row = next(r for r in verdicts if r["target_id"] == "dead.example4.zzz:443")
+    assert row["verdict"] == {"takeoverable": False, "method": "NONE", "platform": None,
                  "confidence": "low", "review": True, "rdap_lifecycle": None}
+    # No dark host to judge on this target, so no registry was asked - the row
+    # must say NOT_ASKED, never INCONCLUSIVE (which means asked and unclear).
+    assert row["rdap_status"] == rdap.NOT_ASKED
+    assert client.calls == []
 
 
 def test_alive_and_inconclusive_targets_are_excluded_and_no_extra_gets(tmp_path):

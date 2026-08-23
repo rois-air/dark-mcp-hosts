@@ -3007,3 +3007,92 @@ Detection-only footprint unchanged: no new hosts/paths, throttle/contact-UA unto
 at most one extra connection per target; grepped for register/claim/purchase/provision
 verbs — none found; no scratchpad/tmp paths vendored. git status clean after review.
 Set passes:true for T26 in prd.json.
+
+---
+
+## T27 - Stage 4: a hardcoded INCONCLUSIVE that means "we never asked" (69% of the review queue)
+
+### Verification plan (one sentence per acceptance criterion)
+- Target-level host=None row: build a DEAD_A_RECORD target with no dark host,
+  run stage 4, assert its `rdap_status` is the new not-asked value and not
+  INCONCLUSIVE.
+- lookup() never emits it: exercise `rdap.lookup()` across every branch it can
+  take (found/registered, no-RDAP-for-TLD, bad status, request exception,
+  bootstrap-fetch failure) and assert the new value never appears among the
+  results.
+- Genuine failed lookup still reads INCONCLUSIVE: covered by the pre-existing
+  RDAP tests (404/200/500/exception), none of which change behaviour.
+- Stage 6 survival: run stage 6 over a verdict record carrying the new status
+  and assert it appears verbatim in both the JSON candidate and the CSV row,
+  not collapsed into INCONCLUSIVE or blank.
+
+### What was implemented
+- `darkhosts/rdap.py` — added `NOT_ASKED = "NOT_ASKED"`, a fourth status
+  distinct from the existing `NOT_APPLICABLE` (which already meant "asking
+  would be uninformative" for a resolving name). `NOT_ASKED` means the
+  opposite: asking would have been informative, but the caller never had a
+  name to ask about. Nothing in `lookup()` itself changed — every one of its
+  return sites already only ever answers REGISTERED/UNREGISTERED/INCONCLUSIVE,
+  so the new value is unreachable from it by construction, not by a new guard.
+- `darkhosts/stages/s4_takeover.py` — the target-level stub row (`run()`,
+  the `if not dark and status_by_target.get(target_id) == "DEAD_A_RECORD"`
+  branch, one row per target with no dark host to judge) now records
+  `rdap.NOT_ASKED` instead of the literal `rdap.INCONCLUSIVE`. This is the
+  only call site that constructs this row and the only place that literal
+  existed; `_REVIEW_VERDICT`'s own comment ("No name was judged, so no
+  registry was asked") already said what the field now actually claims.
+- `darkhosts/stages/s6_output.py` — audited every consumer of `rdap_status`.
+  `DARK_STATUSES` (s6_output.py:136, `{"NO_DNS", "DEAD_A_RECORD",
+  "DANGLING_CNAME", "INCONCLUSIVE"}`) is a same-named-but-unrelated set: it is
+  compared against `candidate["resolution_status"]` (stage 3's per-target
+  status, kept for one release per T12), never against `rdap_status` — grepped
+  s6_output.py and confirmed `rdap_status` was not read anywhere in it at all
+  before this story, meaning it never reached the JSON/CSV output in the first
+  place (a real, separate gap the acceptance criteria call out). Fixed that:
+  `_build_candidate` now carries `"rdap_status": rep.get("rdap_status") if rep
+  else None` (the representative verdict row's own field, same pattern as
+  `judged_host`), and `CSV_FIELDS`/`_csv_row` gained an `rdap_status` column
+  reading `candidate.get("rdap_status")`. Nothing about `DARK_STATUSES` needed
+  to change — it never touched this field.
+- Tests: `tests/test_rdap.py::test_lookup_never_returns_not_asked_across_every_branch`
+  (found/registered/no-RDAP-for-TLD/bad-status/request-exception/bootstrap-
+  fetch-failure, collected and asserted `rdap.NOT_ASKED not in outcomes.values()`);
+  `tests/test_s4_takeover.py::test_dead_a_record_with_no_fingerprint_is_flagged_for_review`
+  extended to assert `row["rdap_status"] == rdap.NOT_ASKED` and `client.calls == []`
+  (no request was made) alongside its existing verdict-dict assertion;
+  `tests/test_s6_output.py::test_rdap_status_survives_into_json_and_csv_not_collapsed_to_inconclusive`
+  (a verdict record carrying `rdap_status="NOT_ASKED"`, asserted present
+  verbatim in both `candidates.json` and `candidates.csv`).
+
+### Files changed
+Modified: darkhosts/rdap.py (added NOT_ASKED constant), darkhosts/stages/s4_takeover.py
+(stub row now records NOT_ASKED), darkhosts/stages/s6_output.py (rdap_status now
+flows into the candidate JSON and the CSV column), tests/test_rdap.py,
+tests/test_s4_takeover.py, tests/test_s6_output.py.
+
+### Learnings
+- `rdap.NOT_APPLICABLE` already existed and reads almost identically in
+  isolation ("asked" vs "not asked") but encodes a different fact — a
+  resolving name where a lookup would tell us nothing new, decided by the
+  CALLER before ever considering asking. `NOT_ASKED` is the true "we skipped
+  it" case: no name was even in hand to ask about. Conflating the two would
+  have erased exactly the distinction T27 exists to draw, so a genuinely new
+  constant was the right call over reusing NOT_APPLICABLE.
+- The story's requirement to "audit every consumer of rdap_status, notably
+  s6_output.DARK_STATUSES" turned out to point at a same-named-string false
+  trail (that set is about `resolution_status`) but also surfaced a real,
+  separate defect while auditing: stage 6 never read `rdap_status` off a
+  verdict record AT ALL before this change, so the field was silently dropped
+  between 04_verdicts.json and the final output regardless of its value. The
+  acceptance criteria required it to survive into stage 6's output, which
+  meant wiring it through, not just auditing an unrelated set.
+- Verified end-to-end via `python -m darkhosts --contact you@example.org
+  --dry-run` (writes to `config.DRYRUN_DIR`, `dryrun/candidates.csv`, not the
+  real `out/` or `data/` — those are stale from an earlier unrelated
+  real run sitting in the working tree and untouched by dry-run, confirmed by
+  reading cli.py's dry-run redirection): the CSV header now carries an
+  `rdap_status` column.
+- `python -m pytest -q -W error::RuntimeWarning`: 467 passed, 4 skipped, fully
+  offline.
+
+READY_FOR_VERIFICATION: T27

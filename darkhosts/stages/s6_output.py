@@ -39,7 +39,7 @@ CSV_FIELDS = [
     # read by nothing. The CSV is the file a human opens, so a row flagged for
     # review that never appears in it has been recorded, not surfaced - and a
     # domain in redemption is time-limited by definition.
-    "verdict_review", "rdap_pending_release", "rdap_pending_release_reasons",
+    "verdict_review", "rdap_status", "rdap_pending_release", "rdap_pending_release_reasons",
     # Cross-stage guard (see _contradictions): a row here means two stages
     # made claims that cannot both be true. Empty on a healthy run.
     "contradictions",
@@ -183,6 +183,12 @@ def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, no
         "sources": (seed_record or {}).get("sources", []),
         "verdict": rep["verdict"] if rep else None,
         "judged_host": rep.get("judged_host") if rep else None,
+        # Whether (and how) stage 4 asked a registry about this target's
+        # representative row - REGISTERED/UNREGISTERED/INCONCLUSIVE mean it
+        # asked; NOT_APPLICABLE/NOT_ASKED mean it didn't and say why not. Kept
+        # as its own field rather than folded into `verdict` since it is a
+        # property of the LOOKUP, not of the takeover judgement.
+        "rdap_status": rep.get("rdap_status") if rep else None,
         "takeover_verdicts": [
             {"host": vr.get("judged_host"), "verdict": vr["verdict"]}
             for vr in verdict_recs if vr["verdict"]["takeoverable"]
@@ -216,6 +222,7 @@ def _csv_row(candidate):
         "verdict_platform": verdict.get("platform", ""),
         "verdict_confidence": verdict.get("confidence", ""),
         "verdict_review": verdict.get("review", ""),
+        "rdap_status": candidate.get("rdap_status") or "",
         "rdap_pending_release": (verdict.get("rdap_lifecycle") or {}).get(
             "pending_release", ""),
         "rdap_pending_release_reasons": ";".join(

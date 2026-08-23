@@ -30,6 +30,13 @@ INCONCLUSIVE = "INCONCLUSIVE"
 # is a guaranteed REGISTERED carrying no information. Recording that as
 # INCONCLUSIVE would misreport a choice as a failure.
 NOT_APPLICABLE = "NOT_APPLICABLE"
+# Distinct from NOT_APPLICABLE: that one means "a registry answer would carry
+# no information" (the name resolves). This one means the opposite - a lookup
+# would have been informative, but stage 4 never had a name to ask about (the
+# DEAD_A_RECORD target-level stub row: no dark host, nothing was judged).
+# NEVER returned by lookup() itself - it is only assigned by a caller that
+# skipped calling it, never a possible outcome of actually calling it. See T27.
+NOT_ASKED = "NOT_ASKED"
 
 BOOTSTRAP_URL = "https://data.iana.org/rdap/dns.json"
 

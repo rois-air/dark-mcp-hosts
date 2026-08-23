@@ -96,6 +96,39 @@ def test_network_error_is_inconclusive_never_unregistered():
     assert asyncio.run(_run()) == rdap.INCONCLUSIVE
 
 
+def test_lookup_never_returns_not_asked_across_every_branch():
+    """NOT_ASKED is a caller-only status (T27): lookup() actually asks a
+    registry (or DNS) on every branch it can take, so it must never be the
+    thing that comes back - only INCONCLUSIVE means "asked, no usable answer".
+    """
+    outcomes = {
+        "found": _lookup("example.com", [FakeResponse(404)])[0],
+        "registered": _lookup("example.com", [FakeResponse(200, {"handle": "X"})])[0],
+        "no_rdap_for_tld": _lookup("example.io", [], bootstrap={"services": []})[0],
+        "bad_status": _lookup("example.com", [FakeResponse(500)])[0],
+    }
+
+    class BoomClient:
+        async def get(self, url, headers=None):
+            raise ConnectionError("boom")
+
+    async def _boom():
+        return await rdap.lookup(
+            "example.com", BoomClient(), CONTACT, bootstrap=BOOTSTRAP, bucket=NoThrottle()
+        )
+
+    outcomes["request_exception"] = asyncio.run(_boom())
+
+    async def _no_bootstrap():
+        return await rdap.lookup(
+            "example.com", BoomClient(), CONTACT, bootstrap=None, bucket=NoThrottle()
+        )
+
+    outcomes["bootstrap_fetch_failure"] = asyncio.run(_no_bootstrap())
+
+    assert rdap.NOT_ASKED not in outcomes.values()
+
+
 def test_missing_bootstrap_is_fetched_via_injected_client():
     class BootstrapClient:
         def __init__(self):
