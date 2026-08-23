@@ -182,13 +182,18 @@ def dark_narrow_composition(conn):
 # D72: the takeoverable rung's own per-run composition has no WHERE clause
 # of its own - its population is a HOST list (the watcher's dark rows, or
 # this snapshot's own judged-verdict hosts), not a column predicate on
-# inventory_derived - so it is built with a parametrised `host IN (...)`
-# instead of a named SQL constant. Shape shown here for the collapsed
-# <details> query panel, since the real statement's parameter list can't be
-# inlined there without exposing real hostnames.
+# inventory_derived - so the real statement passed to `conn.execute` binds
+# that host list as parameters (`_host_scoped_composition` below) rather
+# than naming a single SQL constant.
+# D112: the query panel used to show that shape with the host list replaced
+# by an angle-bracketed prose token, which is neither valid SQL nor a value
+# a reader can run. Fixed by nesting `derivations.JUDGED_TAKEOVERABLE_HOSTS_SQL`
+# - the same population the fallback branch (`_fallback_coverage_stage_html`)
+# actually binds - as a subquery: runnable as-is, and it inlines no hostname.
 HOST_SCOPED_COMPOSITION_SQL_SHAPE = (
     "SELECT snapshot, arm, count(*) FROM inventory_derived "
-    "WHERE host IN (<this rung's own hostnames>) GROUP BY snapshot, arm ORDER BY snapshot"
+    f"WHERE host IN ({derivations.JUDGED_TAKEOVERABLE_HOSTS_SQL}) "
+    "GROUP BY snapshot, arm ORDER BY snapshot"
 )
 
 
