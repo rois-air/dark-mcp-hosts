@@ -32,7 +32,7 @@ import httpx
 
 from .. import config, rdap
 from ..adapters import AWS_GENERIC_SUFFIXES, is_ephemeral_tunnel, provider_owned_suffix
-from ..platforms import auto_confirmable, body_matches, match_cname
+from ..platforms import auto_confirmable, body_matches, match_cname, mechanism_value
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import RegistryThrottle, TokenBucket, make_resolver, warn_if_no_nxdomain
 from .s3_classify import host_dark_reason, is_ip_literal, target_id_for_capture
@@ -265,6 +265,13 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
     final_target = cname_chain[-1] if cname_chain else host
     cname_platform = match_cname(final_target) if final_target else None
 
+    def mech(name):
+        # Per-NAME, not per-platform. A mechanism is normally a property of the
+        # platform, but Heroku's is false everywhere EXCEPT predictable-URL
+        # Review Apps - see platforms.mechanism_value.
+        return mechanism_value(cname_platform, name, host)
+
+
     # WHICH of platforms.json's two mechanisms a resolving name is exposed to is
     # decided by HOW it reached the platform, not by the platform alone:
     #   reached by CNAME     -> the attacker has to make the platform serve
@@ -334,7 +341,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # with no request. The probe is the same single GET whichever mechanism
         # applies, so buying back the coverage costs nothing.
         mech_live = confirmable and any(
-            cname_platform[m] is True for m in _mechanisms(cname_chain, cname_platform))
+            mech(m) is True for m in _mechanisms(cname_chain, cname_platform))
         # That gate exists to avoid SPENDING a request on a platform whose
         # mechanism nobody has established. A body stage 2 already captured for
         # this exact name costs nothing, so the reasoning does not reach it -
@@ -374,8 +381,8 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             # could not be found", for every one of them. 128 live claimed sites,
             # Notion's and X's developer docs among them, were published as
             # takeoverable at HIGH confidence.
-            if cname_platform[mechanism] is False and not any(
-                    cname_platform[m] is True for m in _mechanisms(cname_chain, cname_platform)):
+            if mech(mechanism) is False and not any(
+                    mech(m) is True for m in _mechanisms(cname_chain, cname_platform)):
                 # Every mechanism that could apply here is documented as
                 # prevented (see claim_evidence). That is a clean negative, not
                 # a question. Deliberately NOT symmetric with the probe gate
@@ -422,7 +429,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                         "confidence": "high",
                         "review": True,
                     }, rdap_status
-                if any(cname_platform[m] is True
+                if any(mech(m) is True
                        for m in _mechanisms(cname_chain, cname_platform)):
                     return {
                         "takeoverable": True,
@@ -481,7 +488,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # dark name on a platform nobody has researched came back as a confident
         # negative. Only unknowns are promoted: a documented-false mechanism is
         # still a clean negative, and not_claimable entries are label-only.
-        unresolved = any(cname_platform[m] is None
+        unresolved = any(mech(m) is None
                          for m in _mechanisms(cname_chain, cname_platform))
         takeoverable = auto_confirmable(cname_platform)
         return {

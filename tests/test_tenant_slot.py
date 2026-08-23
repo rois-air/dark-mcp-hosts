@@ -15,7 +15,8 @@ import pytest
 
 from darkhosts import config
 from darkhosts.adapters import PUBLIC_SUFFIXES, provider_owned_suffix
-from darkhosts.platforms import PLATFORMS, PROVIDER_SUFFIXES, match_cname
+from darkhosts.platforms import (PLATFORMS, PROVIDER_SUFFIXES, match_cname,
+                                 mechanism_value)
 from darkhosts.stages import s4_takeover
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
@@ -226,3 +227,41 @@ def test_a_dark_name_on_an_unresearched_platform_is_a_question_not_a_negative(tm
     assert row["verdict"]["platform"] == "Tailscale Funnel"
     assert row["verdict"]["takeoverable"] is False
     assert row["verdict"]["review"] is True
+
+
+# ---- a mechanism can be false for a platform but open for a NAME ------
+
+@pytest.mark.parametrize("host,expected", [
+    # Heroku exempts Review Apps from the random identifier, and warns that a
+    # predictable-URL one "can expose those apps to a possible subdomain
+    # takeover". Those serve a BARE <prefix>-pr<N>.herokuapp.com, so the
+    # platform-wide false does not hold for that name shape.
+    ("myapp-pr123.herokuapp.com", None),
+    # Matched defensively too: the exact separator rests on one Salesforce
+    # Trailhead example, and Dev Center never publishes the format. Over-
+    # matching sends a name to a human; under-matching hides a takeover.
+    ("myapp-pr-123.herokuapp.com", None),
+    # Everything else keeps the documented platform answer.
+    ("liftventures-metabase.herokuapp.com", False),          # bare, but legacy
+    ("ai-success-story-20f19ed7769b.herokuapp.com", False),  # post-2023
+    ("myapp.herokuapp.com", False),
+])
+def test_the_review_app_shape_reopens_herokus_tenant_slot(host, expected):
+    heroku = next(e for e in PLATFORMS if e["platform"] == "Heroku")
+    assert heroku["claim_tenant_slot"] is False, "platform-wide answer"
+    assert mechanism_value(heroku, "claim_tenant_slot", host) is expected
+
+
+def test_the_exception_touches_only_the_tenant_slot_mechanism():
+    """Mechanism A is a different question and Heroku documents it true; the
+    Review Apps carve-out is about the identifier on the built-in domain."""
+    heroku = next(e for e in PLATFORMS if e["platform"] == "Heroku")
+    assert mechanism_value(heroku, "claim_custom_domain",
+                           "myapp-pr123.herokuapp.com") is True
+
+
+def test_platforms_without_an_exception_pattern_are_unaffected():
+    vercel = next(e for e in PLATFORMS if e["platform"] == "Vercel")
+    assert "tenant_slot_exception_pattern" not in vercel
+    assert mechanism_value(vercel, "claim_tenant_slot",
+                           "anything-pr123.vercel.app") is True

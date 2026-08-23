@@ -54,6 +54,7 @@ suffix:
 import fnmatch
 import json
 import os
+import re
 
 _DB_PATH = os.path.join(os.path.dirname(__file__), "platforms.json")
 
@@ -82,6 +83,27 @@ def match_cname(target):
         if any(fnmatch.fnmatch(target, pattern) for pattern in platform["cname_patterns"]):
             return platform
     return None
+
+
+def mechanism_value(platform, mechanism, host):
+    """platform[mechanism], except where the entry records a HOST-SHAPE exception.
+
+    A mechanism is normally a property of the platform, so one value serves every
+    name on it. Heroku broke that: `false` is right for the whole platform except
+    predictable-URL Review Apps, which Heroku's own changelog exempts from the
+    random identifier and which its docs call out as a takeover exposure. One
+    tri-state cannot say "false, but not for names shaped like this".
+
+    A match reopens the question to UNKNOWN rather than asserting true, so the
+    name reaches a human instead of a report. That is deliberate: the exception
+    is documented, but the exact name format is not published by the vendor.
+    """
+    value = platform[mechanism]
+    pattern = platform.get("tenant_slot_exception_pattern")
+    if (mechanism == "claim_tenant_slot" and value is False and pattern
+            and re.search(pattern, (host or "").lower())):
+        return None
+    return value
 
 
 def body_matches(text, platform):
