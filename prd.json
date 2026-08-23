@@ -1,6 +1,6 @@
 {
   "project": "dark-mcp-hosts",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "format": "ralph-prd",
   "completion_promise": "COMPLETE",
   "max_iterations": 76,
@@ -17,9 +17,9 @@
       "JSON + CSV output for later summarization"
     ],
     "scope_out": [
-      "NEVER register, claim, purchase, or provision any domain, bucket, app, or provider resource \u2014 detection and reporting only.",
+      "NEVER register, claim, purchase, or provision any domain, bucket, app, or provider resource — detection and reporting only.",
       "No brute forcing, no port scanning, no exploitation, no authentication attempts, no MCP tool calls.",
-      "The LLM never decides dark-state, resolution status, RDAP result, or platform fingerprint \u2014 those are deterministic and auditable.",
+      "The LLM never decides dark-state, resolution status, RDAP result, or platform fingerprint — those are deterministic and auditable.",
       "No standalone summarization/report layer (done separately over the output JSON)."
     ],
     "ethics_constraints": [
@@ -27,8 +27,8 @@
       "Throttle all outbound traffic; at most one concurrent request per host; inherit MCP-Scanner's per-host delay.",
       "Active footprint is bounded to: the MCP probe (stage 2) + at most one GET per dark candidate (stage 4). Enforced by a source-level test."
     ],
-    "seed_note": "The Shodan query selects `mcp-session-id` present in the banner but NOT in http.html \u2014 the CORS/Access-Control-Expose-Headers 'medium: banner session-id leak' population. Every seed record carries that fixed baseline evidence; stage 2 either upgrades it (still answers -> high) or the host is dark.",
-    "mcp_scanner_import": "Stage 2 imports MCP-Scanner's PURE graders from MCP_SCANNER_PATH (default /data/dev/MCP-Scanner): fingerprint_headers, best_tier, parse_sse_json, cert_names, candidate_hosts/construct_urls (via MCPServerScanner('dummy',...), which does NO I/O at construction \u2014 proven by MCP-Scanner's test_fingerprints.py). MCP-Scanner's own HTTP layer strips raw headers/bodies and drops misses, so stage 2 OWNS the HTTP walk and raw capture; it reuses only the grading brain."
+    "seed_note": "The Shodan query selects `mcp-session-id` present in the banner but NOT in http.html — the CORS/Access-Control-Expose-Headers 'medium: banner session-id leak' population. Every seed record carries that fixed baseline evidence; stage 2 either upgrades it (still answers -> high) or the host is dark.",
+    "mcp_scanner_import": "Stage 2 imports MCP-Scanner's PURE graders from MCP_SCANNER_PATH (default /data/dev/MCP-Scanner): fingerprint_headers, best_tier, parse_sse_json, cert_names, candidate_hosts/construct_urls (via MCPServerScanner('dummy',...), which does NO I/O at construction — proven by MCP-Scanner's test_fingerprints.py). MCP-Scanner's own HTTP layer strips raw headers/bodies and drops misses, so stage 2 OWNS the HTTP walk and raw capture; it reuses only the grading brain."
   },
   "architecture": {
     "pattern": "linear stage pipeline, file-in / file-out, resume by deleting an output",
@@ -91,7 +91,7 @@
       "Read this PRD and progress.txt.",
       "Select the highest-priority story whose passes is false and whose depends_on all pass.",
       "Before coding, write one sentence per acceptance criterion on how you will verify it.",
-      "Implement ONLY that story, fully \u2014 no stubs, no TODOs. Match existing code style.",
+      "Implement ONLY that story, fully — no stubs, no TODOs. Match existing code style.",
       "Run pytest; all tests must pass. A live-network / claude-spawning / real-sleep test is a DEFECT.",
       "Append to progress.txt and signal READY_FOR_VERIFICATION."
     ],
@@ -164,7 +164,7 @@
         "Import from MCP_SCANNER_PATH: fingerprint_headers, best_tier, parse_sse_json, cert_names, and construct candidate hosts/URLs via MCPServerScanner('dummy','ts','ua') (construction must do no I/O). Guard the sys.path insertion; fail with a clear error if the path is wrong",
         "For each seed target: resolve DNS (A/AAAA/CNAME chain) per candidate host and record it as the dns layer; only attempt HTTP if the host resolves",
         "Walk MCP paths per host: do the real GET (and the initialize POST / content GET as MCP-Scanner's ladder dictates), recording the FULL raw exchange per probe: host, path, method, layer_reached, dns, http_status, ALL response headers, body_snippet capped at 2048 bytes, tier (from the imported graders), error class",
-        "Persist EVERY probe attempt as one line in data/02_captures.jsonl \u2014 INCLUDING misses (NXDOMAIN, refused, timeout, non-MCP response). Never drop a target for lack of signal",
+        "Persist EVERY probe attempt as one line in data/02_captures.jsonl — INCLUDING misses (NXDOMAIN, refused, timeout, non-MCP response). Never drop a target for lack of signal",
         "Key captures by (ip,port,host,path,method); on re-run, skip probes already present in the file (resume)",
         "The resolver and HTTP client are injected; inherit PER_HOST_DELAY and never more than one concurrent request per host",
         "Requests carry the contact User-Agent from config.user_agent_for"
@@ -188,10 +188,10 @@
       "status": "pending",
       "description": "Pure function over captures.jsonl assigning one resolution_status per target.",
       "requirements": [
-        "s3_classify.py reads data/02_captures.jsonl and writes data/03_state.json \u2014 one record per target with resolution_status and the evidence that decided it",
+        "s3_classify.py reads data/02_captures.jsonl and writes data/03_state.json — one record per target with resolution_status and the evidence that decided it",
         "resolution_status rules: ALIVE_MCP if any capture tier is 'high'; ALIVE_NOT_MCP if some path answered HTTP but no MCP tier; NO_DNS if every host is NXDOMAIN/NO_RECORDS; DANGLING_CNAME if a CNAME chain exists but its final target does not resolve; DEAD_A_RECORD if a live A record but every connection failed; INCONCLUSIVE for SERVFAIL/timeout-only",
-        "INCONCLUSIVE is NEVER dark \u2014 route it to a review list, never a candidate",
-        "Purely a function of the captures file \u2014 no network, deterministic, re-runnable"
+        "INCONCLUSIVE is NEVER dark — route it to a review list, never a candidate",
+        "Purely a function of the captures file — no network, deterministic, re-runnable"
       ],
       "acceptance_criteria": [
         "WHEN a target has a high-tier capture, THEN resolution_status = ALIVE_MCP",
@@ -774,6 +774,234 @@
         "WHEN a seed merges Shodan and Censys targets, THEN the run header reports a separate min/max observation window for each source name",
         "WHEN a single-source run is produced, THEN the header's per-source window for that source equals the single window the previous code reported (no regression in the Shodan-only case)",
         "WHEN FINDINGS.md states a darkness-age bound, THEN it names the source whose window bounds it"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T26",
+      "title": "Stage 2 - stop inferring the URL scheme from a port allowlist (systematic MCP false negatives)",
+      "priority": 1,
+      "depends_on": [],
+      "status": "pending",
+      "description": "`_scheme_for_port` in darkhosts/stages/s2_probe.py returns https ONLY for ports 443/8443/8444/9443 and plain http for everything else. An MCP server running TLS on any other port is therefore probed with http://, nginx answers '400 The plain HTTP request was sent to HTTPS port', and stage 3 classifies the target NOT_MCP_UNVERIFIED. This is a detection false negative, not a judgement error: it produces silence, which nothing downstream can flag. MEASURED on the frozen snapshot snapshots/2026-08-13-shodan-censys-18085 (189,667 captures): 1,935 captures carry that exact nginx body across 107 distinct targets, which stage 3 called NOT_MCP_UNVERIFIED (99) and MCP_PRESENT_UNREACHED (8). Worst ports 3001 (501 captures), 3000 (324), 8448 (300), 8002 (135), 3739 (72), 8888 (72). 107 is a FLOOR - it only counts servers whose nginx says so in the body; a server that resets the connection or returns a different error is in the same trap and invisible to that count. The loose upper bound is the 1,525 negative-or-failed verdicts sitting on non-allowlist ports (NOT_MCP_UNVERIFIED 554 + UNREACHABLE 535 + MCP_ENDPOINT_PROBE_FAILED 436). SCOPE NOTE for the implementer: most non-allowlist-port targets are fine - the same snapshot has MCP_OPEN 5,239 and MCP_AUTH_PROTECTED 3,736 on those ports. Plain HTTP is correct for the large majority. Do NOT 'fix' this by making everything HTTPS.",
+      "requirements": [
+        "The scheme for a target must not be decided by a hardcoded port allowlist. MCP servers pick arbitrary ports; an allowlist cannot work.",
+        "A TLS service on a non-allowlist port must be reached over TLS and reach its MCP endpoint.",
+        "A genuine plain-HTTP service (port 80, dev servers on 3000/8080) must keep working exactly as it does today - this is the regression to guard.",
+        "The extra cost must be bounded: at most ONE additional connection attempt per target, and none at all for a target whose first attempt succeeds.",
+        "Detection-only footprint is unchanged: no new hosts contacted, no new paths, no weakened throttle, same contact User-Agent.",
+        "Tests are offline. Use the existing mock-transport/fixture machinery; a test that opens a socket, spawns claude, or sleeps on real time is a DEFECT.",
+        "Do NOT re-run a live probe to demonstrate the fix. Verification is against recorded fixtures only."
+      ],
+      "acceptance_criteria": [
+        "WHEN a fixture target on a non-allowlist port (e.g. 3739) speaks TLS, THEN the probe reaches it over https and records the MCP response, instead of recording the nginx plain-HTTP-to-HTTPS-port 400",
+        "WHEN a fixture target on a non-allowlist port speaks plain HTTP only, THEN it is still probed successfully over http and its capture is byte-identical in scheme/status to the pre-change behaviour",
+        "WHEN a fixture target is on 443/8443/8444/9443, THEN it is probed over https on the first attempt with no extra connection",
+        "WHEN the source is inspected, THEN no function decides the scheme from a literal set of port numbers alone",
+        "WHEN a target's first connection attempt succeeds, THEN exactly one scheme is attempted for it (assert the request count in the mock transport)",
+        "WHEN the full suite runs, THEN it is green and offline"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T27",
+      "title": "Stage 4 - a hardcoded INCONCLUSIVE that means 'we never asked' (69% of the review queue)",
+      "priority": 1,
+      "depends_on": [],
+      "status": "pending",
+      "description": "In darkhosts/stages/s4_takeover.py run(), the branch `if not dark and status_by_target.get(target_id) == 'DEAD_A_RECORD'` appends a target-level stub row with host=None, `\"rdap_status\": rdap.INCONCLUSIVE` as a LITERAL, and `dict(_REVIEW_VERDICT)`. No registry is ever asked for any of these. Everywhere else in the pipeline INCONCLUSIVE means 'we asked and got no usable answer'; here it means 'we never asked'. The comment at _REVIEW_VERDICT already says so - 'No name was judged, so no registry was asked' - directly above the field that claims the opposite. MEASURED across the two 2026-08-22 arms: 533 such rows out of 571 review rows on disk, i.e. 69% of the review queue, every one identical (DEAD_A_RECORD / method NONE / platform None / INCONCLUSIVE). The uniformity reads as a shared failure mode and is actually a shared constant. This mis-signal already cost real analysis time: an entire RDAP-rate-limiting theory was built on a value that was never fetched. This story ONLY renames the state so it cannot be mistaken for a measurement; T28 performs the lookup. Landing them in this order is deliberate - if the lookup lands first, these rows fill with real answers, the ambiguous string vanishes from the only population that exposes it, and the defect becomes invisible without being fixed.",
+      "requirements": [
+        "Introduce a distinct status (e.g. rdap.NOT_ASKED) meaning 'no registry lookup was attempted for this record'.",
+        "The target-level stub row must carry that status instead of INCONCLUSIVE.",
+        "No code path that actually performs a lookup may ever emit the new status - it is unreachable from rdap.lookup().",
+        "INCONCLUSIVE keeps its existing meaning and behaviour everywhere else; no other row's status changes.",
+        "Audit every consumer of rdap_status for the new value - notably s6_output.DARK_STATUSES, which currently lists 'INCONCLUSIVE', and any CSV/JSON writer or filter. A consumer that silently treats an unknown status as a negative is a defect in this story's scope.",
+        "Tests are offline."
+      ],
+      "acceptance_criteria": [
+        "WHEN stage 4 emits the target-level host=None row for a DEAD_A_RECORD target with no dark host, THEN its rdap_status is the new not-asked value and is NOT INCONCLUSIVE",
+        "WHEN rdap.lookup() is exercised over every branch it can take (bootstrap failure, no RDAP for TLD, request exception, non-200/404), THEN none of them returns the new not-asked value",
+        "WHEN a record carries a genuinely failed lookup, THEN it still reads INCONCLUSIVE and behaves exactly as before",
+        "WHEN stage 6 runs over records carrying the new status, THEN the status survives into the JSON and CSV output and is not collapsed into INCONCLUSIVE or into an empty field",
+        "WHEN the full suite runs, THEN it is green and offline"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T28",
+      "title": "Stage 4 - actually ask the registry for the 533 targets whose name is sitting in target_id",
+      "priority": 1,
+      "depends_on": [
+        "T27"
+      ],
+      "status": "pending",
+      "description": "Follow-on to T27. The target-level stub row is emitted for a target that resolved to an A record, refused every connection, and carried no dark hostname to judge - so stage 4 flagged it for a human. But the name is right there in target_id, so the registration question is answerable without asking anyone. Expectation from the data: most come back REGISTERED, which settles them as clean negatives (a dead A record on a domain somebody owns is not a takeover), leaving a small UNREGISTERED tail. IMPORTANT POLICY: an UNREGISTERED result here must NOT be published as takeoverable. A name that resolves to an A record while its registrable domain is unregistered is self-contradictory - stale resolver, NXDOMAIN-hijacking resolver, or a TLD wildcard - and the honest verdict is review with the contradiction recorded, not a finding. This story must not cause a live network run: it wires the lookup and proves it with an injected fake, exactly as the existing RDAP tests do.",
+      "requirements": [
+        "Derive the registrable domain from target_id using the existing _registrable_domain (it already handles multi-label SLDs such as com.br / co.uk - do not reimplement it).",
+        "Perform the lookup through the existing rdap.lookup() path, with the same bucket, throttle, cache, bootstrap and resolver the rest of stage 4 uses. Honour the existing max_age_days policy for dark names.",
+        "Record the returned status on the stub row. The not-asked status from T27 must no longer appear on rows where a lookup was performed.",
+        "REGISTERED settles the row as a clean negative: takeoverable false, review false.",
+        "UNREGISTERED routes to review with the contradiction recorded - never takeoverable, never silence.",
+        "INCONCLUSIVE keeps the row in review, exactly as today.",
+        "Never widen the outbound footprint beyond the registry lookup this story adds: no probe, no GET, no re-resolve.",
+        "Tests inject a fake RDAP; NO live run is performed as part of this story."
+      ],
+      "acceptance_criteria": [
+        "WHEN a fake RDAP returns REGISTERED for a stub-row target, THEN the row records REGISTERED, takeoverable is false and review is false",
+        "WHEN a fake RDAP returns UNREGISTERED for a stub-row target, THEN the row records UNREGISTERED, takeoverable is false, review is true, and the self-contradiction is recorded on the record",
+        "WHEN a fake RDAP returns INCONCLUSIVE for a stub-row target, THEN the row records INCONCLUSIVE and review stays true",
+        "WHEN a target has a multi-label public suffix (foo.example.com.br), THEN the domain asked about is example.com.br and never com.br",
+        "WHEN the suite runs, THEN no test performs a live RDAP request and the suite is green offline"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T29",
+      "title": "RDAP - two concurrent lookups for the same domain race and record two different answers",
+      "priority": 1,
+      "depends_on": [],
+      "status": "pending",
+      "description": "darkhosts/rdap_cache.py's within-run dedupe rests on the `fresh` set, but `mark_asked()` - the only thing that adds to it - is called inside `_done()` in rdap.lookup(), i.e. AFTER the network round-trip returns, while `get()` checks it BEFORE. Two coroutines asking about the same registrable domain concurrently both find `fresh` empty, both go to the registry, and each keeps its own answer. Classic check-then-act with no in-flight guard. MEASURED: in runs/2026-08-22-censys-web-delta-6370, mail.coriafrican.com carries rdap_status REGISTERED on one row and INCONCLUSIVE on the other, same run, same domain. Across both arms 8 registrable domains hold both a definitive answer and a failure. It also compounds: the censys arm has 767 names appearing on two ports, so up to 767 duplicate live lookups, which is itself pressure toward the rate-limit failures that produce INCONCLUSIVE. The mitigation was built on purpose - the comment above `fresh` names the exact problem ('125 dark names share wishpool.app, and a TTL of zero seconds turns that into 125 identical requests to one endpoint, which the throttle paces but never deduplicates') - it just has a hole in it.",
+      "requirements": [
+        "Record that a domain is being asked about at the MOMENT OF ASKING, not when the answer arrives, so a concurrent second caller waits for the first result instead of issuing its own request.",
+        "Both callers must receive the SAME status; the second must not observe a different answer from the first.",
+        "The max_age_days=0 rule is deliberate and separate - a PREVIOUS run's cached answer must still not be trusted for a dark name. Do not weaken or revert it while fixing the race.",
+        "A lookup that raises must not leave a permanently-blocked entry; the next caller must be able to proceed.",
+        "Do not serialise unrelated domains - concurrency across DIFFERENT domains must be preserved.",
+        "Tests are offline and must not sleep on real time; use an injected client and awaitable control, not timing."
+      ],
+      "acceptance_criteria": [
+        "WHEN two coroutines look up the SAME registrable domain concurrently, THEN the injected client records exactly ONE outbound request and both callers return the same status",
+        "WHEN two coroutines look up DIFFERENT domains concurrently, THEN both requests are issued and neither blocks on the other",
+        "WHEN the first in-flight lookup raises an exception, THEN a subsequent lookup for that domain is able to proceed rather than hanging or inheriting a poisoned entry",
+        "WHEN a dark name is looked up with max_age_days=0 and a PREVIOUS run's entry exists in the cache file, THEN that stale entry is still not returned (no regression on the deliberate rule)",
+        "WHEN the suite runs, THEN it is green, offline, and contains no real-time sleep"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T30",
+      "title": "Stage 6 - the contradiction guard watches the exit and ignores the waiting room",
+      "priority": 1,
+      "depends_on": [],
+      "status": "pending",
+      "description": "_contradictions() in darkhosts/stages/s6_output.py has two blind spots, both structural. (a) It only ever sees TAKEOVERABLE verdicts: _build_candidate builds `takeover_verdicts` as `[... for vr in verdict_recs if vr['verdict']['takeoverable']]`, so a row routed to human review is never examined. MEASURED on the two 2026-08-22 arms: 36 review rows carry positive stage-3 MCP evidence (MCP_AUTH_PROTECTED 20, MCP_PRESENT_UNREACHED 14, MCP_ENDPOINT_PROBE_FAILED 2) while stage 4 asks a human whether the slot is free; 12 of the 20 auth-protected ones also served Express's 'Cannot GET /' at root. A 401 from an MCP endpoint is occupancy evidence - nobody puts authentication in front of a vacant slot - and the guard cannot see any of it. (b) It compares a joined row against ITSELF, so two rows for the same host that are each internally consistent and disagree only WITH EACH OTHER are invisible. That is exactly the T29 race shape: mail.coriafrican.com REGISTERED on one port and INCONCLUSIVE on the other, plus two Vercel names that read review:true on :443 and review:false on :80. The guard's contract is unchanged: it REPORTS, it never repairs. A guard that quietly rewrote a verdict would hide the bug it exists to find.",
+      "requirements": [
+        "The guard must see review verdicts as well as takeoverable ones. Widening `takeover_verdicts` is one way; passing the full verdict set alongside it is another. Whichever is chosen must not change what the published takeoverable list contains.",
+        "Flag the case where stage 3 reports a served MCP state for a host and stage 4 has that same host queued as an open claimability question.",
+        "Add a contradiction code for sibling rows: group verdict rows by host, and flag any host whose rows differ outside target_id and checked_at.",
+        "The three existing codes (mcp_served_but_slot_claimable, takeoverable_and_review, mcp_served_but_target_dark) must keep their current behaviour exactly - regression fixtures required.",
+        "The legitimate shapes must stay unflagged: a dark name on a live IP, and MCP_PRESENT_UNREACHED / MCP_ENDPOINT_PROBE_FAILED coexisting with darkness (positive evidence WITHOUT a reply).",
+        "Report only. Never mutate a verdict, never drop a row, never downgrade a finding.",
+        "The new codes must appear in the stage-6 header counter and in the CSV `contradictions` column alongside the existing ones.",
+        "Tests are offline and fixture-driven."
+      ],
+      "acceptance_criteria": [
+        "WHEN a candidate has mcp_state MCP_AUTH_PROTECTED and a non-dark host carrying a review:true verdict, THEN a contradiction is reported for it",
+        "WHEN a candidate has two verdict rows for the same host that differ outside target_id and checked_at, THEN the sibling-disagreement code is reported exactly once for that host",
+        "WHEN two rows for the same host are byte-identical outside target_id and checked_at, THEN nothing is reported",
+        "WHEN the pre-existing fixtures for the three original codes are run, THEN their reported codes are unchanged",
+        "WHEN a dark name sits on a live IP, or MCP_PRESENT_UNREACHED coexists with a dark target, THEN no contradiction is reported (these are legitimate)",
+        "WHEN a contradiction is reported, THEN the candidate's verdict fields are byte-identical to what they were before the guard ran",
+        "WHEN the suite runs, THEN it is green and offline"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T31",
+      "title": "Stage 4 - record WHY a row went to review; the reason is computed and thrown away",
+      "priority": 1,
+      "depends_on": [],
+      "status": "pending",
+      "description": "_judge() in darkhosts/stages/s4_takeover.py reaches its verdict through roughly a dozen distinct branches, and they answer completely different questions. 'The platform served its own vacancy page and the fingerprint cannot tell an empty account from a free slot' (134 rows in the current re-judge: Railway 111, Vercel 11, GitHub Pages 9, Replit 3) is nothing like 'the fetch never landed' (40 rows, 32 of them one INDETERMINATE_TLS failure) or 'nobody has researched whether this platform releases a freed slot' (43 rows). The output records only the RESULT - review:true, confidence:low - so the reason exists at the moment of decision and is discarded immediately after. Consequence: any consumer that needs to group the queue by the thing that actually matters has to re-derive the branch logic. The analysis-dashboard peer asked for this field for exactly that reason, and the alternative - a second copy of this judge's branch logic living in a dashboard - is a copy on the code path that already published 128 live third-party sites as takeoverable at high confidence once.",
+      "requirements": [
+        "Every verdict dict returned by the judge carries a `reason`: a short lowercase snake_case label naming which branch produced it.",
+        "Distinct branches get distinct labels; the same branch always emits the same label. Group-by-reason must be a faithful partition of the verdicts.",
+        "The vocabulary is documented in one place in the source, next to the judge, so a consumer can enumerate it without reading every branch.",
+        "Purely additive: no existing field's value changes on any input. This is the load-bearing constraint - a reason label that shifts a verdict is a failure of this story.",
+        "The label reaches the stage-6 JSON and the CSV so a consumer never has to re-derive it.",
+        "Tests are offline."
+      ],
+      "acceptance_criteria": [
+        "WHEN the judge returns any verdict, THEN it carries a non-empty snake_case `reason`",
+        "WHEN the source is inspected, THEN every return path in the judge is covered by the documented vocabulary and no two semantically different branches share a label",
+        "WHEN stage 4 is run over an existing fixture before and after this change, THEN every pre-existing field of every verdict is byte-identical and only `reason` is added",
+        "WHEN stage 6 runs, THEN `reason` is present in the JSON output and as a CSV column",
+        "WHEN the suite runs, THEN it is green and offline"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T32",
+      "title": "Tests must not write the live RDAP cache - a fixture answer is sitting in production state",
+      "priority": 1,
+      "depends_on": [],
+      "status": "pending",
+      "description": "RdapCache.__init__ falls back to <repo>/data/rdap_cache.json when DARKHOSTS_RDAP_CACHE is unset. tests/test_watch.py's _run() redirects DARKHOSTS_SNAPSHOT_DIR and DARKHOSTS_WATCH_DIR into tmp_path but not DARKHOSTS_RDAP_CACHE, so a test feeding a FakeResponse(200) for gone.com persisted `gone.com -> REGISTERED` into the live cache. MEASURED: data/rdap_cache.json holds 356 entries dated 2026-08-18 and exactly one dated 2026-08-23, and that one is gone.com - a fabricated registry answer in production state, in a cache that real lookups consult. It also caused a second-order error: the file's mtime was read as content freshness and a conclusion was built on it. The standing rule is that a test making a live call, spawning claude, sleeping on real time, or touching real state is a DEFECT. The one-line fix is a third monkeypatch.setenv in _run, but the isolation is enumerated by hand - two paths were redirected because someone previously hit this, and a third was reachable and got missed. A new writable path should be isolated by default, not by whoever notices.",
+      "requirements": [
+        "An autouse fixture redirects EVERY DARKHOSTS_* path environment variable into tmp_path for the whole suite, so a newly added path is isolated by default.",
+        "Add a guard that fails the suite if any file under the repo's data/ directory is created or modified during a test run - the enumeration must not be able to silently regress again.",
+        "Remove the fabricated gone.com entry from data/rdap_cache.json (the file is gitignored working-tree state, not a committed artifact).",
+        "test_watch.py's hand-enumerated redirects must not be the only thing standing between a test and real state.",
+        "No test behaviour changes other than isolation - the suite must still assert everything it asserts today."
+      ],
+      "acceptance_criteria": [
+        "WHEN the full suite runs, THEN data/rdap_cache.json is unchanged - same content and same mtime as before the run",
+        "WHEN a test constructs an RdapCache with no explicit path, THEN the path resolves inside tmp_path and never inside the repo",
+        "WHEN a test is deliberately written to write into the repo's data/ directory, THEN the guard fails the run",
+        "WHEN data/rdap_cache.json is inspected, THEN it contains no gone.com entry",
+        "WHEN the suite runs, THEN it is green, offline, and asserts everything it asserted before"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T33",
+      "title": "Stage 2 - a high-tier hit on registry path #1 discards registry path #2 unprobed",
+      "priority": 1,
+      "depends_on": [
+        "T26"
+      ],
+      "status": "pending",
+      "description": "_walk_paths() in darkhosts/stages/s2_probe.py builds `paths_to_try = extra_paths + [p for p in PRIMARY_PATHS if p not in extra_paths]` and breaks on the first high-tier hit. `extra_paths` are registry-supplied paths from the seed record - endpoints a registry explicitly published, not guesses like the six PRIMARY_PATHS defaults - so a hit on registry path #1 discards registry path #2 without probing it. MEASURED on snapshots/2026-08-17-registry-scrape-9764: 184 targets carry more than one registry path; 109 had all of them probed, 75 stopped early, 76 registry paths never probed. Truncated states: MCP_OPEN 47, MCP_AUTH_PROTECTED 17, UNREACHABLE 5, MCP_ENDPOINT_PROBE_FAILED 5, MCP_OPEN_UNCONFIRMED 1. Concrete case: africanmarketos.com:443 has seed paths ['/mcp/preflight', '/mcp']; /mcp/preflight returns tier=high and /mcp is never probed - one capture for the whole target. SEVERITY: this is a COUNTING bug, not a classification bug. No target is currently misclassified, because the break only fires on a high-tier hit or a hard TCP failure, so if nothing was found every path WAS tried. It is wrong only if you want to count SERVERS: two distinct MCP servers behind one authority collapse into one target and one mcp_state. Cost of the fix is ~76 extra requests across the whole census, so the throttle budget is unaffected.",
+      "requirements": [
+        "Registry-supplied paths are evidence, not guesses: every one of them is probed.",
+        "The short-circuit is KEPT for the PRIMARY_PATHS defaults and for LEGACY_PATHS - this story must not turn the default walk into an exhaustive one.",
+        "A hard TCP failure still breaks the walk immediately, including out of the registry-path portion: it is address-level, fails before any Host/SNI is sent, and the remaining paths against the same address would fail identically.",
+        "Target-level mcp_state must NOT change for any target - no target is currently misclassified, so a state flip means the fix went wrong.",
+        "The RFC 9728 OAuth-harvest behaviour is unchanged.",
+        "Tests are offline; no live re-probe is performed as part of this story."
+      ],
+      "acceptance_criteria": [
+        "WHEN a fixture target has registry paths ['/mcp/preflight', '/mcp'] and the first returns tier=high, THEN captures exist for BOTH paths",
+        "WHEN a fixture target has no registry-supplied paths and PRIMARY_PATHS[0] returns tier=high, THEN the walk still stops and the remaining default paths are NOT probed",
+        "WHEN a hard TCP failure occurs on the first registry path, THEN the walk breaks immediately and the remaining registry paths are not attempted",
+        "WHEN stage 3 is re-derived over a fixture whose first registry path already hit high, THEN the target-level mcp_state is identical to the pre-change value",
+        "WHEN the suite runs, THEN it is green and offline"
+      ],
+      "passes": false
+    },
+    {
+      "id": "T34",
+      "title": "Document that 02_captures.jsonl is an early-exit walk, not a path x target grid",
+      "priority": 1,
+      "depends_on": [
+        "T33"
+      ],
+      "status": "pending",
+      "description": "DOCS-ONLY. No behaviour change. 02_captures.jsonl reads like a path x target grid and is not one - it is an early-exit walk, so the ABSENCE of a capture for a path is not evidence that the path was absent, only that the walk stopped before reaching it. Any secondary analysis over the captures file silently inherits that bias. It has already bitten twice: a Censys/registry overlap analysis found 4,884 of 9,762 registry names had no '/' capture at all and had to re-probe root separately (on snapshots/2026-08-17-registry-scrape-9764 only 4,168 of 9,764 targets have a '/' capture); and stage 4's own representative-body selection inherits it - of 43 review rows judged on a captured body, 32 came from '/' but 9 came from /api/mcp and 2 from /messages, where a 404 means 'no handler at that path' rather than anything about the slot. After T33 the walk is exhaustive over registry-supplied paths and still early-exit over the defaults, so the caveat must describe the POST-T33 behaviour, not the behaviour this PRD started with.",
+      "requirements": [
+        "State the caveat where someone reading or consuming 02_captures.jsonl will actually meet it - at minimum the stage-2 module docstring and the run/docs description of the captures file.",
+        "Say explicitly that absence of a capture for a path is not evidence the path was absent.",
+        "Describe the post-T33 behaviour: exhaustive over registry-supplied paths, early-exit over PRIMARY_PATHS/LEGACY_PATHS defaults.",
+        "Name the measured consequence so the caveat is concrete rather than abstract.",
+        "DO NOT change any probe behaviour in this story. An implementation that alters the walk FAILS this story even with green tests."
+      ],
+      "acceptance_criteria": [
+        "WHEN the stage-2 source is read, THEN the early-exit nature of the captures file is stated in its module docstring",
+        "WHEN the docs describing 02_captures.jsonl are read, THEN they state that a missing path capture is not evidence the path was absent",
+        "WHEN the caveat is read, THEN it correctly describes the post-T33 behaviour (exhaustive over registry paths, early-exit over defaults)",
+        "WHEN the diff for this story is inspected, THEN no probe behaviour changed - documentation and comments only",
+        "WHEN the suite runs, THEN it is green and offline"
       ],
       "passes": false
     }
