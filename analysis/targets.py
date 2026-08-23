@@ -770,13 +770,18 @@ def _parse_page_size(raw, default):
     """Coerce the `page_size` query param defensively, the same way
     `_parse_page` does - anything non-numeric falls back to `default`, and
     anything outside [MIN_PAGE_SIZE, MAX_PAGE_SIZE] clamps to the nearer
-    bound rather than letting a page_size=100000 ship the whole table."""
+    bound rather than letting a page_size=100000 ship the whole table.
+
+    D83: this used to do a bare `int(raw)`, which - like `_parse_page`
+    before D57 - accepts digit-group underscores ('5_0' -> 50), any Unicode
+    decimal digit, and a leading '+', none of which an HTML form or a typed
+    URL can ever emit. Reuse `_PAGE_RE` (ASCII digits only) so both page
+    params are validated against the same syntax."""
     if raw is None:
         return default, None
-    try:
-        size = int(raw)
-    except ValueError:
+    if not _PAGE_RE.match(raw):
         return default, f"page_size {raw!r} isn't a number — showing {default}."
+    size = int(raw)
     clamped = max(MIN_PAGE_SIZE, min(MAX_PAGE_SIZE, size))
     if clamped != size:
         return clamped, (

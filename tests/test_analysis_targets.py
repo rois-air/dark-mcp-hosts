@@ -1364,6 +1364,33 @@ def _get(srv, path):
         conn.close()
 
 
+def test_targets_route_rejects_python_only_page_syntax_over_http(tmp_path):
+    # D83 acceptance criterion, verified against rendered bytes over a live
+    # HTTP route (not the pure function): ?page=5_0, ?page=+5 and an
+    # Arabic-Indic page value must each render the SAME named rejection note
+    # ?page=abc already produces, showing page 1 - not page 50/5.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    srv = _running_server(db_path)
+    try:
+        status_abc, body_abc = _get(srv, "/targets?page=abc")
+        assert status_abc == 200
+        note_abc = "isn't a number" in html.unescape(body_abc)
+        assert note_abc
+        for raw in ("5_0", "%2B5", "%D9%A5"):  # '+5' and Arabic-Indic '5' url-encoded
+            status, body = _get(srv, f"/targets?page={raw}")
+            assert status == 200
+            unescaped = html.unescape(body)
+            assert "isn't a number" in unescaped
+            assert "dark1.example" in body  # page 1's rows, never page 50's
+
+        status_ps, body_ps = _get(srv, "/targets?page_size=5_0")
+        assert status_ps == 200
+        assert "isn't a number" in html.unescape(body_ps)
+    finally:
+        srv.shutdown()
+
+
 def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
     db_path = str(tmp_path / "census.sqlite")
     load.load_snapshot(FIXTURE, db_path)  # no manual ensure_views/ensure_view call
@@ -1445,6 +1472,21 @@ def test_parse_page_rejects_python_only_int_syntax_the_ui_cannot_emit():
     # Still correctly rejected (never accidentally let through by the fix).
     assert targets._parse_page("1.5")[0] == 1
     assert targets._parse_page("0x10")[0] == 1
+
+
+def test_parse_page_size_rejects_python_only_int_syntax_the_ui_cannot_emit():
+    # D83: carved out of D57/D57's own fix only touched _parse_page - this
+    # sibling parser still did a bare int(raw), accepting the same
+    # UI-unreachable syntaxes.
+    default = targets.DEFAULT_PAGE_SIZE
+    size, note = targets._parse_page_size("5_0", default)
+    assert (size, note) == (default, f"page_size '5_0' isn't a number — showing {default}.")
+    size, note = targets._parse_page_size("+5", default)
+    assert (size, note) == (default, f"page_size '+5' isn't a number — showing {default}.")
+    assert targets._parse_page_size("٥", default)[0] == default  # Arabic-Indic digit five
+    # Still correctly rejected (never accidentally let through by the fix).
+    assert targets._parse_page_size("1.5", default)[0] == default
+    assert targets._parse_page_size("0x10", default)[0] == default
 
 
 def test_render_body_with_non_numeric_page_renders_page_1_not_an_exception(conn):
