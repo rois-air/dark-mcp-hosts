@@ -733,15 +733,22 @@ def _drill_state_card_html(conn, snapshot, run_total):
     # rows' OWN rounded percentages (via PartitionSpec.pct_column below),
     # never a hardcoded "100%". Rounding each row's percentage independently
     # means that sum is not always a clean 100.0; this note names the gap
-    # next to the query rather than leaving a reader to notice the tfoot
-    # doesn't say 100% and wonder why.
+    # next to the total it qualifies rather than leaving a reader to notice
+    # the tfoot doesn't say 100% and wonder why.
+    # D88: this used to go in via `details_note`, which `cards.render_card`
+    # puts INSIDE the collapsed "show the query" <details> - a reader sees
+    # the honest-but-odd 100.1% total with no explanation beside it unless
+    # they open the SQL. Prepended to `extra_html` instead, it renders right
+    # after the table, outside every <details> on the card.
     clean_total = 100.0
     pct_sum = round(sum(float(row[2].rstrip("%")) for row in card.rows), 1)
-    details_note = None
+    partition_note_html = ""
     if pct_sum != clean_total:
-        details_note = (
+        partition_note_html = (
+            '<p class="note">'
             f"The % column sums to {pct_sum}%, not {clean_total}% - each row is rounded to "
             "one decimal place independently, and the rounding is not forced to a clean total."
+            "</p>"
         )
 
     return cards.render_card(
@@ -751,11 +758,10 @@ def _drill_state_card_html(conn, snapshot, run_total):
         headers=_DRILL_STATE_HEADERS,
         numeric_columns={"targets", "pct"},
         mono_columns={"state"},
-        details_note=details_note,
         partition=cards.PartitionSpec(
             column="targets", expected_total=run_total, label="Total", pct_column="pct"
         ),
-        extra_html=_further_states_details_html(conn, snapshot, DRILL_TOP_N),
+        extra_html=partition_note_html + _further_states_details_html(conn, snapshot, DRILL_TOP_N),
         followups=state_followups,
         anchor=f"drill-state-{snapshot}",
         snapshot=snapshot,
@@ -813,6 +819,12 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
             re.compile(r"against [\d.]+% in this one run"),
             re.compile(r"% of run"),
             re.compile(r'<td class="n">[\d.]+%</td>'),
+            # D88: the rounding-explanation note names this SAME run's own
+            # tfoot arithmetic (the sum of its own rows' rounded
+            # percentages against a clean 100.0) - not a pooled rate, and
+            # it now renders outside <details> so it is no longer stripped
+            # by `_DETAILS_RE` before this check runs.
+            re.compile(r"The % column sums to [\d.]+%, not [\d.]+%"),
             # D94: no exemption for the drill card's cross-arm follow-up
             # question. D65's version needed one because its phrasing didn't
             # match `_PER_ARM_PCT_RE` below; it was a bare regex admitting

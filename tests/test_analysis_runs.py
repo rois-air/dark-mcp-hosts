@@ -5,6 +5,7 @@ Fully offline: every fixture is committed under tests/fixtures/. No network,
 no live DB, no `claude` subprocess.
 """
 import html
+import html.parser
 import os
 import re
 import sqlite3
@@ -453,6 +454,71 @@ def test_drill_route_tfoot_percentage_total_over_http(db_path):
         tfoot = re.search(r"<tfoot>(.*?)</tfoot>", table, re.DOTALL).group(0)
         assert "99.9%" in tfoot
         assert "100%" not in tfoot
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+class _AncestorTagsAtText(html.parser.HTMLParser):
+    """Walks the parsed DOM and records, for every text node containing
+    `needle`, the stack of enclosing tag names at that point - used by D88's
+    test to prove the rounding-explanation sentence is not a descendant of
+    any <details>, without relying on string offsets that a reordering of
+    the surrounding markup could fool."""
+
+    _VOID = {"br", "hr", "img", "input", "meta", "link"}
+
+    def __init__(self, needle):
+        super().__init__()
+        self._needle = needle
+        self._stack = []
+        self.hits = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag not in self._VOID:
+            self._stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self._stack:
+            while self._stack and self._stack[-1] != tag:
+                self._stack.pop()
+            if self._stack:
+                self._stack.pop()
+
+    def handle_data(self, data):
+        if self._needle in data:
+            self.hits.append(list(self._stack))
+
+
+def test_drill_route_rounding_note_sits_outside_any_details_over_http(db_path):
+    # D88: this sentence used to be passed as `details_note`, which
+    # cards.render_card puts INSIDE the collapsed "show the query"
+    # <details> - a reader saw the honest-but-odd 100.1%-style total with
+    # no explanation beside it unless they opened the SQL. It must now be a
+    # sibling of the table, never a descendant of any <details>.
+    needle = "The % column sums to"
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
+        parser = _AncestorTagsAtText(needle)
+        parser.feed(body)
+        assert parser.hits, "the rounding sentence did not render at all"
+        for ancestors in parser.hits:
+            assert "details" not in ancestors, (
+                f"rounding note is nested inside <details>: {ancestors}"
+            )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_drill_route_rounding_note_absent_when_percentages_sum_cleanly_over_http(db_path):
+    # D88 AC2: the note must stay conditional - analysis_snapshot's rows sum
+    # to exactly 100.0%, so the fix cannot be an unconditional note.
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/drill?snapshot=analysis_snapshot")
+        assert "The % column sums to" not in body
     finally:
         srv.shutdown()
         srv.server_close()
