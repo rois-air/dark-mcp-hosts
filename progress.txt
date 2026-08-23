@@ -3096,3 +3096,29 @@ tests/test_s4_takeover.py, tests/test_s6_output.py.
   offline.
 
 READY_FOR_VERIFICATION: T27
+
+VERIFIED_PASS: T27 — Checked all 5 acceptance criteria directly against
+darkhosts/rdap.py, darkhosts/stages/s4_takeover.py, and darkhosts/stages/s6_output.py,
+not the implementer's notes: (1) the target-level DEAD_A_RECORD stub row
+(s4_takeover.py:781) now sets rdap_status=rdap.NOT_ASKED instead of the old
+literal INCONCLUSIVE, confirmed by test_dead_a_record_with_no_fingerprint_is_flagged_for_review
+asserting rdap.NOT_ASKED and client.calls == []; (2) grepped every return site
+in rdap.lookup() — all resolve to REGISTERED/UNREGISTERED/INCONCLUSIVE only,
+NOT_ASKED is unreachable from it by construction, confirmed by
+test_lookup_never_returns_not_asked_across_every_branch covering found/
+registered/no-RDAP-for-TLD/bad-status/request-exception/bootstrap-fetch-failure;
+(3) the pre-existing INCONCLUSIVE-producing branches in lookup() are untouched by
+this diff, and the existing 404/200/500/exception tests still pass unchanged; (4)
+s6_output.py:191 now reads rep.get("rdap_status") into the candidate dict (this
+field was silently dropped before this story — a real, separate gap the
+implementer's audit correctly surfaced and fixed) and CSV_FIELDS/_csv_row (lines
+42/225) carry it into the CSV column; confirmed DARK_STATUSES (line 136) is an
+unrelated set compared only against resolution_status, never rdap_status, so no
+consumer silently collapses an unrecognized rdap_status to a negative — verified
+by grepping every rdap_status reference in the package; test_rdap_status_survives_into_json_and_csv_not_collapsed_to_inconclusive
+confirms "NOT_ASKED" survives verbatim into both JSON and CSV. Ran
+`python -m pytest -q -W error::RuntimeWarning` myself: 467 passed, 4 skipped,
+9.47s, fully offline. test_detection_only and test_no_network_at_import both
+green; grepped for register/claim/purchase/provision verbs across the diff —
+none introduced. git status clean, working tree matches the implementer's
+commit (1e6d88f). Set passes:true for T27 in prd.json.

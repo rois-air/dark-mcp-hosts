@@ -825,7 +825,7 @@
         "WHEN stage 6 runs over records carrying the new status, THEN the status survives into the JSON and CSV output and is not collapsed into INCONCLUSIVE or into an empty field",
         "WHEN the full suite runs, THEN it is green and offline"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T28",
