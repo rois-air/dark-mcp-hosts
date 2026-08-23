@@ -65,11 +65,25 @@ _LEADING_PATH_RE = re.compile(r"(/[A-Za-z][\w-]*)$")
 # and `notes` is freeform commentary - neither binds a page to anything.
 _SCANNED_FIELDS = ("description", "requirements", "acceptance_criteria")
 
+# D103: `description` is NARRATIVE - evidence about what the page says NOW,
+# very often the exact broken output a story exists to change (D87's own
+# description quotes the over-broad caveat it exists to REWRITE; D90's
+# quotes the row it exists to ADD A GLOSS TO). `requirements` and
+# `acceptance_criteria` are NORMATIVE - promises about what the page MUST
+# say. Only a normative field can bind a quoted literal to rendered bytes;
+# treating a description's quoted evidence the same way would require every
+# evidence-bearing story to pin the defect it was filed to remove, which is
+# backwards. example_requests() stays on the full `_SCANNED_FIELDS` below -
+# an issuable `?param=value` is a harmless, factual claim about the server
+# regardless of which field names it, so widening that half of the sweep
+# has no equivalent failure mode.
+_NORMATIVE_FIELDS = ("requirements", "acceptance_criteria")
 
-def _story_field_texts(story):
-    """(field_name, text) for every string D85 sweeps in one story."""
+
+def _story_field_texts(story, fields=_SCANNED_FIELDS):
+    """(field_name, text) for every string swept from `fields` in one story."""
     out = []
-    for field in _SCANNED_FIELDS:
+    for field in fields:
         value = story.get(field) or ""
         texts = value if isinstance(value, list) else [value]
         for text in texts:
@@ -144,12 +158,15 @@ def extract_all_examples(stories):
 
 
 def extract_all_literals(stories):
-    """Every distinct quoted literal ANY story names, project-wide - no
-    `D`/`T` distinction - checking presence is a function of the string,
-    not of which of its occurrences produced it."""
+    """Every distinct quoted literal ANY story names in a NORMATIVE field
+    (requirements/acceptance_criteria), project-wide - no `D`/`T`
+    distinction - checking presence is a function of the string, not of
+    which of its occurrences produced it. `description` is deliberately
+    excluded (D103) - it is narrative evidence, not a promise about
+    rendered copy."""
     literals = set()
     for story in stories:
-        for _field_name, text in _story_field_texts(story):
+        for _field_name, text in _story_field_texts(story, fields=_NORMATIVE_FIELDS):
             literals.update(prdcheck.quoted_literals(text))
     return literals
 
@@ -337,3 +354,107 @@ def test_exemption_file_carries_no_dead_entries_for_todays_prd():
     exemptions = _load_exemptions()
     stale = set(exemptions) - literals
     assert not stale, f"{len(stale)} exemption(s) no longer match any literal in prd.json: {sorted(stale)[:10]}"
+
+
+# --- D103: the literal sweep is scoped to NORMATIVE fields only -------------
+#
+# `description` narrates evidence - very often the exact broken output a
+# story exists to change - and quoting it there must never be required to
+# render, on pain of pinning the defect. `requirements` and
+# `acceptance_criteria` are promises about the page; a literal quoted there
+# still has to be either rendered or exempted, exactly as before D103.
+
+_SCRATCH_UNRENDERED_LITERAL = "zz-d103-unrendered-scratch-literal-zz"
+
+
+def _scratch_story(**field_overrides):
+    story = {
+        "id": "ZZ-D103-SCRATCH",
+        "description": "",
+        "requirements": [],
+        "acceptance_criteria": [],
+    }
+    story.update(field_overrides)
+    return story
+
+
+def test_an_unrendered_literal_in_a_normative_field_still_fails_the_sweep(rendered_corpus):
+    # AC2: adding the never-rendered marker to acceptance_criteria (a
+    # normative field) must still be caught - the narrowing must not have
+    # weakened the check for the fields it still covers.
+    scratch = _scratch_story(
+        acceptance_criteria=[f"The page states '{_SCRATCH_UNRENDERED_LITERAL}' somewhere."]
+    )
+    literals = extract_all_literals([scratch])
+    assert _SCRATCH_UNRENDERED_LITERAL in literals
+
+    exemptions = _load_exemptions()
+    uncovered = literals - {l for l in literals if l in rendered_corpus} - set(exemptions)
+    assert _SCRATCH_UNRENDERED_LITERAL in uncovered
+
+
+def test_the_same_unrendered_literal_in_description_only_is_not_swept():
+    # AC3: the identical marker, present ONLY in `description`, must not be
+    # extracted at all - proving the scope change (not a smuggled
+    # exemption) is what makes a description-only quote harmless. No entry
+    # for this marker exists in, or was added to, the exemption file.
+    scratch = _scratch_story(
+        description=f"The page currently says '{_SCRATCH_UNRENDERED_LITERAL}', which is wrong."
+    )
+    literals = extract_all_literals([scratch])
+    assert _SCRATCH_UNRENDERED_LITERAL not in literals
+
+    exemptions = _load_exemptions()
+    assert _SCRATCH_UNRENDERED_LITERAL not in exemptions
+
+
+def test_example_requests_still_read_every_field_description_included():
+    # D85's own example-request half is untouched by D103's narrowing - an
+    # issuable ?param=value is a harmless, factual claim regardless of
+    # which field names it.
+    scratch = _scratch_story(description="See GET /targets?zzd103scratch=1 for the shape.")
+    examples = extract_all_examples([scratch])
+    assert examples == [("ZZ-D103-SCRATCH", "?zzd103scratch=1", "/targets", None)]
+
+
+def test_the_24_literals_this_story_was_filed_against_gained_no_exemption_entry():
+    # AC4: the fix is the SCOPE change, not a bulk exemption grant. None of
+    # the 24 literals test_every_quoted_literal_... reported uncovered
+    # before this story landed may appear as a key in the committed
+    # exemption file now.
+    pre_fix_uncovered = {
+        "- advertises it would accept MCP, no endpoint found",
+        "...this rung is scoped to a subset of it, and its own per-run split differs from that one.",
+        "1 host carries disagreeing verdicts within a single snapshot",
+        "4 runs, funneled separately - never summed into one trend",
+        "615 hostnames dark",
+        '<td><code>MCP_ENDPOINT_PROBE_FAILED</code> <span class="gloss">- endpoint located, '
+        "probe could not complete</span></td>",
+        "A card may carry a CAVEAT block placed adjacent to the number it qualifies - never "
+        "as a footnote, never below the fold",
+        "A zero here means this census never looked, not that the zone is empty.",
+        "CORS headers advertise <code>mcp-session-id</code>, no endpoint found",
+        "Counting per source instead of per target gives 17,822 against 15,911 rows - an "
+        "excess of exactly the multi-source targets.",
+        "For the 135 high-evidence misses, was the endpoint path among the paths we probed?",
+        "MCP-present PaaS-zone names climb 60 -> 305 -> 656",
+        "MCP-present names, whole watchlist | 1,006",
+        "Neither figure contains the other: 1,791 of the probe targets belong to a host "
+        "absent from the 11,154 host rows above, and 0 ports of those listed hosts are "
+        "excluded from the probe-target count.",
+        "Open is the same access=OPEN population as the Access band above and "
+        "/targets?access=OPEN",
+        "Per-run composition: see the Seeded & probed rung above - the same "
+        "deduplicated-union split applies to EVERY RUNG ON THIS PAGE, not just its own count.",
+        "The % column sums to 100.1%, not 100.0% - each row is rounded to one decimal place "
+        "independently, and the rounding is not forced to a clean total.",
+        "Which registries listed the 211 open workers.dev servers?",
+        "a per-row gloss naming the innocuous explanations for EACH low tier",
+        "a zero here",
+        "expand the row",
+        "is only true for a rung that partitions the EXACT SAME rows",
+        "same split",
+        "so the three counts can be added at all",
+    }
+    exemptions = _load_exemptions()
+    assert not (pre_fix_uncovered & set(exemptions))
