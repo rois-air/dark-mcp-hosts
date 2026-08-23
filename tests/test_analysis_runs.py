@@ -1048,24 +1048,42 @@ def test_drill_followup_percentages_are_arm_grain_for_every_loaded_snapshot(conn
         assert f"{own_pct}%" in arm_question, (snapshot, arm_question)
 
 
-def test_pooled_percentage_guard_has_no_exemption_for_an_arm_labelled_run_rate():
-    # D94: D65's version needed its own extra_allowed_patterns entry because
-    # its phrasing ("(41.7%) so much higher than the shodan arm's (0.0%)")
-    # never matched `_PER_ARM_PCT_RE`'s "N% of the ARM arm" shape - the
-    # exemption admitted ANY number for ANY loaded arm in that shape,
-    # including a run-scoped rate wearing an arm's name, which is exactly
-    # the defect this guard exists to catch. That exemption is gone; proven
-    # here by feeding the OLD shape through the guard with NO exemptions at
-    # all (not even runs.py's other, legitimate ones) and showing it still
-    # raises - the shape was never safe on its own.
-    old_shape = (
+def test_pooled_percentage_guard_still_rejects_a_fake_arm_in_the_possessive_rate_shape():
+    # D94 needed `extra_allowed_patterns` for "(41.7%) ... the shodan arm's
+    # (0.0%)" because it never matched `_PER_ARM_PCT_RE`'s "N% of the ARM
+    # arm" shape - a bare exemption admitting ANY number for ANY loaded arm,
+    # including a run-scoped rate wearing an arm's name (the defect the
+    # guard exists to catch). That bare exemption is gone.
+    #
+    # D111 rephrased the follow-up itself into this exact possessive shape
+    # ("the ARM arm's RATE (N%)", second mention eliding the rate noun,
+    # mockup.html's own register) - so `_PER_ARM_PCT_RE` was widened to
+    # recognise it, keyed on the SAME possessor the guard already validates
+    # against `loaded_arms` for the "N% of the ARM arm" shape. Proven here:
+    # a made-up arm name in this shape still is not given a free pass - the
+    # widening validates the name, it does not blanket-exempt the shape.
+    fake_arm_shape = (
         "<p>Why is the censys+shodan arm's no-evidence rate (41.7%) so much "
-        "higher than the shodan arm&#x27;s (0.0%)?</p>"
+        "higher than the not_a_loaded_arm arm's (0.0%)?</p>"
     )
     with pytest.raises(funnel.FunnelPooledPercentageError):
         funnel._assert_no_pooled_percentage(
-            old_shape, loaded_arms={"censys+shodan", "shodan"}
+            fake_arm_shape, loaded_arms={"censys+shodan"}
         )
+
+
+def test_pooled_percentage_guard_accepts_the_possessive_rate_shape_when_both_arms_are_loaded():
+    # Companion to the fake-arm test above: the SAME shape, with both arm
+    # names genuinely loaded, must NOT raise - this is exactly what the
+    # drill card's own D111 follow-up now renders on every real request, so
+    # if the guard didn't accept it the render path itself would 500.
+    real_arm_shape = (
+        "<p>Why is the censys+shodan arm's no-evidence rate (41.7%) so much "
+        "higher than the shodan arm's (0.0%)?</p>"
+    )
+    funnel._assert_no_pooled_percentage(
+        real_arm_shape, loaded_arms={"censys+shodan", "shodan"}
+    )
 
 
 def test_drill_followup_exemption_pattern_for_the_old_shape_is_gone_from_source():
@@ -1077,6 +1095,45 @@ def test_drill_followup_exemption_pattern_for_the_old_shape_is_gone_from_source(
 
     source = inspect.getsource(runs)
     assert "so much (?:higher than|lower than|the same as)" not in source
+
+
+# --- D111: the follow-up's grammar - "N% of the ARM's rate" fixed to the
+# mockup's own possessive-then-parenthesised register --------------------
+
+def test_drill_arm_followup_uses_the_mockups_possessive_register_over_http(db_path):
+    # AC1: names each arm followed by its own arm-grain rate in parentheses,
+    # the rate noun appears once per arm rather than twice, and no
+    # percentage is rendered as a quantity "of" a rate. Checked against the
+    # real bytes served over HTTP, over every loaded snapshot that actually
+    # renders a cross-arm follow-up (some drill into an arm with nothing
+    # else loaded to contrast against, and get the "no other arm loaded"
+    # follow-up instead - skipped, same as the pre-existing arm-grain test
+    # above).
+    srv = _running_server(db_path)
+    try:
+        for snapshot in ("analysis_snapshot", "analysis_snapshot_2", "analysis_snapshot_d11_legacy"):
+            status, body = _get(srv, f"/drill?snapshot={snapshot}")
+            assert status == 200, body
+            followups_html = re.search(
+                r'<div class="followups">.*?</div></div>', body, re.DOTALL
+            ).group(0)
+            arm_question = re.findall(r"<a[^>]*>(.*?)</a>", followups_html, re.DOTALL)[0]
+            arm_question = html.unescape(arm_question)
+            if "arm's" not in arm_question:
+                continue  # no other arm loaded to contrast against yet
+            # The ungrammatical shape ("31.6% of the X arm's RATE") is gone.
+            assert not re.search(r"[\d.]+% of the [\w+]+ arm's", arm_question), arm_question
+            # The rate noun (e.g. "no-evidence rate") appears exactly once -
+            # the second arm's mention elides it, per the mockup.
+            m = re.search(r"the [\w+]+ arm's ([a-z][a-z -]+) \([\d.]+%\)", arm_question)
+            assert m, arm_question
+            rate_noun = m.group(1)
+            assert arm_question.count(rate_noun) == 1, arm_question
+            # Both figures are still present, each in its own parentheses.
+            assert len(re.findall(r"\([\d.]+%\)", arm_question)) == 2, arm_question
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 # --- D71: the pooled-percentage guard must run on /drill and /runs too, and

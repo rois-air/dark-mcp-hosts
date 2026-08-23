@@ -452,7 +452,27 @@ class FunnelPooledPercentageError(Exception):
 # `_assert_no_pooled_percentage` only strips a match whose captured token is
 # an arm this DB actually has loaded - a made-up single-word stand-in for
 # "everything" is never stripped, so it survives to trip the bare-'%' check.
-_PER_ARM_PCT_RE = re.compile(r"[\d.]+% of the ([\w+]+) arm\b")
+#
+# D111: the drill card's cross-arm follow-up moved from "N% of the ARM arm's
+# RATE" (grammatically "a percentage OF a rate", and it repeated the rate
+# noun) to the mockup's own register - possessor, then its rate in
+# parentheses, e.g. "the censys_web arm's no-evidence rate (31.6%) ... the
+# censys+shodan arm's (11.7%)" - which the first alternative above never
+# matches (no leading "N% of the"). The second alternative recognises that
+# shape too, keyed on the SAME "the ARM arm's" possessor `_assert_no_pooled_
+# percentage` already validates against `loaded_arms` for the first shape,
+# so a fake arm name in this shape still isn't given a free pass - only a
+# real, loaded arm's rate is ever stripped. `[^()%]*` covers both the
+# noun-bearing mention (first arm) and the elided one (second arm, "arm's
+# (N%)" with no rate word before the paren). The apostrophe alternates
+# between a literal `'` (direct calls, and any raw string a test builds by
+# hand) and `&#x27;` (the real render path: `followup_links_html` runs the
+# question text through `html.escape`, which turns `'` into that entity
+# before this guard ever sees it).
+_PER_ARM_PCT_RE = re.compile(
+    r"[\d.]+% of the ([\w+]+) arm\b"
+    r"|the ([\w+]+) arm(?:'|&#x27;)s [^()%]*\([\d.]+%\)"
+)
 _ALLOWED_PCT_PATTERNS = (
     re.compile(r"RDAP has run on [\d,]+ of [\d,]+ names — [\d.]+%"),
     re.compile(r"For [\d.]+% of this inventory"),
@@ -508,7 +528,8 @@ def _assert_no_pooled_percentage(stage_html, loaded_arms=None, extra_allowed_pat
         remaining = _PER_ARM_PCT_RE.sub("", remaining)
     else:
         remaining = _PER_ARM_PCT_RE.sub(
-            lambda m: "" if m.group(1) in loaded_arms else m.group(0), remaining
+            lambda m: "" if (m.group(1) or m.group(2)) in loaded_arms else m.group(0),
+            remaining,
         )
     for pattern in _ALLOWED_PCT_PATTERNS + tuple(extra_allowed_patterns):
         remaining = pattern.sub("", remaining)

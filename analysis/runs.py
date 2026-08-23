@@ -765,16 +765,22 @@ def _drill_state_card_html(conn, snapshot, run_total):
             comparator = "lower than"
         else:
             comparator = "the same as"
-        # Phrased as "N% of the ARM arm's RATE" on both sides so the
-        # existing `_PER_ARM_PCT_RE` shape (funnel.py) recognises and vets
-        # each figure against `loaded_arms` on its own - D65's version used a
-        # different shape and had to be hand-added to the pooled-percentage
-        # guard's exemption list instead, which let the exact defect the
-        # guard exists to catch (an arm-labelled run rate) sail through
-        # unconditionally. No exemption is needed for this shape.
+        # D111: was "N% of the ARM arm's RATE" on both sides - grammatically
+        # a percentage OF a rate, and it repeated the rate noun once per
+        # arm. Rephrased into the mockup's own possessor-then-parenthesised-
+        # rate wording (mockup.html #drill: "Why is the registry
+        # arm's open rate so much higher than the host arm's?") - the second
+        # mention elides the rate noun, same as the mockup, since the
+        # possessive alone already points back to it. Both figures stay
+        # arm-grain (`own_arm_pct`/`contrast_pct`, unchanged from D94).
+        # `_PER_ARM_PCT_RE` (funnel.py) was widened for this exact shape -
+        # "the ARM arm's [rate word] (N%)" - keyed on the same "the ARM
+        # arm's" possessor its existing shape already vets against
+        # `loaded_arms`, so a fake or unloaded arm name here still isn't
+        # given a free pass.
         arm_followup = (
-            f"Why is {own_arm_pct}% of the {arm} arm's {rate_word} so much "
-            f"{comparator} {contrast_pct}% of the {contrast_arm} arm's {rate_word}?"
+            f"Why is the {arm} arm's {rate_word} ({own_arm_pct}%) so much "
+            f"{comparator} the {contrast_arm} arm's ({contrast_pct}%)?"
         )
     else:
         arm_followup = (
@@ -907,16 +913,17 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None, picker_html=
             # it now renders outside <details> so it is no longer stripped
             # by `_DETAILS_RE` before this check runs.
             re.compile(r"The % column sums to [\d.]+%, not [\d.]+%"),
-            # D94: no exemption for the drill card's cross-arm follow-up
-            # question. D65's version needed one because its phrasing didn't
-            # match `_PER_ARM_PCT_RE` below; it was a bare regex admitting
-            # ANY arm name and ANY number, including the exact defect this
-            # guard exists to catch (an arm-labelled run rate). The follow-up
-            # is now phrased "N% of the ARM arm's ..." on both sides, so
-            # `_PER_ARM_PCT_RE` (which validates the captured arm name
-            # against `loaded_arms`) strips it like any other per-arm rate -
-            # a fake or unloaded arm name in this question would still trip
-            # the bare-'%' check below.
+            # D94/D111: no exemption for the drill card's cross-arm
+            # follow-up question. D65's version needed one because its
+            # phrasing didn't match `_PER_ARM_PCT_RE` below; it was a bare
+            # regex admitting ANY arm name and ANY number, including the
+            # exact defect this guard exists to catch (an arm-labelled run
+            # rate). The follow-up is phrased "the ARM arm's RATE (N%)" on
+            # both sides (D111: rate word elided on the second mention, the
+            # mockup's own register), and `_PER_ARM_PCT_RE` (which validates
+            # the captured arm name against `loaded_arms`) strips it like
+            # any other per-arm rate - a fake or unloaded arm name in this
+            # question would still trip the bare-'%' check below.
         ),
     )
     return (
