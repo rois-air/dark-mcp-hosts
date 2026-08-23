@@ -353,6 +353,16 @@ _ROUTES = {
     "/drill": "drill",
 }
 
+# D110: every route answers GET/HEAD; only /drill also takes POST (the chat
+# form). The 405 Allow header for any other method is derived from this map
+# rather than hardcoded, so it can never fall out of sync with what a route
+# actually serves.
+_METHODS_BY_ROUTE = {"drill": ("GET", "HEAD", "POST")}
+
+
+def _allowed_methods(route):
+    return _METHODS_BY_ROUTE.get(route, ("GET", "HEAD"))
+
 # D27: mockup.html's #drill `.chat` panel - `.head` line, `.body` holding
 # the transcript (empty until a turn has been asked), the `.ask` form, and
 # the `.note` boundary paragraph outside the panel. A followup link
@@ -402,6 +412,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         pass
+
+    def __getattr__(self, name):
+        # D110: BaseHTTPRequestHandler.handle_one_request() dispatches to
+        # 'do_' + self.command and falls back to a bare 501 with no Allow
+        # header when that attribute is missing - true for PUT, DELETE,
+        # OPTIONS, TRACE, PATCH and any invented verb. Rather than writing a
+        # do_X stub per method (and missing the next one), answer every
+        # method this class has no real do_* for through the same 404/405
+        # path GET and POST already use, with an Allow header derived from
+        # _allowed_methods instead of a literal.
+        if name.startswith("do_"):
+            return self._reject_unsupported_method
+        raise AttributeError(name)
+
+    def _reject_unsupported_method(self):
+        try:
+            split = urlsplit(self.path)
+            route = _ROUTES.get(split.path)
+            if route is None:
+                self._send(404, "not found")
+                return
+            self._send(405, "method not allowed", extra_headers={"Allow": ", ".join(_allowed_methods(route))})
+        except Exception as exc:
+            self._send_error(exc)
 
     def do_GET(self):
         try:
@@ -473,8 +507,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if route != "drill":
                 # D57: this used to be a bare 404 - the route exists (GET
                 # works on it), only the method doesn't, which is exactly
-                # what 405 + Allow (RFC 7231 SS6.5.5) is for.
-                self._send(405, "method not allowed", extra_headers={"Allow": "GET"})
+                # what 405 + Allow (RFC 7231 SS6.5.5) is for. D110: the
+                # header must list every method the route really serves
+                # (GET and HEAD, not just GET), so it is derived rather
+                # than hardcoded.
+                self._send(405, "method not allowed", extra_headers={"Allow": ", ".join(_allowed_methods(route))})
                 return
             raw_length = self.headers.get("Content-Length")
             try:

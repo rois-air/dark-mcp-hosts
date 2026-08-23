@@ -438,7 +438,9 @@ def test_head_matches_get_across_every_route_including_the_500_path(tmp_path, mo
 def test_post_to_a_get_only_route_is_405_with_allow_header(tmp_path):
     # D57: this used to be a bare 404 - the route exists (GET works fine on
     # it), only POST doesn't, which is what 405 + Allow (RFC 7231 SS6.5.5)
-    # names.
+    # names. D110: the route also serves HEAD (D80), so a literal "GET"
+    # Allow header denies a method the route actually supports - it must
+    # list every method the route really serves.
     db_path = _db_with(tmp_path, FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
@@ -449,7 +451,7 @@ def test_post_to_a_get_only_route_is_405_with_allow_header(tmp_path):
             conn.request("POST", "/targets", body="")
             resp = conn.getresponse()
             assert resp.status == 405
-            assert resp.getheader("Allow") == "GET"
+            assert resp.getheader("Allow") == "GET, HEAD"
             resp.read()
         finally:
             conn.close()
