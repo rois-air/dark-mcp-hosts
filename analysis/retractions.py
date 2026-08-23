@@ -176,6 +176,7 @@ def _retracted_card_html(snapshot_a, snapshot_b, rows):
         "that was published and withdrawn is itself the record. This never "
         "appears in the state-diff table above: that gate tests whether a probe "
         "landed, not whether a rule changed.</div>"
+        f"<details><summary>show the query</summary><pre>{_e(VERDICT_ROWS_SQL)}</pre></details>"
     )
 
 
@@ -237,6 +238,11 @@ def _disagreement_card_html(disagreements):
         '<table><thead><tr><th>Name</th><th>Snapshot</th>'
         "<th>Disagreeing verdicts</th></tr></thead>"
         f"<tbody>{rows_html}</tbody></table>"
+        '<div class="caveat">Only dark verdict rows are compared here — '
+        "NO_DNS/DANGLING_CNAME/DEAD_A_RECORD, the same subset the retraction "
+        "table above judges. A live host never reaches a takeover verdict at "
+        "all, so it can't disagree here either.</div>"
+        f"<details><summary>show the query</summary><pre>{_e(VERDICT_ROWS_SQL)}</pre></details>"
     )
 
 

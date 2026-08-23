@@ -389,6 +389,13 @@ def _per_run_funnel_html(conn, run):
     )
 
 
+def _funnels_state_counts_sql_for(snapshot):
+    """`STATE_COUNTS_SQL` with `snapshot` embedded as a literal (D91, same
+    fix as D104's `_diff_targets_sql_for`) - the placeholder form is not
+    runnable as shown text, and names no run when copied out of the card."""
+    return f"SELECT mcp_state, count(*) FROM state WHERE snapshot={derivations._sql_literal(snapshot)} GROUP BY mcp_state"
+
+
 def _funnels_card_html(conn):
     runs = list_runs(conn)
     if not runs:
@@ -398,12 +405,14 @@ def _funnels_card_html(conn):
         if len(runs) != 1 else "1 run loaded, funneled on its own"
     )
     funnels = "".join(_per_run_funnel_html(conn, r) for r in runs)
+    queries = ";\n".join(_funnels_state_counts_sql_for(r["snapshot"]) for r in runs)
     return cards.render_raw_card(
         f"<h3>{heading}</h3>"
         '<p class="means">Each run\'s own mcp_confidence/access split, computed '
         "from that run's raw probe results alone — never merged with any other "
         "run, and never added together into a combined number.</p>"
         f'<div class="run-funnels">{funnels}</div>'
+        f"<details><summary>show the query</summary><pre>{_e(queries)}</pre></details>"
     )
 
 
