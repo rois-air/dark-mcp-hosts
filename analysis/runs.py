@@ -516,7 +516,7 @@ def _state_rate_by_arm(conn, state):
     ]
 
 
-def _source_breakdown_sql(snapshot, state):
+def _source_breakdown_sql(snapshot, state, host_grain=False):
     """D82: the drill card's "which source contributed the most {state}
     targets" followup used to be seeded with `card.sql`
     (`derivations.drill_state_distribution`) - a state/targets/pct/meaning
@@ -542,22 +542,54 @@ def _source_breakdown_sql(snapshot, state):
     LEFT JOINed against the (source, target) hits that actually won
     `mcp_state=state` - a zero-contribution source keeps its row, with
     `count()` reading 0 from the unmatched LEFT JOIN instead of the row
-    disappearing outright."""
+    disappearing outright.
+
+    D100: the question this seeds is phrased in whatever noun
+    `_STATE_FINDING_NOUN` gives `top_state` - when that noun is a "servers"
+    noun, D69 already established the number beside it must be a distinct
+    HOST count, not a probe-target count, but this query kept counting
+    `target_id` regardless of noun. `host_grain` switches the aggregate to
+    `count(DISTINCT hit.host)` under a `hosts` column (matching the naming
+    `_paas_zone_open_source_breakdown_sql` already uses for the same
+    grain), so the noun and the seeded column agree."""
     lit_snapshot = derivations._sql_literal(snapshot)
     lit_state = derivations._sql_literal(state)
+    count_col = "hosts" if host_grain else "targets"
+    count_expr = "count(DISTINCT hit.host)" if host_grain else "count(hit.target_id)"
     return (
-        "SELECT src.source AS source, count(hit.target_id) AS targets "
+        f"SELECT src.source AS source, {count_expr} AS {count_col} "
         "FROM (SELECT DISTINCT json_extract(s.value,'$.source') AS source "
         "FROM seed sd, json_each(sd.sources) s "
         f"WHERE sd.snapshot = {lit_snapshot}) src "
-        "LEFT JOIN (SELECT st.target_id AS target_id, "
+        "LEFT JOIN (SELECT st.target_id AS target_id, st.host AS host, "
         "json_extract(s.value,'$.source') AS source "
         "FROM state st JOIN seed sd "
         "ON sd.target_id = st.target_id AND sd.snapshot = st.snapshot, "
         "json_each(sd.sources) s "
         f"WHERE st.snapshot = {lit_snapshot} AND st.mcp_state = {lit_state}) hit "
         "ON hit.source = src.source "
-        "GROUP BY src.source ORDER BY targets DESC"
+        f"GROUP BY src.source ORDER BY {count_col} DESC"
+    )
+
+
+def _arm_rate_sql(state):
+    """D100: `arm_followup` (below) quotes two ARM-grain percentages -
+    `own_arm_pct`/`contrast_pct`, both computed by `_state_rate_by_arm` - but
+    was seeded with `card.sql` (`drill_state_distribution`), a partition
+    scoped to this ONE snapshot that has no notion of an arm pooled across
+    its other loaded runs, let alone a second arm to contrast against. This
+    mirrors `_state_rate_by_arm`'s own grouping so the question's numbers are
+    reproducible by re-running the query attached to it - `pct` is rounded in
+    SQL the same way `_state_rate_by_arm` rounds it in Python (both round the
+    same double; verified to agree on every rate this module renders)."""
+    lit_state = derivations._sql_literal(state)
+    return (
+        "SELECT arm, "
+        f"sum(CASE WHEN mcp_state = {lit_state} THEN 1 ELSE 0 END) AS n, "
+        "count(*) AS total, "
+        "round(100.0 * sum(CASE WHEN mcp_state = "
+        f"{lit_state} THEN 1 ELSE 0 END) / count(*), 1) AS pct "
+        "FROM state GROUP BY arm"
     )
 
 
@@ -762,12 +794,18 @@ def _drill_state_card_html(conn, snapshot, run_total):
     else:
         source_followup = f"Which source contributed the most {noun} to {snapshot}?"
     # D82: `render_card`'s own `followups=` would seed EVERY question with
-    # the SAME `card.sql` if left as plain strings - fine for arm_followup (a
-    # "why" question about the numbers this card's own state partition
-    # already carries), but source_followup asks "which source", and this
-    # card's SQL has no source column at all. Given as a `(question, sql)`
-    # pair, it gets a query that actually has one.
-    state_followups = [arm_followup, (source_followup, _source_breakdown_sql(snapshot, top_state))]
+    # the SAME `card.sql` if left as plain strings - source_followup asks
+    # "which source", and this card's SQL has no source column at all.
+    # D100: arm_followup was left on that same default under the reasoning
+    # that a "why" question about the card's own partition needs nothing
+    # more - but D65 put the CONTRAST ARM's pooled rate into that question,
+    # and a single-snapshot partition never carries a second arm's number.
+    # Both are now given as `(question, sql)` pairs, each with a query that
+    # actually has the column(s) its own question quotes.
+    state_followups = [
+        (arm_followup, _arm_rate_sql(top_state)),
+        (source_followup, _source_breakdown_sql(snapshot, top_state, host_grain="server" in noun)),
+    ]
 
     # D60: reverses D35's own decision (#5) to omit the tfoot's percentage
     # total outright - the tfoot now prints the arithmetic sum of the body

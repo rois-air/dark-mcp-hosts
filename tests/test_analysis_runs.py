@@ -1456,3 +1456,100 @@ def test_drill_expansion_table_matches_parent_partition_table_shape_over_http(db
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D100: every /drill follow-up must be seeded with SQL that can actually
+# answer its own question, at the grain its own noun names ------------------
+
+def test_drill_arm_followup_is_seeded_with_a_query_that_reproduces_its_own_percentages(db_path):
+    # analysis_snapshot_2's top state is MCP_OPEN (registry arm, 33.3%), with
+    # 'shodan' loaded as the contrast arm - the same pair D65/D94 exercise.
+    # Before D100 this question stayed on the card's own single-snapshot
+    # `card.sql` (drill_state_distribution), which has no arm column and
+    # cannot reproduce either percentage the question quotes. The seeded SQL
+    # must return both, grouped by arm.
+    from urllib.parse import unquote_plus
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
+        assert status == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    followups_html = re.search(r'<div class="followups">.*?</div></div>', body, re.DOTALL).group(0)
+    match = re.search(r'href="([^"]*)"[^>]*>([^<]*arm&#x27;s[^<]*)</a>', followups_html)
+    assert match, followups_html
+    href, question = match.group(1), html.unescape(match.group(2))
+    literals = re.findall(r"\d+\.\d+", question)
+    assert literals, question
+
+    qs = href.split("?", 1)[1]
+    sql_param = re.search(r"sql=([^&]*)", qs).group(1)
+    seeded_sql = unquote_plus(sql_param)
+
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert {"arm", "n", "total", "pct"} <= set(result.columns)
+    rendered_pcts = {str(v) for _arm, _n, _total, v in result.rows}
+    for literal in literals:
+        assert literal in rendered_pcts, (literal, result.rows)
+
+
+def test_drill_source_followup_uses_distinct_host_count_when_noun_is_servers(db_path):
+    # D100/D69: the source breakdown's default aggregate was count(target_id)
+    # regardless of the noun the question names - wrong grain whenever the
+    # noun is a "servers" noun (analysis_snapshot_2's top state, MCP_OPEN,
+    # is one). The seeded SQL must switch to a distinct-host count and name
+    # the column 'hosts', matching the convention the paas-zone card's own
+    # per-source breakdown already uses (D106).
+    seeded_sql = runs._source_breakdown_sql("analysis_snapshot_2", "MCP_OPEN", host_grain=True)
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "hosts" in result.columns
+    assert "targets" not in result.columns
+
+
+def test_drill_source_followup_keeps_target_count_when_noun_is_not_servers(db_path):
+    # The non-"servers" nouns (e.g. NOT_MCP_UNVERIFIED's "targets that
+    # answered with no MCP evidence") must keep the pre-D100 target-grain
+    # column - this story narrows the fix to the servers noun, it does not
+    # change every other state's followup.
+    seeded_sql = runs._source_breakdown_sql("analysis_snapshot_2", "MCP_OPEN", host_grain=False)
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "targets" in result.columns
+    assert "hosts" not in result.columns
+
+
+def test_evidence_tier_high_evidence_misses_followup_is_seeded_with_the_path_distribution_query(tmp_path):
+    # D100: analysis/funnel.py's evidence-tier card asks "was the endpoint
+    # path among the paths we probed?" while seeding it with `card.sql`
+    # (evidence_tier_by_target - description/tier/targets, no path column) -
+    # unanswerable by re-running it, even though the card computes the real
+    # path-distribution query two lines above for its own caveat text.
+    # analysis_snapshot_d50_residue_paths (D50's own fixture) is a cohort
+    # with real high-tier evidence, so the caveat/followup branch fires.
+    from urllib.parse import unquote_plus
+
+    path = os.path.join(HERE, "fixtures", "analysis_snapshot_d50_residue_paths")
+    db_path = str(tmp_path / "census_d100_evidence.sqlite")
+    load.load_snapshot(path, db_path)
+    conn_ = sqlite3.connect(db_path)
+    try:
+        distribution_card = derivations.residue_path_count_distribution(conn_)
+        high_targets = sum(
+            row[-1] for row in derivations.evidence_tier_by_target(conn_).rows if row[-2] == "high"
+        )
+        assert high_targets  # fixture must actually exercise this branch
+        body = funnel.render_body(conn_)
+    finally:
+        conn_.close()
+
+    match = re.search(r'href="([^"]*)"[^>]*>[^<]*high-evidence misses[^<]*</a>', body)
+    assert match, "the high-evidence-misses followup link is missing"
+    qs = html.unescape(match.group(1)).split("?", 1)[1]
+    seeded_sql = unquote_plus(re.search(r"sql=([^&]*)", qs).group(1))
+    assert seeded_sql == distribution_card.sql
+
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "paths_probed" in result.columns
+    assert sum(n for _p, n in result.rows) == high_targets

@@ -1414,9 +1414,18 @@ def _evidence_tier_card_html(conn):
             "<code>meta.censys_mcp_endpoint</code>, so the next question is whether "
             "the path the source knew was among the paths we tried on each one."
         )
+        # D100: this used to be a plain string, defaulting to `card.sql`
+        # (evidence_tier_by_target - description/tier/targets, no path
+        # column at all) even though the card already computes the
+        # path-distribution query the question actually needs, two lines
+        # above. Given as a `(question, sql)` pair so re-running the seeded
+        # SQL can answer it.
         followups.append(
-            f"For the {high_targets:,} high-evidence misses, was the endpoint path "
-            "among the paths we probed?"
+            (
+                f"For the {high_targets:,} high-evidence misses, was the endpoint path "
+                "among the paths we probed?",
+                distribution_card.sql,
+            )
         )
 
     details_note = (
