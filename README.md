@@ -77,7 +77,7 @@ Useful flags:
 | Stage | File | Input → Output |
 |---|---|---|
 | 1 | `darkhosts/stages/s1_seed.py` | shodan-download export → `data/01_seed.json` |
-| 2 | `darkhosts/stages/s2_probe.py` | seed → `data/02_captures.jsonl` (every probe, including misses) |
+| 2 | `darkhosts/stages/s2_probe.py` | seed → `data/02_captures.jsonl` (every probe made, including misses - NOT every path x target combination; see note below) |
 | 3 | `darkhosts/stages/s3_classify.py` | captures → `data/03_state.json` (pure classification) |
 | 4 | `darkhosts/stages/s4_takeover.py` | dark subset → `data/04_verdicts.json` |
 | 5 | `darkhosts/stages/s5_llm.py` | dark ∪ ALIVE_MCP → `data/05_llm.json` |
@@ -87,6 +87,18 @@ Collection (stage 2, network) and interpretation (stages 3+, pure) are
 split on the `captures.jsonl` boundary: raw captures are immutable and
 append-only, so re-interpreting after a rule tweak is "delete a derived
 file and re-run" with zero network.
+
+**`02_captures.jsonl` is an early-exit walk, not a path x target grid.** A
+target's walk stops the moment a high-tier capture is found (or a hard TCP
+failure occurs), so a missing capture for some path is not evidence that
+path was absent - only that the walk stopped before reaching it. As of T33
+this is exhaustive over registry-supplied paths but still early-exit over
+the PRIMARY_PATHS/LEGACY_PATHS defaults. Measured: on snapshot
+2026-08-17-registry-scrape-9764 only 4,168 of 9,764 targets carry a `/`
+capture at all - a Censys/registry overlap analysis that assumed otherwise
+found 4,884 of 9,762 registry names missing a `/` capture and had to
+re-probe root separately. Any secondary analysis over this file (including
+stage 4's own representative-body selection) inherits the same bias.
 
 
 ## Obtaining a seed export

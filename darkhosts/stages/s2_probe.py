@@ -11,6 +11,19 @@ high-tier capture is found (mirrors MCP-Scanner's own early-exit - no point
 hammering a host once it's proven alive). A target that never lights up gets
 the full walk, because a confident dark verdict needs the misses on record.
 
+02_captures.jsonl is an EARLY-EXIT WALK, not a path x target grid: a missing
+capture for some path is not evidence that path was absent, only that the
+walk stopped (on a high-tier hit or a hard TCP failure) before reaching it.
+Post-T33 this is exhaustive over registry-supplied paths (extra_paths) but
+still early-exit over the PRIMARY_PATHS/LEGACY_PATHS defaults - see _walk_paths.
+Measured consequence: on snapshot 2026-08-17-registry-scrape-9764 only 4,168
+of 9,764 targets carry a '/' capture at all; a Censys/registry overlap
+analysis that assumed otherwise found 4,884 of 9,762 registry names missing a
+'/' capture and had to re-probe root separately. Any secondary analysis over
+this file inherits the same bias - e.g. stage 4's representative-body
+selection, where 9 of 43 review rows were judged on a body captured at
+/api/mcp and 2 at /messages, not '/'.
+
 Per-path ladder (T14): POST initialize first - the request that actually
 proves a handshake - falling back to a GET at the same URL only on
 {400,404,405}, per the spec's own backwards-compatibility section. A

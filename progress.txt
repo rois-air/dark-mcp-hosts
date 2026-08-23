@@ -3712,3 +3712,35 @@ requests it enables are still against the same target/address already being
 probed, at the same one-request-per-registry-path budget the story describes
 (~76 extra requests total across the real census, per the story's own
 measurement).
+
+## T34 - Document that 02_captures.jsonl is an early-exit walk, not a path x target grid
+
+### What was implemented
+- `darkhosts/stages/s2_probe.py` module docstring: added a paragraph right
+  after the existing "Footprint shape" paragraph stating plainly that
+  `02_captures.jsonl` is an early-exit walk, not a path x target grid; that a
+  missing capture for a path is not evidence the path was absent, only that
+  the walk stopped before reaching it; the post-T33 behaviour (exhaustive
+  over registry-supplied `extra_paths`, still early-exit over
+  `PRIMARY_PATHS`/`LEGACY_PATHS`); and the two measured consequences named in
+  the story (the 4,168/9,764 vs 4,884/9,762 root-capture gap, and stage 4's
+  43-review-row body-source split of 32×'/', 9×/api/mcp, 2×/messages).
+- `README.md` — the stage-2 table row now flags `02_captures.jsonl` as "NOT
+  every path x target combination", pointing at a new callout paragraph
+  under the existing collection/interpretation split note that restates the
+  same caveat (early-exit, absence isn't evidence, post-T33 exhaustive vs
+  early-exit split, measured numbers) for a reader who never opens the
+  stage-2 source.
+
+### Files changed
+Modified: darkhosts/stages/s2_probe.py (docstring only), README.md.
+
+### Learnings
+- No `_walk_paths` logic, control flow, or any other source line changed -
+  confirmed via `git diff --stat` (2 files, docstring/prose only) and by
+  rereading the diff before finishing.
+- `python3 -m pytest -q`: 495 passed, 4 skipped (pre-existing golden-fixture
+  skips, unrelated), offline, 8.4s - unchanged from pre-T34, as expected for
+  a docs-only story.
+
+READY_FOR_VERIFICATION: T34
