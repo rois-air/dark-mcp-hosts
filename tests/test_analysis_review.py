@@ -136,7 +136,11 @@ def test_unlisted_platform_still_groups_with_the_right_count(tmp_path):
         if any(part in dirpath for part in (".git", "snapshots", "analysis-db", "__pycache__")):
             continue
         for filename in filenames:
-            if filename == os.path.basename(__file__):
+            # progress.txt is the ralph loop's narration log, not a source list: it
+            # necessarily quotes this fixture's own sentinel string when describing
+            # this very test, which is not the "hardcoded platform list" the
+            # assertion exists to catch.
+            if filename in (os.path.basename(__file__), "progress.txt"):
                 continue
             path = os.path.join(dirpath, filename)
             try:
