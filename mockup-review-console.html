@@ -1,0 +1,467 @@
+<title>Review console</title>
+<style>
+:root{
+  --bg:#fbfbfa; --panel:#fff; --ink:#1a1a18; --mut:#6b6b66; --line:#e3e3df;
+  --accent:#2f5d50; --accent-soft:#e8f0ed; --warn:#8a5a00; --warn-soft:#fdf3e0;
+  --bad:#8b2f2f; --bad-soft:#fbeceb; --code:#f5f5f3;
+  --b1:#2f5d50; --b2:#5c8a7a; --b3:#a8c0b6; --b4:#d8d8d4;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#161816; --panel:#1e211f; --ink:#e8e8e4; --mut:#9a9a94; --line:#2f3331;
+  --accent:#7fbfa8; --accent-soft:#1d2a26; --warn:#d9a441; --warn-soft:#2a2214;
+  --bad:#d98080; --bad-soft:#2b1a1a; --code:#171a19;
+  --b1:#7fbfa8; --b2:#4e7d6d; --b3:#33544a; --b4:#2b2f2d;
+}}
+:root[data-theme="dark"]{
+  --bg:#161816; --panel:#1e211f; --ink:#e8e8e4; --mut:#9a9a94; --line:#2f3331;
+  --accent:#7fbfa8; --accent-soft:#1d2a26; --warn:#d9a441; --warn-soft:#2a2214;
+  --bad:#d98080; --bad-soft:#2b1a1a; --code:#171a19;
+  --b1:#7fbfa8; --b2:#4e7d6d; --b3:#33544a; --b4:#2b2f2d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1240px;margin:0 auto;padding:0 20px 80px}
+header.top{border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
+header.top .wrap{padding-top:16px;padding-bottom:0}
+h1{font-size:19px;margin:0 0 3px;letter-spacing:-.01em}
+.sub{color:var(--mut);font-size:13px;margin:0 0 12px}
+.banner{background:var(--accent-soft);border:1px solid var(--line);border-radius:7px;
+  padding:9px 12px;font-size:12.5px;color:var(--mut);margin:14px 0;line-height:1.5}
+.banner b{color:var(--ink);font-weight:600}
+nav{display:flex;gap:2px;flex-wrap:wrap}
+nav a{background:none;border:0;border-bottom:2px solid transparent;padding:9px 14px;
+  color:var(--mut);text-decoration:none;font-size:13.5px;display:block}
+nav a:hover{background:var(--accent-soft);color:var(--ink)}
+nav a[aria-selected=true]{color:var(--accent);border-bottom-color:var(--accent);font-weight:600}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:14px 16px;margin:14px 0}
+h2{font-size:15px;margin:0 0 10px;letter-spacing:-.005em}
+h3{font-size:13px;margin:0 0 6px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+.pill{display:inline-block;font-size:11.5px;padding:1px 8px;border-radius:11px;
+  background:var(--accent-soft);color:var(--accent);white-space:nowrap;font-weight:600}
+.pill.g{background:var(--warn-soft);color:var(--warn)}
+.pill.r{background:var(--bad-soft);color:var(--bad)}
+.pill.m{background:var(--b4);color:var(--mut)}
+.caveat{background:var(--warn-soft);border-left:3px solid var(--warn);border-radius:0 6px 6px 0;
+  padding:9px 13px;font-size:12.5px;color:var(--mut);margin:10px 0;line-height:1.5}
+.caveat b{color:var(--ink)}
+.danger{background:var(--bad-soft);border-left-color:var(--bad)}
+pre{background:var(--code);border:1px solid var(--line);border-radius:6px;padding:11px 13px;
+  overflow-x:auto;font-family:ui-monospace,Menlo,monospace;font-size:12px;margin:8px 0;line-height:1.5}
+summary{cursor:pointer;font-size:13.5px;color:var(--ink);padding:2px 0}
+summary:hover{color:var(--accent)}
+details{border-top:1px solid var(--line);padding:10px 0}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{text-align:left;padding:5px 10px 5px 0;vertical-align:top;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
+td.k{color:var(--mut);width:210px;white-space:nowrap}
+.cols{display:grid;grid-template-columns:352px minmax(0,1fr);gap:16px;align-items:start}
+@media (max-width:960px){.cols{grid-template-columns:1fr}}
+.qtabs{display:flex;gap:8px;margin:0 0 12px}
+.qtab{border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:8px 12px;
+  font-size:13px;color:var(--mut);cursor:pointer;flex:1;text-align:left}
+.qtab[aria-selected=true]{border-color:var(--accent);background:var(--accent-soft);color:var(--accent);font-weight:600}
+.qtab .n{display:block;font-size:20px;font-weight:600;letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums;line-height:1.2}
+.grp{border:1px solid var(--line);border-radius:8px;background:var(--panel);padding:10px 12px;margin-bottom:8px;cursor:pointer}
+.grp:hover{border-color:var(--b3)}
+.grp[aria-selected=true]{border-color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.grp .hd{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.grp .n{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.grp .q{font-size:12.5px;color:var(--mut);margin-top:3px;line-height:1.45}
+.grp .meta{margin-top:6px;display:flex;gap:5px;flex-wrap:wrap}
+.stage{border:1px solid var(--line);border-radius:8px;margin:0 0 8px;background:var(--panel);overflow:hidden}
+.stage>.sh{display:flex;gap:10px;align-items:center;padding:9px 13px;border-bottom:1px solid var(--line);
+  background:var(--bg);font-size:13px}
+.stage>.sh .num{width:19px;height:19px;border-radius:50%;background:var(--b4);color:var(--mut);
+  font-size:11px;font-weight:700;display:grid;place-items:center;flex:none}
+.stage.focus>.sh{background:var(--accent-soft)}
+.stage.focus>.sh .num{background:var(--accent);color:var(--panel)}
+.stage>.sb{padding:11px 13px}
+.stage .name{font-weight:600}
+.stage .gist{color:var(--mut);font-size:12.5px;margin-left:auto;text-align:right}
+.dec{position:sticky;bottom:0;background:var(--panel);border:1px solid var(--accent);border-radius:9px;
+  padding:13px 15px;margin-top:14px;box-shadow:0 -3px 14px rgba(0,0,0,.06)}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.btn{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:7px;
+  padding:8px 15px;font-size:13.5px;cursor:pointer;font-weight:600;font-family:inherit}
+.btn:hover{border-color:var(--b3)}
+.btn.ok:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.btn.no:hover{border-color:var(--bad);color:var(--bad);background:var(--bad-soft)}
+.btn.unk:hover{border-color:var(--warn);color:var(--warn);background:var(--warn-soft)}
+.btn.save{background:var(--accent);color:var(--panel);border-color:var(--accent)}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+textarea{width:100%;min-height:58px;border:1px solid var(--line);border-radius:7px;background:var(--bg);
+  color:var(--ink);padding:9px 11px;font:13.5px/1.5 inherit;resize:vertical}
+.scope{display:flex;gap:14px;font-size:12.5px;color:var(--mut);margin:2px 0 8px;flex-wrap:wrap}
+.scope label{display:flex;gap:5px;align-items:center;cursor:pointer}
+.foot{color:var(--mut);font-size:12.5px}
+.foot b{color:var(--ink)}
+.mockstamp{background:var(--warn-soft);color:var(--warn);border:1px dashed var(--warn);
+  border-radius:7px;padding:8px 12px;font-size:12.5px;margin:14px 0;font-weight:600}
+</style>
+
+<header class="top"><div class="wrap">
+  <h1>Census &amp; pipeline analysis</h1>
+  <p class="sub">Two arms · 2026-08-22 · detection-only reconnaissance</p>
+  <nav role="tablist">
+    <a href="#" role="tab" aria-selected="false">Overview</a>
+    <a href="#" role="tab" aria-selected="false">Funnel</a>
+    <a href="#" role="tab" aria-selected="false">Targets</a>
+    <a href="#" role="tab" aria-selected="false">Runs</a>
+    <a href="#" role="tab" aria-selected="false">Drilldown &amp; chat</a>
+    <a href="#" role="tab" aria-selected="true">Review</a>
+  </nav>
+</div></header>
+
+<div class="wrap">
+
+<div class="mockstamp">MOCKUP — nothing here is wired up. Counts are real (measured from
+<code>runs/2026-08-22-registry-scrape-9774</code> and <code>runs/2026-08-22-censys-web-delta-6370</code>,
+stage 4 verdict grain). Hostnames are synthetic stand-ins so this file carries no target names.</div>
+
+<div class="banner"><b>Detection only.</b> Nothing on this screen registers, claims, purchases or
+provisions anything. The console reads <code>runs/</code> and never writes to it. Response bodies are
+attacker-controlled and are rendered escaped as text — never as HTML, never in a frame.
+The only control that can touch the network is <b>Re-check (1 GET)</b>, which is reviewer-triggered,
+one host at a time, and labelled at the point of use.</div>
+
+<div class="qtabs">
+  <button class="qtab" aria-selected="true"><span class="n">12</span>
+    Verify — called takeoverable<br><span class="foot">nothing publishes until a human signs it off</span></button>
+  <button class="qtab" aria-selected="false"><span class="n">571</span>
+    Resolve — <code>review: true</code><br><span class="foot">533 target-grain (<code>host: null</code>)
+    + 38 host-grain, on disk today</span></button>
+  <button class="qtab" aria-selected="false"><span class="n">0</span>
+    Contradictions<br><span class="foot">pipeline defects, not findings</span></button>
+</div>
+
+<div class="cols">
+
+<div>
+  <h3>Verify queue · 12 rows in 4 groups</h3>
+  <p class="foot" style="margin:0 0 9px">Grouped by the judge's route. Smallest first — a 1-row group
+  is a 30-second answer and must not sit under a 533-row one.</p>
+
+  <div class="grp" aria-selected="true">
+    <div class="hd"><span>Heroku · <span class="mono">DANGLING_CNAME</span></span><span class="n">1</span></div>
+    <div class="q">CNAME points into Heroku, no app answers. Does Heroku free the app name?</div>
+    <div class="meta"><span class="pill">PROVIDER_FINGERPRINT</span><span class="pill g">medium</span><span class="pill m">1 host</span></div>
+  </div>
+
+  <div class="grp">
+    <div class="hd"><span>Azure App Service · <span class="mono">DANGLING_CNAME</span></span><span class="n">1</span></div>
+    <div class="q">Same shape, Azure's <code>azurewebsites.net</code> zone.</div>
+    <div class="meta"><span class="pill">PROVIDER_FINGERPRINT</span><span class="pill g">medium</span><span class="pill m">1 host</span></div>
+  </div>
+
+  <div class="grp">
+    <div class="hd"><span>Azure App Service · <span class="mono">NO_DNS</span></span><span class="n">2</span></div>
+    <div class="q">Name does not resolve at all; fingerprint came from an earlier capture.</div>
+    <div class="meta"><span class="pill">PROVIDER_FINGERPRINT</span><span class="pill g">medium</span><span class="pill m">2 hosts</span><span class="pill">new</span></div>
+  </div>
+
+  <div class="grp">
+    <div class="hd"><span>No platform · <span class="mono">RDAP_UNREGISTERED</span></span><span class="n">8</span></div>
+    <div class="q">Registrable domain reads as unregistered at RDAP. Verify each — this is the route
+    that produced the 128-row false batch once.</div>
+    <div class="meta"><span class="pill">RDAP_UNREGISTERED</span><span class="pill r">high</span><span class="pill m">8 hosts</span></div>
+  </div>
+
+  <h3 style="margin-top:20px">Resolve queue · 571 rows in 8 groups</h3>
+  <div class="caveat"><b>93% of the queue is one question.</b> 533 of 571 review rows are the same
+  group: no platform matched, name dead, RDAP inconclusive. Answer it once. The remaining 38 rows
+  are seven platform questions of 1–19 rows each.</div>
+
+  <div class="grp">
+    <div class="hd"><span>Shopify · <span class="mono">RESOLVES</span></span><span class="n">1</span></div>
+    <div class="q"><code>platforms.json</code> leaves Shopify's slot mechanism <code>null</code>.
+    Does a released Shopify store handle return to the pool?</div>
+    <div class="meta"><span class="pill">mechanism null</span><span class="pill m">1 host</span></div>
+  </div>
+  <div class="grp">
+    <div class="hd"><span>Wix · <span class="mono">RESOLVES</span></span><span class="n">1</span></div>
+    <div class="q">Mechanism <code>null</code>. Same question, Wix.</div>
+    <div class="meta"><span class="pill">mechanism null</span><span class="pill m">1 host</span></div>
+  </div>
+  <div class="grp">
+    <div class="hd"><span>Heroku · <span class="mono">RESOLVES</span></span><span class="n">2</span></div>
+    <div class="q">Live Heroku app on a name we hold evidence for. Occupied, or reclaimable?</div>
+    <div class="meta"><span class="pill">mechanism null</span><span class="pill m">2 hosts</span></div>
+  </div>
+  <div class="grp">
+    <div class="hd"><span>Azure Traffic Manager · <span class="mono">RESOLVES</span></span><span class="n">3</span></div>
+    <div class="q">Profile names in <code>trafficmanager.net</code>. Freed on delete?</div>
+    <div class="meta"><span class="pill">mechanism null</span><span class="pill m">3 hosts</span></div>
+  </div>
+  <div class="grp">
+    <div class="hd"><span>Vercel · <span class="mono">RESOLVES</span></span><span class="n">4</span></div>
+    <div class="q">Mechanism <code>null</code>. Vercel project slot reuse.</div>
+    <div class="meta"><span class="pill">mechanism null</span><span class="pill m">4 hosts</span></div>
+  </div>
+  <div class="grp">
+    <div class="hd"><span>Cloudflare Pages · <span class="mono">RESOLVES</span></span><span class="n">8</span></div>
+    <div class="q">Mechanism <code>null</code>. <code>pages.dev</code> subdomain reuse.</div>
+    <div class="meta"><span class="pill">mechanism null</span><span class="pill m">8 hosts</span></div>
+  </div>
+  <div class="grp">
+    <div class="hd"><span>Netlify · <span class="mono">RESOLVES</span></span><span class="n">19</span></div>
+    <div class="q">Mechanism <code>null</code>. Largest single platform question.</div>
+    <div class="meta"><span class="pill">mechanism null</span><span class="pill m">19 hosts</span><span class="pill">new</span></div>
+  </div>
+  <div class="grp">
+    <div class="hd"><span>No platform · <span class="mono">DEAD_A_RECORD</span></span><span class="n">533</span></div>
+    <div class="q">A record gone, no platform fingerprint, RDAP <b>inconclusive</b> for every one.
+    One question: is RDAP failing us, or are these genuinely unknown? Sub-groups by TLD below
+    (<code>.com</code> 211 · <code>.ai</code> 49 · <code>.io</code> 38 · <code>.dev</code> 23 ·
+    <code>.cloud</code> 18 · 71 more).</div>
+    <div class="meta"><span class="pill r">RDAP INCONCLUSIVE ×533</span><span class="pill m">76 TLDs</span></div>
+  </div>
+</div>
+
+<div>
+  <div class="card" style="margin-top:0">
+    <div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap">
+      <h2 style="margin:0"><code>mcp.example-stand-in.com:443</code></h2>
+      <span class="foot">1 of 1 in group · <code>2026-08-22-registry-scrape-9774</code></span>
+    </div>
+    <p class="foot" style="margin:4px 0 0">Every stage's output for this one target, in pipeline order.
+    Reviewing a verdict means re-deriving it, so nothing here is a summary of a summary.</p>
+  </div>
+
+  <div class="card" style="border-color:var(--accent)">
+    <h3 style="margin:0 0 4px">Discriminating evidence — the answer is in these bytes</h3>
+    <p class="foot" style="margin:0 0 6px">Shown <b>first, never behind a disclosure</b>, for any group
+    where the body is what separates the cases — the 43 <i>application 404, no platform fingerprint</i>
+    rows are answered in one second by reading it and in no seconds by not reading it.
+    Raw capture bytes, escaped as text.</p>
+<pre>{"detail":"Not Found"}</pre>
+    <p class="foot" style="margin:0"><code>LEGACY /mcp</code> → 404 · no platform fingerprint to compare
+    against · <b>this is an application's own 404</b>, not a platform vacancy page. The console states
+    the shape it recognises (<code>Cannot GET /</code> → Express, <code>{"detail":"Not Found"}</code> →
+    FastAPI) and stops there — recognising a framework is not a takeover verdict.</p>
+  </div>
+
+  <div class="caveat danger"><b>No contradictions on this row.</b> When
+  <code>contradictions</code> is non-empty it replaces this line with a red block above stage 1 and the
+  decision bar is disabled: a contradiction is a <b>pipeline defect, not a finding</b>, and the
+  only correct action is a code fix. The three codes stage 6 can emit are
+  <code>mcp_served_but_slot_claimable</code>, <code>takeoverable_and_review</code>,
+  <code>mcp_served_but_target_dark</code>.</div>
+
+  <div class="stage"><div class="sh"><span class="num">1</span><span class="name">Seed</span>
+    <span class="gist">2 sources · source-unique: no</span></div>
+    <div class="sb"><table>
+      <tr><td class="k">sources</td><td><code>registry:official</code> — <span class="foot">registry survey: io.github.example/thing</span><br>
+        <code>registry:pulsemcp</code> — <span class="foot">registry survey: Thing</span></td></tr>
+      <tr><td class="k">observed_at</td><td><code>2026-08-17T03:53:06Z</code> <span class="pill m">6 days</span></td></tr>
+      <tr><td class="k">query</td><td><code>air/tools/registry_scrape.py --source all</code></td></tr>
+      <tr><td class="k">source-unique</td><td>No — two registries listed it independently</td></tr>
+    </table></div></div>
+
+  <div class="stage"><div class="sh"><span class="num">2</span><span class="name">Captures</span>
+    <span class="gist">4 requests · the only evidence layer</span></div>
+    <div class="sb">
+    <p class="foot" style="margin:0 0 8px">Everything below stage 2 is inference from these bytes.
+    Bodies are escaped text.</p>
+    <table><tr><th>probe</th><th>host / path</th><th>status</th><th>layer</th><th>seen</th></tr>
+      <tr><td><code>MODERN</code></td><td><code>mcp.example-stand-in.com/mcp</code></td><td><code>—</code></td><td><code>dns</code></td><td>2026-08-17</td></tr>
+      <tr><td><code>MODERN</code></td><td><code>mcp.example-stand-in.com/sse</code></td><td><code>—</code></td><td><code>dns</code></td><td>2026-08-17</td></tr>
+      <tr><td><code>LEGACY</code></td><td><code>mcp.example-stand-in.com/</code></td><td><code>404</code></td><td><code>http</code></td><td>2026-08-13</td></tr>
+      <tr><td><code>LEGACY</code></td><td><code>mcp.example-stand-in.com/mcp</code></td><td><code>200</code></td><td><code>http</code></td><td>2026-08-13</td></tr>
+    </table>
+    <details open><summary>capture 4 — <code>LEGACY /mcp</code> → 200 <span class="pill">judge selected this one</span></summary>
+      <table>
+        <tr><td class="k">final_host / final_path</td><td><code>mcp.example-stand-in.com</code> <code>/mcp</code></td></tr>
+        <tr><td class="k">dns</td><td><code>OK</code> · a <code>203.0.113.7</code> · cname_chain <code>[]</code></td></tr>
+        <tr><td class="k">cert_valid</td><td><code>true</code></td></tr>
+      </table>
+      <h3 style="margin-top:10px">response headers</h3>
+<pre>server: Microsoft-IIS/10.0
+content-type: text/html; charset=utf-8
+x-powered-by: ASP.NET
+date: Thu, 13 Aug 2026 09:12:44 GMT</pre>
+      <h3>body_snippet <span class="pill g">truncated by the pipeline</span></h3>
+<pre>&lt;!DOCTYPE html&gt;&lt;html&gt;&lt;head&gt;&lt;title&gt;Error 404 - Web app not found&lt;/title&gt;
+&lt;/head&gt;&lt;body&gt;&lt;div id="content"&gt;&lt;h1&gt;Error 404 - Web app not found.&lt;/h1&gt;
+&lt;p&gt;The web app you have attempted to reach is not available…</pre>
+      <p class="foot">Rendered as text, inside <code>&lt;pre&gt;</code>, entity-escaped. This body is
+      attacker-controlled by definition.</p>
+    </details>
+    <details><summary>capture 3 — <code>LEGACY /</code> → 404</summary><p class="foot">…</p></details>
+    <details><summary>captures 1–2 — <code>MODERN</code>, stopped at DNS</summary><p class="foot">…</p></details>
+    </div></div>
+
+  <div class="stage"><div class="sh"><span class="num">3</span><span class="name">Classify</span>
+    <span class="gist"><code>DANGLING_CNAME</code> · <code>UNREACHABLE</code></span></div>
+    <div class="sb"><table>
+      <tr><td class="k">resolution_status</td><td><code>DANGLING_CNAME</code></td></tr>
+      <tr><td class="k">mcp_state</td><td><code>UNREACHABLE</code></td></tr>
+      <tr><td class="k">liveness</td><td><code>NO_DNS</code></td></tr>
+      <tr><td class="k">DNS chain</td><td><code>mcp.example-stand-in.com</code> → CNAME
+        <code>example-app.azurewebsites.net</code> → <b>NXDOMAIN</b></td></tr>
+      <tr><td class="k">protocol_version</td><td><code>null</code> · source <code>null</code></td></tr>
+      <tr><td class="k">evidence.reason</td><td>cname chain present but final target does not resolve</td></tr>
+    </table></div></div>
+
+  <div class="stage focus"><div class="sh"><span class="num">4</span><span class="name">Takeover judge</span>
+    <span class="gist"><b>takeoverable: true</b> · medium</span></div>
+    <div class="sb">
+    <table>
+      <tr><td class="k">judged_host</td><td><code>mcp.example-stand-in.com</code></td></tr>
+      <tr><td class="k">takeoverable</td><td><b>true</b></td></tr>
+      <tr><td class="k">method</td><td><code>PROVIDER_FINGERPRINT</code></td></tr>
+      <tr><td class="k">platform</td><td>Azure App Service</td></tr>
+      <tr><td class="k">confidence</td><td><span class="pill g">medium</span></td></tr>
+      <tr><td class="k">review</td><td><code>false</code></td></tr>
+      <tr><td class="k">rdap_status</td><td><code>NOT_APPLICABLE</code> — the registrable domain is
+        someone else's; RDAP is the wrong instrument for a subdomain</td></tr>
+    </table>
+
+    <h3 style="margin-top:14px">The judge's inputs — this is what makes the verdict reviewable</h3>
+    <table>
+      <tr><td class="k">branch taken</td><td>dark name, CNAME into a known platform zone, mechanism
+        <code>tenant_slot</code> true, body fingerprint matched → <b>takeoverable</b>
+        <span class="pill g">derived by the console, not emitted by stage 4</span></td></tr>
+      <tr><td class="k">body selected</td><td>capture 4 (<code>LEGACY /mcp</code>, 200) — highest-ranked
+        capture for this host: <code>http</code> layer beats <code>dns</code>, and a
+        platform-shaped body beats a bare error</td></tr>
+      <tr><td class="k">why it beat the others</td><td>captures 1–2 never reached HTTP; capture 3
+        returned the platform's generic root page, which the ranking treats as weaker evidence than
+        a path-specific 404 from the same tenant</td></tr>
+      <tr><td class="k">mcp_seen (any capture, this host)</td><td><b>false</b> — no handshake anywhere.
+        A single <code>true</code> here outranks the fingerprint outright and would have forced
+        <code>takeoverable: false</code></td></tr>
+    </table>
+
+    <h3 style="margin-top:14px"><code>platforms.json</code> row in force</h3>
+    <table>
+      <tr><td class="k">zone</td><td><code>azurewebsites.net</code></td></tr>
+      <tr><td class="k">mechanism: dangling_cname</td><td><code>true</code></td></tr>
+      <tr><td class="k">mechanism: tenant_slot</td><td><code>true</code></td></tr>
+      <tr><td class="k">confirmation</td><td><code>body_fingerprint</code></td></tr>
+      <tr><td class="k">body_fingerprint</td><td><code>Error 404 - Web app not found</code> <span class="pill">matched</span></td></tr>
+      <tr><td class="k">body_confirms_tenant_slot</td><td><code>true</code></td></tr>
+      <tr><td class="k">host-shape exception</td><td>none applied</td></tr>
+    </table>
+
+    <div class="caveat"><b>Re-check this name</b> — one HTTP GET, issued now, rate-limited, one host
+    at a time, User-Agent identifying this as security research. It fetches; it never claims.
+    <div class="btns"><button class="btn">Re-check (1 live GET)</button></div></div>
+    </div></div>
+
+  <div class="stage"><div class="sh"><span class="num">5</span><span class="name">LLM narration</span>
+    <span class="gist">absent for this run</span></div>
+    <div class="sb"><div class="caveat"><b>Narration only. Never a reason for a verdict.</b>
+    <code>llm</code> is <code>null</code> on every row of both 2026-08-22 arms — stage 5 did not run,
+    so this panel renders empty rather than pretending. When present it appears here, below the
+    facts, visually demoted, and it can never change a field above.</div></div></div>
+
+  <div class="stage"><div class="sh"><span class="num">6</span><span class="name">Output row</span>
+    <span class="gist"><code>contradictions</code> empty</span></div>
+    <div class="sb"><table>
+      <tr><td class="k">target</td><td><code>mcp.example-stand-in.com:443</code></td></tr>
+      <tr><td class="k">dark_hosts</td><td><code>mcp.example-stand-in.com</code> — <code>DANGLING_CNAME</code></td></tr>
+      <tr><td class="k">days_since_last_seen</td><td><code>6</code></td></tr>
+      <tr><td class="k">contradictions</td><td><code>[]</code></td></tr>
+    </table></div></div>
+
+  <div class="dec">
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap">
+      <b style="font-size:14px">Decision — undecided</b>
+      <span class="foot">no default, no auto-advance; the next row is a click</span>
+    </div>
+    <div class="scope">
+      <label><input type="radio" name="scope"> just this host</label>
+      <label><input type="radio" name="scope"> the whole group — <b>Heroku · DANGLING_CNAME (1)</b></label>
+      <label><input type="radio" name="scope"> every row on this platform (3)</label>
+    </div>
+    <div class="btns">
+      <button class="btn ok">Confirmed</button>
+      <button class="btn no">Rejected</button>
+      <button class="btn unk">Still unknown</button>
+    </div>
+    <textarea placeholder="Reason. Mandatory on reject — this text is what becomes a platforms.json fix or a code change."></textarea>
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap">
+      <span class="foot">recorded as <b>rois@air.security</b> · keyed on
+        <code>(target_id, host)</code> · survives a re-run</span>
+      <button class="btn save" disabled>Save decision</button>
+    </div>
+  </div>
+</div>
+</div>
+
+<div class="card">
+  <h2>What the queue becomes on the next stage-4 run</h2>
+  <p class="foot" style="margin:0 0 8px">The group cards above are measured from disk. The pipeline
+  peer's offline re-judge (post-<code>b7eaee0</code>, unsaved) gives the host-grain shape the next real
+  run will land. The console must survive this change without a redesign, so groups are computed, never
+  hardcoded.</p>
+  <table>
+    <tr><th>group</th><th>n</th><th>the question</th></tr>
+    <tr><td>resolving / high</td><td><b>134</b></td><td>Railway 111 · Vercel 11 · GitHub Pages 9 ·
+      Replit 3 — all served the platform's own vacancy page. The fingerprint proves the
+      <b>resource</b> is absent, not that the <b>slot</b> is free. One answer per platform.</td></tr>
+    <tr><td>resolving / low</td><td><b>83</b></td><td>Two questions, not one: 40 where the judge got
+      no body at all (timeouts), 43 where an application returned its own 404 with no platform
+      fingerprint to compare against. Body-first treatment above serves the 43.</td></tr>
+    <tr><td>dark / medium</td><td><b>23</b></td><td>13 unique <code>*.ts.net</code> hosts across 13
+      tailnets; the duplicates are one name on two ports. Group on the name, not the row.</td></tr>
+    <tr><td>target-grain</td><td><b>533</b></td><td>Unchanged — nothing committed touches that path.
+      Still one RDAP question, sub-grouped by TLD.</td></tr>
+    <tr><td><b>total</b></td><td><b>≈773</b></td><td>Two grains in one queue. The count is labelled with
+      its grain everywhere it appears, because 240 and 773 are both true and mean different things.</td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Decision store — the open question, answered</h2>
+  <p class="foot" style="margin:0 0 8px">Decisions go in <b><code>analysis-db/census.sqlite</code></b>,
+  table <code>review_decision</code>, primary key <code>(target_id, host)</code>, with a
+  <code>superseded_by</code> chain so a changed mind is history rather than a lost row. Exported on
+  every write to <b><code>analysis-db/decisions.jsonl</code></b> for the pipeline to read back.</p>
+  <table>
+    <tr><td class="k">why not the run directory</td><td>the spec forbids mutating <code>runs/</code>,
+      and a decision keyed to one run directory does not survive the next run — which is the one
+      requirement that matters</td></tr>
+    <tr><td class="k">why sqlite</td><td>the dashboard already owns <code>analysis-db/</code> as its
+      only writable path; grouping, "new since last review", and 571-row group updates are one
+      transaction instead of a rewritten file</td></tr>
+    <tr><td class="k">exportable</td><td>JSONL, one decision per line, append-only, no dashboard
+      needed to read it</td></tr>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Four things the pipeline does not emit yet</h2>
+  <p class="foot" style="margin:0 0 8px">The mockup marks each one where it appears above. Three are
+  the console's problem; one needs a stage-4 change.</p>
+  <table>
+    <tr><th>gap</th><th>who fixes it</th></tr>
+    <tr><td><b>No review reason and no branch label.</b> <code>04_verdicts.json</code> carries only
+      <code>takeoverable / method / platform / confidence / review</code>. "Which branch produced
+      this verdict" and "group by review reason" are not in the data.</td>
+      <td><b>Stage 4</b> — or the console re-implements the judge's branch logic, which means two
+      implementations that will drift. One <code>reason</code> string per verdict is the cheap fix.
+      Until then the console groups by
+      <code>(platform, resolution_status, method, confidence)</code>, which is what the group counts
+      above use.</td></tr>
+    <tr><td><b>Judge inputs are not persisted.</b> <code>mcp_seen</code> and the selected capture are
+      computed in memory by stage 4 and thrown away.</td>
+      <td><b>Console</b> — re-derivable from <code>02_captures.jsonl</code>, at the cost of
+      duplicating the ranking. Same drift risk, lower stakes.</td></tr>
+    <tr><td><b>Bodies are snapshots, not bodies.</b> Captures store
+      <code>body_snippet</code>, truncated. <code>method</code> is the probe mode
+      (<code>MODERN</code>/<code>LEGACY</code>), not an HTTP verb, and no request headers are
+      recorded — so "Host header" cannot be shown. The spec has since withdrawn that field.</td>
+      <td><b>Nobody, for v1</b> — label it honestly, as above. The judge only ever saw the snippet
+      too, so the reviewer sees exactly what the judge saw.</td></tr>
+    <tr><td><b><code>contradictions</code> is not in these run files.</b> Stage 6 gained it in
+      <code>8c18a71</code>, after both 2026-08-22 arms were written.</td>
+      <td><b>Pipeline</b> — needs a stage-6 re-run. The console treats a missing column as
+      "unknown", never as zero.</td></tr>
+  </table>
+</div>
+
+</div>

@@ -809,13 +809,16 @@ def _drill_state_card_html(conn, snapshot, run_total):
     )
 
 
-def render_drilldown_body(conn, snapshot, extra_html="", note=None):
+def render_drilldown_body(conn, snapshot, extra_html="", note=None, picker_html=""):
     """The `<section id="drill">` header + state card for one run
-    (mockup.html #drill). `extra_html` is appended inside the section before
-    the closing tag - the run picker and the chat form (D15/D16's) are
-    rendered by server.py and passed in here rather than this module
-    reaching for them itself. `note` (D46), when given, is a rejection
-    reason from `resolve_snapshot` - rendered the same way targets.py's own
+    (mockup.html #drill). `picker_html` (D93) is rendered first inside the
+    section, ahead of the h2/state-card/follow-ups - it is the one control
+    that changes which run the screen is about, so it must precede the
+    content it governs rather than trail it. `extra_html` (the chat panel)
+    is still appended before the closing tag. Both are rendered by
+    server.py and passed in here rather than this module reaching for them
+    itself. `note` (D46), when given, is a rejection reason from
+    `resolve_snapshot` - rendered the same way targets.py's own
     page/zone/page_size rejection notes are, so a bad `?snapshot=` on this
     route says so instead of rendering "No run selected" with no
     explanation of why the value it was given didn't apply."""
@@ -824,7 +827,7 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
     run = runs.get(snapshot)
     if run is None:
         return (
-            '<section id="drill"><h2>No run selected</h2>'
+            f'<section id="drill">{picker_html}<h2>No run selected</h2>'
             f"{note_html}<p>Pick a run below to drill into.</p>{extra_html}</section>"
         )
     commit = _short_commit(run["code_commit"])
@@ -879,7 +882,8 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
         ),
     )
     return (
-        f'<section id="drill"><h2>{_e(snapshot)} <span class="n">{subtitle}</span></h2>'
+        f'<section id="drill">{picker_html}'
+        f'<h2>{_e(snapshot)} <span class="n">{subtitle}</span></h2>'
         f"{note_html}{card_html}{extra_html}</section>"
     )
 

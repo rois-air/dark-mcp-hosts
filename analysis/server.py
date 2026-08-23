@@ -455,8 +455,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             chat_html = _chat_panel_html(
                 question=params.get("q"), sql_context=params.get("sql"), snapshot=snapshot,
             )
-            extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra, note=note)
+            picker_html = runs.render_run_picker_html(conn, selected=snapshot)
+            body = runs.render_drilldown_body(
+                conn, snapshot, extra_html=chat_html, note=note, picker_html=picker_html,
+            )
         page = render_page(tab, render_banner(data), body)
         self.server.store_page(cache_key, page)
         return 200, page
@@ -502,8 +504,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             chat_html = _chat_panel_html(
                 sql_context=sql_context, snapshot=snapshot, transcript_html=transcript_html,
             )
-            extra = runs.render_run_picker_html(conn, selected=snapshot) + chat_html
-            body = runs.render_drilldown_body(conn, snapshot, extra_html=extra, note=note)
+            picker_html = runs.render_run_picker_html(conn, selected=snapshot)
+            body = runs.render_drilldown_body(
+                conn, snapshot, extra_html=chat_html, note=note, picker_html=picker_html,
+            )
             page = render_page("drill", render_banner(data), body)
             self._send(200, page)
         except Exception as exc:
