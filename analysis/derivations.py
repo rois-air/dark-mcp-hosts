@@ -352,8 +352,25 @@ def paas_zone_by_watchlist(conn):
     watchlist zones disagreed on the real census (koyeb.app read 0 under a
     caveat saying a zero means nobody looked, when the census had in fact
     found an MCP_OPEN_UNCONFIRMED host there). Now reads the stored `access`
-    column so this table's "Open" is the identical population, at the
-    identical host-name grain, as everywhere else this page uses the word."""
+    column so this table's "Open" is the identical STATE population as
+    everywhere else this page uses the word.
+
+    D96 correction: that fix made the STATE identical, never the GRAIN. This
+    query counts `count(DISTINCT host)` over `inventory_derived` (one row per
+    probed port) - a host counts as Open if ANY of its ports is access='OPEN'.
+    `/targets?access=OPEN` reads `inventory_host_derived`, which rolls each
+    host up to its single strongest port (`inventory._STATE_STRENGTH_SQL`,
+    ties broken by lowest port number) and shows OPEN only when THAT port is
+    OPEN. The two disagree whenever a host's open port is shadowed by an
+    equal-or-stronger AUTH_GATED/DISABLED port at a lower port number - two
+    real watchlist zones on the census (azurecontainerapps.io, zeabur.app).
+    `probed`/`mcp_present` never hit this: the rollup always keeps a host's
+    strongest state, and CONFIRMED/PROBABLE/INDICATED-vs-NONE is exactly what
+    the strength ranking sorts on, so "any port present" and "strongest port
+    present" are the same host set. Only the OPEN-vs-AUTH_GATED-vs-DISABLED
+    split inside the single CONFIRMED tier can pick a different port than
+    "any port open" would. The funnel's caveat now names this gap explicitly
+    rather than claiming the two counts always agree (`funnel._PAAS_ZONE_CAVEAT`)."""
     watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
     query = f"""
 WITH watchlist(zone) AS (VALUES {watchlist_values}),

@@ -1,0 +1,40 @@
+[
+  {
+    "aliases": [],
+    "authority": "shadowed.azurecontainerapps.io",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "shadowed.azurecontainerapps.io:443"
+  },
+  {
+    "aliases": [],
+    "authority": "shadowed.azurecontainerapps.io",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 8443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "shadowed.azurecontainerapps.io:8443"
+  }
+]

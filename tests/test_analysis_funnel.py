@@ -1510,6 +1510,102 @@ def test_paas_zone_open_column_matches_the_access_axis_over_http():
             srv.server_close()
 
 
+# --- D96: the Open cell and /targets?access=OPEN can still diverge by GRAIN,
+# and D76's own fixture (every host single-port) cannot express the gap ------
+
+FIXTURE_D96_OPEN_GRAIN_MISMATCH = os.path.join(
+    HERE, "fixtures", "analysis_snapshot_d96_open_grain_mismatch"
+)
+_D96_HOST = "shadowed.azurecontainerapps.io"
+_D96_ZONE = "azurecontainerapps.io"
+
+
+def _paas_zone_row_cells(funnel_body, zone):
+    section = funnel_body.split('id="paas-zone-watchlist"')[1].split("</table>", 1)[0]
+    row = re.search(
+        rf'<td class="mono">{re.escape(zone)}</td>'
+        r'<td class="n">([\d,]+)</td><td class="n">([\d,]+)</td><td class="n">([\d,]+)</td>',
+        section,
+    )
+    assert row, f"{zone!r} row not found in the rendered zone table"
+    return tuple(int(g.replace(",", "")) for g in row.groups())
+
+
+def test_paas_zone_open_cell_can_diverge_from_targets_by_grain_over_http(tmp_path):
+    # D76 fixed the STATE mismatch (access='OPEN' vs mcp_state='MCP_OPEN'),
+    # but its own fixture is every-host-single-port, so "any port OPEN" (the
+    # zone card, reading `inventory_derived`) and "strongest port OPEN" (the
+    # host rollup `/targets?access=OPEN` reads, `inventory_host_derived`) are
+    # necessarily the same port there - the existing test passes on that
+    # fixture for the wrong reason. This fixture's one host has an OPEN port
+    # (:8443) shadowed by a same-strength AUTH_GATED port at a lower number
+    # (:443, which wins the rollup's tie-break), so the two counts genuinely
+    # disagree here.
+    db_path = str(tmp_path / "d96.sqlite")
+    load.load_snapshot(FIXTURE_D96_OPEN_GRAIN_MISMATCH, db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        # AC2: the fixture must actually express the gap it exists to guard -
+        # fail loudly, not vacuously, if a future edit collapses it.
+        host_access = conn.execute(
+            "SELECT access FROM inventory_host_derived WHERE host = ?", (_D96_HOST,)
+        ).fetchone()[0]
+        any_port_open = conn.execute(
+            "SELECT count(*) FROM inventory_derived WHERE host = ? AND access = 'OPEN'",
+            (_D96_HOST,),
+        ).fetchone()[0]
+        assert any_port_open > 0, "fixture must give the host an OPEN port"
+        assert host_access != "OPEN", (
+            "fixture's host must roll up to a non-OPEN strongest port, or the "
+            "gap this test guards cannot reproduce"
+        )
+    finally:
+        conn.close()
+
+    srv = _running_server(db_path)
+    try:
+        status, funnel_body = _get(srv, "/funnel")
+        assert status == 200
+        stripped = re.sub(r"<style>.*?</style>", "", funnel_body, flags=re.DOTALL)
+
+        probed, mcp_present, open_count = _paas_zone_row_cells(stripped, _D96_ZONE)
+        assert (probed, mcp_present, open_count) == (1, 1, 1)
+
+        # AC1: the funnel's Open cell and /targets?access=OPEN's own host-row
+        # count genuinely disagree on this zone - which is exactly why the
+        # caveat must name the grain rather than claim identity.
+        status, targets_open_body = _get(srv, f"/targets?paas_zone={_D96_ZONE}&access=OPEN")
+        assert status == 200
+        targets_open = _targets_host_row_total(targets_open_body)
+        assert (open_count, targets_open) == (1, 0)
+
+        # AC3: Probed and MCP present are NOT grain-sensitive - the rollup
+        # always keeps a host's strongest mcp_confidence tier, so "any port
+        # present" and "strongest port present" are the same host set. Checked
+        # against /targets' own filters as the regression guard for that claim.
+        status, targets_probed_body = _get(srv, f"/targets?paas_zone={_D96_ZONE}")
+        assert status == 200
+        assert _targets_host_row_total(targets_probed_body) == probed
+
+        targets_mcp_present = sum(
+            _targets_host_row_total(
+                _get(srv, f"/targets?paas_zone={_D96_ZONE}&mcp_confidence={tier}")[1]
+            )
+            for tier in ("CONFIRMED", "PROBABLE", "INDICATED")
+        )
+        assert targets_mcp_present == mcp_present
+
+        # The caveat must name the grain difference rather than claim the two
+        # counts always agree.
+        section = stripped.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        assert "counts a host if ANY of its ports is OPEN" in section
+        assert "rolls each host up to its single strongest port" in section
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- D87: "never looked" must be scoped to Probed = 0, not asserted of every zero --
 
 def _paas_zone_table_rows(funnel_body):

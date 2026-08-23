@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D96 PaaS-zone Open column grain mismatch",
+  "seed": {
+    "source_counts": {
+      "shodan": 2
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d96_open_grain_mismatch",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-23",
+  "why": "Synthetic fixture for D96 - a multi-port host whose OPEN port is shadowed by a stronger-tied AUTH_GATED port at a lower port number, so the PaaS zone card's any-port 'Open' count diverges from /targets?access=OPEN's strongest-port host rollup."
+}
