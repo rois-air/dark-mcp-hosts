@@ -106,8 +106,8 @@ def test_the_body_loader_prefers_GET_over_a_method_refusal(tmp_path):
     _setup(tmp_path, "u.github.io", LIVE)
     _capture(tmp_path, "u.github.io", LIVE, "/", "POST", "405 Not Allowed", 405)
     _capture(tmp_path, "u.github.io", LIVE, "/", "GET", PAGES_NO_SITE, 404)
-    bodies = s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl"))
-    assert bodies["u.github.io"] == PAGES_NO_SITE
+    bodies = s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl"))
+    assert bodies["u.github.io"] == (PAGES_NO_SITE, 404)
 
 
 @pytest.mark.parametrize("status", [405, 501, 502, 503, 504])
@@ -120,7 +120,7 @@ def test_the_body_loader_returns_nothing_when_every_body_is_unusable(tmp_path, s
     routes to the live GET or to review instead."""
     _setup(tmp_path, "u.github.io", LIVE)
     _capture(tmp_path, "u.github.io", LIVE, "/", "GET", "502 Bad Gateway", status)
-    assert s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl")) == {}
+    assert s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl")) == {}
 
 
 def test_usability_outranks_the_method_the_body_came_from(tmp_path):
@@ -130,8 +130,8 @@ def test_usability_outranks_the_method_the_body_came_from(tmp_path):
     _setup(tmp_path, "vacant.vercel.app", LIVE)
     _capture(tmp_path, "vacant.vercel.app", LIVE, "/", "GET", "503 Service Unavailable", 503)
     _capture(tmp_path, "vacant.vercel.app", LIVE, "/mcp", "POST", VERCEL_UNCLAIMED, 404)
-    bodies = s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl"))
-    assert bodies["vacant.vercel.app"] == VERCEL_UNCLAIMED
+    bodies = s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl"))
+    assert bodies["vacant.vercel.app"] == (VERCEL_UNCLAIMED, 404)
 
 
 def test_GET_then_root_still_decides_among_usable_bodies(tmp_path):
@@ -142,8 +142,8 @@ def test_GET_then_root_still_decides_among_usable_bodies(tmp_path):
     _capture(tmp_path, "taken.vercel.app", LIVE, "/mcp", "GET", "<html>from /mcp</html>", 200)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/", "GET", "<html>from root</html>", 200)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/", "POST", "<html>later POST</html>", 405)
-    bodies = s4_takeover._load_host_bodies(str(tmp_path / "02_captures.jsonl"))
-    assert bodies["taken.vercel.app"] == "<html>from root</html>"
+    bodies = s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl"))
+    assert bodies["taken.vercel.app"] == ("<html>from root</html>", 200)
 
 
 def test_a_slot_whose_only_body_is_a_method_refusal_is_a_question_not_an_answer(tmp_path):
@@ -265,3 +265,78 @@ def test_platforms_without_an_exception_pattern_are_unaffected():
     assert "tenant_slot_exception_pattern" not in vercel
     assert mechanism_value(vercel, "claim_tenant_slot",
                            "anything-pr123.vercel.app") is True
+
+
+# ---- occupancy needs no platform fingerprint --------------------------
+
+def test_a_live_app_settles_a_platform_that_has_no_fingerprint(tmp_path):
+    """The judge could only ever establish "occupied" as a side effect of
+    `not both_match`, which needs confirmation == "body". On the 15 vendored
+    platforms with no fingerprint nothing asked, so 276 names that were
+    demonstrably somebody's running app were handed to a human.
+
+    An occupied slot is unclaimable under every mechanism at once, so a coherent
+    answer settles the name without knowing anything about the platform."""
+    railway = next(e for e in PLATFORMS if e["platform"] == "Railway")
+    assert railway["body_fingerprint"] is None and railway["confirmation"] == "manual"
+
+    _setup(tmp_path, "svc.up.railway.app", LIVE)
+    _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", "<html>real app</html>", 200)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["confidence"] == "high"
+    assert row["verdict"]["review"] is False
+
+
+def test_an_mcp_server_answering_404_is_still_an_occupied_slot(tmp_path):
+    """404 is normally excluded - it is the one status a platform's not-found
+    page shares with a deployed app's. JSON-RPC overrides that: a protocol error
+    is an application talking, whatever status carries it."""
+    _setup(tmp_path, "svc.up.railway.app", LIVE)
+    _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET",
+             '{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}', 404)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is False
+
+
+def test_a_bare_404_without_a_fingerprint_stays_a_question(tmp_path):
+    """The case the whole fingerprint apparatus exists for. Railway has no
+    signature, so a 404 could be Railway saying "no such deployment" or the
+    deployed app's own 404 page. Answering it either way would be invention."""
+    _setup(tmp_path, "svc.up.railway.app", LIVE)
+    _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", "<html>not found</html>", 404)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is True
+
+
+def test_a_name_with_no_evidence_at_all_buys_one_GET(tmp_path):
+    """62 rows in the 08-22 arms had no capture and drew no request, so a human
+    was asked to review a name nothing had ever said anything about."""
+    calls = []
+
+    class Client:
+        async def get(self, url, headers=None):
+            calls.append(url)
+            class R:
+                status_code = 200
+                content = b"<html>real app</html>"
+            return R()
+
+    _setup(tmp_path, "svc.up.railway.app", LIVE)   # _setup writes no body
+    row = _run(tmp_path, Client())[0]
+    assert calls == ["https://svc.up.railway.app/"]
+    assert row["verdict"]["review"] is False       # the GET settled it
+
+
+def test_a_documented_negative_still_buys_no_request(tmp_path):
+    """The older rule survives where it was right: if every applicable mechanism
+    is documented false the name is answered without asking anything of it, so a
+    request there is pure footprint carrying no information."""
+    _setup(tmp_path, "app.example.com",
+           {"status": "OK", "a": ["203.0.113.10"], "aaaa": [],
+            "cname_chain": ["svc.up.railway.app"]})
+    row = _run(tmp_path)[0]                        # NoNetwork: any GET raises
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is False

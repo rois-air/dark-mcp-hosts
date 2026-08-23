@@ -181,10 +181,18 @@ def test_an_unknown_mechanism_is_reviewed_never_silently_dropped(tmp_path):
     name reported as nothing at all - not takeoverable, not even queued."""
     assert match_cname("site.pages.dev")["claim_custom_domain"] is None
     _setup(tmp_path, "app.example.com", _live_cname("app.example.com", "site.pages.dev"))
-    client = FakeClient({})   # unknown buys no request: a body cannot answer it
+    # An unknown DOES buy one request now (changed 2026-08-23). The old rule
+    # said a body "cannot answer it", which conflated two questions: a body
+    # cannot say whether a freed slot is CLAIMABLE, but it can say whether the
+    # slot is OCCUPIED, and an occupied slot is unclaimable under every
+    # mechanism at once. Withholding the request left 62 names with no evidence
+    # of any kind in front of a human. Here the answer is inconclusive - a bare
+    # 404 on a platform with no fingerprint - so the name still reaches review,
+    # which is the property this test exists to protect.
+    client = FakeClient({"https://app.example.com/": FakeResponse(404, b"nope")})
     rows = _run(tmp_path, client, degate=True)
 
-    assert client.calls == []
+    assert client.calls == ["https://app.example.com/"]
     assert rows[0]["verdict"]["takeoverable"] is False
     assert rows[0]["verdict"]["review"] is True
 
@@ -414,7 +422,7 @@ def test_the_shared_ingress_answer_alone_never_decides(monkeypatch):
 
         async def spy(client, host, contact, bucket, throttle=None):
             asked.append(host)
-            return "The deployment could not be found on Vercel"
+            return "The deployment could not be found on Vercel", 404
 
         monkeypatch.setattr(s4_takeover, "_confirm_body", spy)
         dns_live_on_vercel = {"status": "OK", "a": ["203.0.113.10"], "aaaa": [],

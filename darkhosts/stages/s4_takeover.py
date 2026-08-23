@@ -146,8 +146,12 @@ def _load_host_dns(captures_path):
 _UNUSABLE_STATUSES = frozenset((405, 501, 502, 503, 504))
 
 
-def _load_host_bodies(captures_path):
-    """host -> a body stage 2 already captured FOR THAT HOST.
+def _load_host_evidence(captures_path):
+    """host -> (body, http_status) stage 2 already captured FOR THAT HOST.
+
+    The status rides along because occupancy turns on it: any coherent answer
+    that is not a 404 proves an app is on the slot, and 404 is the one status a
+    platform's not-found page shares with a deployed app's. See _is_occupied.
 
     The resolving lane's confirmation GET goes to the name under test, which is
     exactly the request stage 2 already made. Reusing the frozen body costs no
@@ -191,8 +195,8 @@ def _load_host_bodies(captures_path):
                 capture.get("path") == "/")
         if rank_seen.get(host, _NONE) >= rank and host in best:
             continue
-        best[host], rank_seen[host] = body, rank
-    return {host: body for host, body in best.items() if rank_seen[host][0]}
+        best[host], rank_seen[host] = (body, capture.get("http_status")), rank
+    return {host: ev for host, ev in best.items() if rank_seen[host][0]}
 
 
 async def _confirm_body(client, host, contact, bucket, throttle=None):
@@ -218,9 +222,43 @@ async def _confirm_body(client, host, contact, bucket, throttle=None):
         async with (throttle.for_url(url) if throttle is not None else bucket):
             resp = await client.get(url, headers=headers)
     except Exception:
-        return None
+        return None, None
     body = bytes(resp.content or b"")[:2048]
-    return body.decode("utf-8", errors="ignore")
+    return body.decode("utf-8", errors="ignore"), getattr(resp, "status_code", None)
+
+
+def _is_occupied(body, http_status):
+    """Did something coherent answer for this name?
+
+    An occupied slot is unclaimable under EVERY mechanism at once, so this
+    settles a name without knowing anything about the platform. The judge only
+    ever established it as a side effect of `not both_match`, which requires
+    confirmation == "body" - so on the 15 vendored platforms with no fingerprint
+    nothing asked, and 276 names that were demonstrably somebody's app went to a
+    human instead.
+
+    404 is deliberately NOT occupancy. It is the one status a platform's own
+    not-found page shares with a deployed app's, and telling those apart is
+    exactly what a body fingerprint is for. JSON-RPC overrides that: an MCP
+    server answering 404 with a protocol error is still an app on the slot.
+    """
+    if not body:
+        return False
+    if '"jsonrpc"' in body:
+        return True
+    return http_status is not None and http_status != 404
+
+
+def _settled_negative(cname_chain, platform, mech):
+    """Is every mechanism that could apply here documented as prevented?
+
+    Then the name is answered without asking anything of it. Kept as one
+    predicate because two places need it: the verdict below, and the decision
+    not to spend a request reaching it.
+    """
+    applicable = _mechanisms(cname_chain, platform)
+    return (all(mech(m) is not True for m in applicable)
+            and any(mech(m) is False for m in applicable))
 
 
 def _mechanisms(cname_chain, platform):
@@ -251,7 +289,7 @@ def _mechanisms(cname_chain, platform):
 
 async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                  rdap_bootstrap, resolver, throttle, cache, rdap_detail,
-                 captured_body=None):
+                 captured=None):
     """Takeover verdict for ONE name, judged on its own DNS evidence — never on
     a sibling host or a target-level status.
 
@@ -348,22 +386,33 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # and withholding it left 229 Vercel and 238 Railway tenant slots in
         # review as undifferentiated unknowns when the answer for most of them,
         # "the slot is occupied", was already sitting on disk.
-        confirmable = mech_live or (confirmable and captured_body is not None)
+        confirmable = mech_live or (confirmable and captured is not None)
 
-    body = None
-    if confirmable:
+    # Captures only ever describe `host`, so the dark lane - whose probe target
+    # is the CNAME target - cannot use them.
+    body, http_status = captured if (captured and dark_reason is None) else (None, None)
+    if body is None:
         if dark_reason is not None:
-            probe_host = final_target       # nothing answers at `host`
-        elif config.DEGATE_LIVE_HOST_GET:
-            probe_host = host               # the only request that distinguishes
+            probe_host = final_target if confirmable else None
+        elif (cname_platform is not None and config.DEGATE_LIVE_HOST_GET
+              and not _settled_negative(cname_chain, cname_platform, mech)):
+            # Deliberately NOT gated on `confirmable`: occupancy needs no
+            # fingerprint, so a name with nothing on disk is worth one GET
+            # whatever its platform's confirmation mode. 62 rows in the 08-22
+            # arms had no evidence of any kind and no way to be answered.
+            #
+            # Gated on the question still being OPEN, though. Where every
+            # applicable mechanism is documented false the verdict is already a
+            # clean negative without asking anyone, so a request there is pure
+            # footprint carrying no information - which is what the older "a
+            # platform with no body fingerprint is never fetched" rule was
+            # protecting, and it still holds for exactly those names.
+            probe_host = host
         else:
             probe_host = None
         if probe_host is not None:
-            if dark_reason is None and captured_body is not None:
-                # Same host, same request, already made. See _load_host_bodies.
-                body = captured_body
-            else:
-                body = await _confirm_body(client, probe_host, contact, bucket, throttle)
+            body, http_status = await _confirm_body(
+                client, probe_host, contact, bucket, throttle)
 
 
     if cname_platform:
@@ -371,6 +420,19 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # whose answer depends on where the entry sits in platforms.json.
         both_match = body is not None and body_matches(body, cname_platform)
         if dark_reason is None:
+            # Settle OCCUPANCY first, because it needs no platform data: if
+            # something coherent answered for this name, an app is on the slot
+            # and no mechanism can claim it. This is the only branch that speaks
+            # for the 15 vendored platforms with no body fingerprint, where the
+            # comparison below has nothing to compare against.
+            if not both_match and _is_occupied(body, http_status):
+                return {
+                    "takeoverable": False,
+                    "method": "PROVIDER_FINGERPRINT",
+                    "platform": cname_platform["platform"],
+                    "confidence": "high",
+                    "review": False,
+                }, rdap_status
             # A resolving name is takeoverable only if the platform, asked about
             # THIS name, says it has no deployment for it. Nothing else in the
             # DNS distinguishes a claimed slot from an abandoned one.
@@ -397,9 +459,14 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                     "confidence": "low",
                     "review": False,
                 }, rdap_status
-            if body is not None:
+            if body is not None and cname_platform["confirmation"] == "body":
                 # The platform answered about this exact name, so the OBSERVATION
                 # is high confidence either way. What it licenses is not.
+                # Gated on the platform HAVING a fingerprint: without one, a
+                # non-match means only that we had nothing to match with, and
+                # reading that as "somebody's app" is a confident negative built
+                # on an absence. With one, it is real evidence - a vacant slot
+                # would have served the fingerprint instead.
                 if not both_match:
                     # It served something real: the slot is somebody's. That is a
                     # clean negative under every mechanism at once - an occupied
@@ -525,7 +592,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
 
 async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
                                   bucket, rdap_bootstrap, resolver=None,
-                                  throttle=None, cache=None, captured_body=None):
+                                  throttle=None, cache=None, captured=None):
     """_judge, plus the RDAP lifecycle keys the registry's 200 carried.
 
     They are attached HERE, once, rather than repeated across _judge's six
@@ -549,7 +616,7 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
     rdap_detail = {}
     verdict, rdap_status = await _judge(
         host, dns_result, dark_reason, client, contact, bucket, rdap_bootstrap,
-        resolver, throttle, cache, rdap_detail, captured_body)
+        resolver, throttle, cache, rdap_detail, captured)
     verdict["rdap_lifecycle"] = rdap.lifecycle(rdap_detail)
     return verdict, rdap_status
 
@@ -619,7 +686,7 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
     state = read_stage(input_path)
     status_by_target = {r["target_id"]: r["resolution_status"] for r in state}
     host_dns_by_target = _load_host_dns(captures_path)
-    host_bodies = _load_host_bodies(captures_path)
+    host_evidence = _load_host_evidence(captures_path)
     # Cheap guard on the thing every dark verdict rests on: that a nonexistent
     # name is reported as nonexistent. Reads the frozen captures, costs nothing.
     warn_if_no_nxdomain(d.get("status") for hosts in host_dns_by_target.values()
@@ -661,7 +728,7 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
                     verdict, rdap_status = await _build_verdict_for_host(
                         host, dns_result, reason, client, contact, bucket,
                         rdap_bootstrap, resolver, throttle=throttle, cache=cache,
-                        captured_body=host_bodies.get(host))
+                        captured=host_evidence.get(host))
                     verdicts.append({
                         "target_id": target_id, "host": host,
                         "resolution_status": reason or "RESOLVES",
