@@ -226,7 +226,7 @@ def test_rendered_page_carries_no_email_address(tmp_path):
     runs_root = str(tmp_path / "runs")
     _write_run(runs_root, "2026-08-22-run", [_verdict_row(_TARGET, _HOST)])
 
-    os.environ["DARKHOSTS_REVIEWER_CONTACT"] = "reallyaperson@realcompany.com"
+    os.environ["DARKHOSTS_REVIEWER_CONTACT"] = "reallyaperson@realcompany.example"
     try:
         # GET rendering (no decision saved yet).
         get_body = review.render_body(runs_root, selected=(_TARGET, _HOST))
