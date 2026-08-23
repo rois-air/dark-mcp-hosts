@@ -104,7 +104,13 @@ def group_label(row):
 def build_groups(rows):
     """Group `rows` by `group_key`, smallest group first - a 1-row group
     must be reachable without scrolling past a 533-row one. Returns a list
-    of {key, label, rows, count}."""
+    of {key, label, rows, count, is_host_null}.
+
+    `is_host_null` is true only when EVERY row in the group carries host
+    None - read off the row itself, never off resolution_status or
+    rdap_status, because R04: a host-NULL row's rdap_status is a hardcoded
+    literal set beside a shared verdict constant, not a measurement, so it
+    must never be the signal that decides how a group is presented."""
     buckets = {}
     order = []
     for row in rows:
@@ -115,7 +121,8 @@ def build_groups(rows):
         buckets[key].append(row)
     groups = [
         {"key": key, "label": group_label(buckets[key][0]),
-         "rows": buckets[key], "count": len(buckets[key])}
+         "rows": buckets[key], "count": len(buckets[key]),
+         "is_host_null": all(r.get("host") is None for r in buckets[key])}
         for key in order
     ]
     groups.sort(key=lambda g: g["count"])
@@ -155,13 +162,30 @@ def _render_row_li(row):
     return f'<li><code>{_e(row.get("target_id"))}</code>{host_part} · {_e(row.get("run_id"))}</li>'
 
 
+_HOST_NULL_GROUP_BODY = (
+    '<div class="q"><b>Nothing has been asked about these yet.</b> The target resolved '
+    "to an address that refused every connection, and no dark hostname existed to judge "
+    "&mdash; so the pipeline flagged the target for a human instead of dropping it. The "
+    "status recorded here is a constant this code writes for exactly that case, never the "
+    "result of a lookup, so it must not be read as a measurement. Not an adjudication "
+    "queue, and not a re-lookup queue: there is nothing to re-run, because nothing was "
+    "run.</div>"
+    '<div class="meta"><span class="pill">unadjudicated by construction</span>'
+    '<span class="pill m">host: null</span></div>'
+)
+
+
 def _render_group_html(group):
-    rows_html = "".join(_render_row_li(r) for r in group["rows"])
+    if group["is_host_null"]:
+        body_html = _HOST_NULL_GROUP_BODY
+    else:
+        rows_html = "".join(_render_row_li(r) for r in group["rows"])
+        body_html = f'<ul class="grp-rows">{rows_html}</ul>'
     return (
         '<div class="grp">'
         f'<div class="hd"><span>{_e(group["label"])}</span>'
         f'<span class="n">{group["count"]}</span></div>'
-        f'<ul class="grp-rows">{rows_html}</ul>'
+        f"{body_html}"
         "</div>"
     )
 

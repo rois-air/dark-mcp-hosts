@@ -44,6 +44,52 @@ def _write_run(runs_root, run_id, rows):
     return run_dir
 
 
+def _host_null_row(target_id, rdap_status="INCONCLUSIVE"):
+    """The exact shape s4_takeover.py writes for a DEAD_A_RECORD target with
+    no dark hostname to judge: host None, a shared review-flagged verdict
+    constant, and an rdap_status that is a hardcoded literal - never a
+    lookup result - beside it."""
+    return {
+        "target_id": target_id,
+        "host": None,
+        "resolution_status": "DEAD_A_RECORD",
+        "rdap_status": rdap_status,
+        "judged_host": None,
+        "provenance": None,
+        "checked_at": "2026-08-22T00:00:00Z",
+        "verdict": {
+            "takeoverable": False, "method": "NONE", "platform": None,
+            "confidence": "low", "review": True,
+        },
+    }
+
+
+def _extract_group_block(body, label_prefix):
+    """The `<div class="grp">...</div>` block whose header starts with
+    `label_prefix`, located structurally by counting div open/close tags
+    from the match, never by a page-wide substring search - the registry
+    status string legitimately appears elsewhere on the page, on rows
+    where it is a real lookup result."""
+    marker = f'<div class="hd"><span>{label_prefix}'
+    hd_start = body.index(marker)
+    start = body.rindex('<div class="grp">', 0, hd_start)
+    pos = start
+    depth = 0
+    while True:
+        next_open = body.find("<div", pos)
+        next_close = body.find("</div>", pos)
+        if next_close == -1:
+            raise AssertionError("unbalanced div nesting in rendered body")
+        if next_open != -1 and next_open < next_close:
+            depth += 1
+            pos = next_open + 4
+        else:
+            depth -= 1
+            pos = next_close + len("</div>")
+            if depth == 0:
+                return body[start:pos]
+
+
 def _strip_style(body):
     return re.sub(r"<style>.*?</style>", "", body, flags=re.DOTALL)
 
@@ -197,3 +243,77 @@ def test_group_header_count_matches_its_own_row_list(tmp_path):
 def test_no_run_directories_renders_a_reason_not_an_empty_page():
     body = review.render_body(None)
     assert "No stage-4 verdicts" in body
+
+
+# --- R04: the 533 host-NULL rows render as unadjudicated, never as a failed lookup ---
+
+def test_host_null_group_block_carries_no_registry_status_string(tmp_path):
+    runs_root = str(tmp_path / "runs")
+    rows = [_host_null_row(f"dead{i}.example:443") for i in range(5)]
+    # A normal, host-carrying group in the same queue - proves the registry
+    # status string is free to appear elsewhere on the page; it must simply
+    # be absent from the host-NULL group's own block.
+    rows.append(_verdict_row("resolve1.example:443", "resolve1.example", "RESOLVES",
+                              "PROVIDER_FINGERPRINT", "Netlify", "low", review_flag=True))
+    _write_run(runs_root, "2026-08-22-hostnull-run", rows)
+
+    body = review.render_body(runs_root)
+    block = _extract_group_block(body, "No dark name")
+
+    lowered = block.lower()
+    for forbidden in ("inconclusive", "registered", "unregistered", "registry",
+                       "confidence", "expired"):
+        assert forbidden not in lowered, (forbidden, block)
+
+
+def test_host_null_group_has_no_lookup_or_relookup_control(tmp_path):
+    runs_root = str(tmp_path / "runs")
+    rows = [_host_null_row(f"dead{i}.example:443") for i in range(3)]
+    _write_run(runs_root, "2026-08-22-hostnull-nocontrol-run", rows)
+
+    body = review.render_body(runs_root)
+    block = _extract_group_block(body, "No dark name")
+
+    for tag in ("<a ", "<a>", "<button", "<form", "<input"):
+        assert tag not in block, (tag, block)
+
+
+def test_host_null_rows_counted_once_and_absent_from_other_groups(tmp_path):
+    runs_root = str(tmp_path / "runs")
+    rows = [_host_null_row(f"dead{i}.example:443") for i in range(7)]
+    rows += [
+        _verdict_row(f"netlify{i}.example:443", f"netlify{i}.example", "RESOLVES",
+                     "PROVIDER_FINGERPRINT", "Netlify", "low", review_flag=True)
+        for i in range(4)
+    ]
+    _write_run(runs_root, "2026-08-22-hostnull-count-run", rows)
+
+    body = review.render_body(runs_root)
+
+    host_null_block = _extract_group_block(body, "No dark name")
+    match = re.search(r'<span class="n">(\d+)</span>', host_null_block)
+    assert match and int(match.group(1)) == 7
+
+    netlify_block = _extract_group_block(body, "Netlify")
+    assert netlify_block.count("<li>") == 4
+    assert "dead" not in netlify_block
+
+    # 7 host-null + 4 Netlify, neither dropped nor double-counted.
+    assert re.search(r'<span class="n">11</span>\s*resolve rows', body)
+
+
+def test_host_null_group_detected_from_absent_host_not_from_rdap_status(tmp_path):
+    runs_root = str(tmp_path / "runs")
+    # rdap_status deliberately NOT the INCONCLUSIVE constant - the group's
+    # meaning must come from host being absent, never from this string.
+    rows = [_host_null_row(f"dead{i}.example:443", rdap_status="REGISTERED") for i in range(2)]
+    _write_run(runs_root, "2026-08-22-hostnull-oddstatus-run", rows)
+
+    body = review.render_body(runs_root)
+    block = _extract_group_block(body, "No dark name")
+
+    assert "Nothing has been asked about these yet" in block
+    assert "not an adjudication queue" in block.lower()
+    lowered = block.lower()
+    for forbidden in ("registered", "unregistered", "inconclusive"):
+        assert forbidden not in lowered, (forbidden, block)
