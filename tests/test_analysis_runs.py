@@ -808,6 +808,130 @@ def test_drill_heading_contrast_clause_names_both_grains(conn):
         assert "in this one run" in body
 
 
+# --- D94: the drill follow-up must compare two ARM-grain rates, not a run's
+# rate wearing the arm's name ------------------------------------------------
+
+def test_drill_followup_reproduces_the_reported_d94_defect_shape_and_no_longer_shows_it(conn):
+    # D94 (real census): drilling into 2026-08-16-censys-web-27228 printed
+    # "Why is the censys_web arm's no-evidence rate (42.5%) so much higher
+    # than the censys+shodan arm's (11.7%)?" - 42.5% is that ONE run's own
+    # rate (11,580/27,238); the censys_web ARM's real rate, pooled across
+    # its two loaded runs (08-16 web + 08-17 delta), is 31.6%. Invisible
+    # whenever the drilled-into arm happens to have exactly one loaded run -
+    # the same blind spot D66 hit on the heading.
+    #
+    # Reproduced at testable scale: give the fixture's own "analysis_snapshot"
+    # arm ('censys+shodan', 12 rows, top state NOT_MCP_UNVERIFIED at 5/12 =
+    # 41.7%) a SECOND loaded run, all MCP_OPEN, so the arm's pooled
+    # NOT_MCP_UNVERIFIED rate (5/20 = 25.0%) diverges sharply from
+    # analysis_snapshot's own run rate (41.7%) - drilling into the ORIGINAL,
+    # unchanged snapshot must show the pooled 25.0%, never the run-scoped
+    # 41.7%, as "the censys+shodan arm's" rate.
+    extra_run_rows = [
+        (f"d94-open-{i}.example:443", f"d94-open-{i}.example", 443,
+         "censys+shodan", "analysis_snapshot_d94", "MCP_OPEN")
+        for i in range(8)
+    ]
+    conn.executemany(
+        "INSERT INTO state (target_id, host, port, arm, snapshot, mcp_state) "
+        "VALUES (?,?,?,?,?,?)",
+        extra_run_rows,
+    )
+    conn.commit()
+
+    pooled_n, pooled_total = conn.execute(
+        "SELECT sum(CASE WHEN mcp_state='NOT_MCP_UNVERIFIED' THEN 1 ELSE 0 END), "
+        "count(*) FROM state WHERE arm='censys+shodan'"
+    ).fetchone()
+    pooled_pct = round(100 * pooled_n / pooled_total, 1)
+    assert (pooled_n, pooled_total, pooled_pct) == (5, 20, 25.0)
+
+    run_n, run_total = conn.execute(
+        "SELECT sum(CASE WHEN mcp_state='NOT_MCP_UNVERIFIED' THEN 1 ELSE 0 END), "
+        "count(*) FROM state WHERE snapshot='analysis_snapshot'"
+    ).fetchone()
+    run_pct = round(100 * run_n / run_total, 1)
+    assert (run_n, run_total, run_pct) == (5, 12, 41.7)
+
+    body = runs.render_drilldown_body(conn, "analysis_snapshot")
+    followups_html = re.search(
+        r'<div class="followups">.*?</div></div>', body, re.DOTALL
+    ).group(0)
+    arm_question = re.findall(r"<a[^>]*>(.*?)</a>", followups_html, re.DOTALL)[0]
+
+    # The defect shape: the run's own 41.7% attributed to "the censys+shodan
+    # arm's" rate. Must be gone.
+    assert "41.7%" not in arm_question, arm_question
+    # The fix: the arm's real, pooled rate.
+    assert "25.0%" in arm_question, arm_question
+    assert "censys+shodan" in arm_question
+
+
+def test_drill_followup_percentages_are_arm_grain_for_every_loaded_snapshot(conn):
+    # AC1/AC2: re-derive both sides of the follow-up straight from the DB,
+    # for every loaded snapshot, and assert the rendered question against
+    # that re-derivation rather than a hardcoded literal - on these fixtures
+    # every arm has exactly one loaded run, so run-grain and arm-grain
+    # coincide by construction (the case that let D65's version hide the
+    # defect), and the test still passes because it checks the SAME
+    # arm-grain query the fix now uses, not a value that happens to match.
+    for snapshot in ("analysis_snapshot", "analysis_snapshot_2", "analysis_snapshot_d11_legacy"):
+        arm = conn.execute(
+            "SELECT arm FROM state WHERE snapshot=? LIMIT 1", (snapshot,)
+        ).fetchone()[0]
+        top_state = conn.execute(
+            "SELECT mcp_state FROM state WHERE snapshot=? "
+            "GROUP BY mcp_state ORDER BY count(*) DESC, mcp_state LIMIT 1",
+            (snapshot,),
+        ).fetchone()[0]
+        own_n, own_total = conn.execute(
+            "SELECT sum(CASE WHEN mcp_state=? THEN 1 ELSE 0 END), count(*) "
+            "FROM state WHERE arm=?",
+            (top_state, arm),
+        ).fetchone()
+        own_pct = round(100 * own_n / own_total, 1) if own_total else 0.0
+
+        body = runs.render_drilldown_body(conn, snapshot)
+        followups_html = re.search(
+            r'<div class="followups">.*?</div></div>', body, re.DOTALL
+        ).group(0)
+        arm_question = re.findall(r"<a[^>]*>(.*?)</a>", followups_html, re.DOTALL)[0]
+        if "arm's" not in arm_question:
+            continue  # no other arm loaded to contrast against yet
+        assert f"{own_pct}%" in arm_question, (snapshot, arm_question)
+
+
+def test_pooled_percentage_guard_has_no_exemption_for_an_arm_labelled_run_rate():
+    # D94: D65's version needed its own extra_allowed_patterns entry because
+    # its phrasing ("(41.7%) so much higher than the shodan arm's (0.0%)")
+    # never matched `_PER_ARM_PCT_RE`'s "N% of the ARM arm" shape - the
+    # exemption admitted ANY number for ANY loaded arm in that shape,
+    # including a run-scoped rate wearing an arm's name, which is exactly
+    # the defect this guard exists to catch. That exemption is gone; proven
+    # here by feeding the OLD shape through the guard with NO exemptions at
+    # all (not even runs.py's other, legitimate ones) and showing it still
+    # raises - the shape was never safe on its own.
+    old_shape = (
+        "<p>Why is the censys+shodan arm's no-evidence rate (41.7%) so much "
+        "higher than the shodan arm&#x27;s (0.0%)?</p>"
+    )
+    with pytest.raises(funnel.FunnelPooledPercentageError):
+        funnel._assert_no_pooled_percentage(
+            old_shape, loaded_arms={"censys+shodan", "shodan"}
+        )
+
+
+def test_drill_followup_exemption_pattern_for_the_old_shape_is_gone_from_source():
+    # Belt-and-braces: the exemption regex itself (not just its effect) must
+    # be gone from runs.py, not merely unreached by the current phrasing -
+    # an unreachable exemption left in place would be a landmine for the
+    # next person who reintroduces the old shape.
+    import inspect
+
+    source = inspect.getsource(runs)
+    assert "so much (?:higher than|lower than|the same as)" not in source
+
+
 # --- D71: the pooled-percentage guard must run on /drill and /runs too, and
 # a contrast clause naming an arm with more than one loaded run must
 # disclose the run count and the grain ---------------------------------------

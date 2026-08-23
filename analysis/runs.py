@@ -640,7 +640,16 @@ def _drill_state_card_html(conn, snapshot, run_total):
         "denominator means something. Counted at the state grain, the same "
         "total the run header above prints." + grain_note
     )
-    other_rates = [r for r in _state_rate_by_arm(conn, top_state) if r[0] != arm and r[2] > 0]
+    # D94: `_state_rate_by_arm` is queried once and read for BOTH sides - the
+    # follow-up below used to pair this figure's contrast side (a genuine
+    # arm-grain rate, summed across every loaded run of `contrast_arm`) with
+    # `top_pct_float` for the SUBJECT side, which is this one RUN's rate -
+    # correct only by accident when `arm` happens to have exactly one loaded
+    # run. `own_arm_pct` is the same arm-grain query the contrast side
+    # already uses, so both sides of the follow-up share a grain.
+    rates_by_arm = _state_rate_by_arm(conn, top_state)
+    own_arm_pct = next((r[3] for r in rates_by_arm if r[0] == arm), top_pct_float)
+    other_rates = [r for r in rates_by_arm if r[0] != arm and r[2] > 0]
     if other_rates:
         contrast_arm, _count, contrast_total, contrast_pct = max(
             other_rates, key=lambda r: abs(r[3] - top_pct_float)
@@ -673,15 +682,26 @@ def _drill_state_card_html(conn, snapshot, run_total):
     # sentence), one names how many sources fed this run.
     rate_word = _STATE_RATE_WORD.get(top_state, f"{top_state} rate")
     if other_rates:
-        if top_pct_float > contrast_pct:
+        # D94: compare the two ARM-grain rates (own_arm_pct, contrast_pct),
+        # never the run-grain top_pct_float - a comparator built off the
+        # wrong grain can point the wrong way even when the follow-up text
+        # is fixed to print the right number.
+        if own_arm_pct > contrast_pct:
             comparator = "higher than"
-        elif top_pct_float < contrast_pct:
+        elif own_arm_pct < contrast_pct:
             comparator = "lower than"
         else:
             comparator = "the same as"
+        # Phrased as "N% of the ARM arm's RATE" on both sides so the
+        # existing `_PER_ARM_PCT_RE` shape (funnel.py) recognises and vets
+        # each figure against `loaded_arms` on its own - D65's version used a
+        # different shape and had to be hand-added to the pooled-percentage
+        # guard's exemption list instead, which let the exact defect the
+        # guard exists to catch (an arm-labelled run rate) sail through
+        # unconditionally. No exemption is needed for this shape.
         arm_followup = (
-            f"Why is the {arm} arm's {rate_word} ({top_pct_float}%) so much "
-            f"{comparator} the {contrast_arm} arm's ({contrast_pct}%)?"
+            f"Why is {own_arm_pct}% of the {arm} arm's {rate_word} so much "
+            f"{comparator} {contrast_pct}% of the {contrast_arm} arm's {rate_word}?"
         )
     else:
         arm_followup = (
@@ -793,14 +813,16 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
             re.compile(r"against [\d.]+% in this one run"),
             re.compile(r"% of run"),
             re.compile(r'<td class="n">[\d.]+%</td>'),
-            # D65: the drill card's own cross-arm follow-up question, e.g.
-            # "(33.3%) so much lower than the shodan arm&#x27;s (100.0%)" -
-            # html.escape turns the apostrophe into &#x27; before this text
-            # ever reaches this check.
-            re.compile(
-                r"\([\d.]+%\) so much (?:higher than|lower than|the same as) "
-                r"the [\w+-]+ arm&#x27;s \([\d.]+%\)"
-            ),
+            # D94: no exemption for the drill card's cross-arm follow-up
+            # question. D65's version needed one because its phrasing didn't
+            # match `_PER_ARM_PCT_RE` below; it was a bare regex admitting
+            # ANY arm name and ANY number, including the exact defect this
+            # guard exists to catch (an arm-labelled run rate). The follow-up
+            # is now phrased "N% of the ARM arm's ..." on both sides, so
+            # `_PER_ARM_PCT_RE` (which validates the captured arm name
+            # against `loaded_arms`) strips it like any other per-arm rate -
+            # a fake or unloaded arm name in this question would still trip
+            # the bare-'%' check below.
         ),
     )
     return (

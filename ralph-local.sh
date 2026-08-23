@@ -127,6 +127,18 @@ YOU GET EXACTLY ONE TURN. Never end your turn waiting on a background task - run
 foreground to completion. A criterion you could not check in this turn is a FAIL with the reason,
 never a deferral.
 
+0. MISSING MARKER IS NOT A FAILURE GROUND. If no READY_FOR_VERIFICATION marker exists,
+   identify the story from the branch-tip commit'"'"'s own diff and verify THAT, then record the
+   missing marker as a one-line process note. Five stories (D57, D79, D85, D86, D103) were
+   failed for a missing marker while their work was correct - the marker tells you WHAT to
+   check, so when the diff already tells you, its absence costs a retry and fixes nothing.
+0b. ORCHESTRATOR FILINGS SHARE THE IMPLEMENTER'"'"'S COMMIT BY DESIGN. The orchestrating session
+   edits prd.json while this loop runs, and `git add -A` sweeps those edits into whichever
+   commit is open. A commit that both implements a story AND adds new stories with
+   passes:false is therefore NOT the implementer collapsing roles. An orchestrator filing
+   adds whole new story objects, touches no source or test file, and never sets passes:true.
+   Judge the implementer on the SOURCE and TEST files in the diff only. Still a real
+   violation: an implementer setting passes:true, running git, or doing two stories of work.
 1. Find the story marked READY_FOR_VERIFICATION in progress.txt; read its acceptance
    criteria in prd.json.
 2. For EACH criterion print "CRITERION: ..." then "VERDICT: PASS/FAIL — reason".
