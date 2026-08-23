@@ -2919,3 +2919,54 @@ non-allowlist port with only the MODERN capture cached, and doesn't have it.
 Fix direction: persist the corrected scheme in a way each cache hit can
 re-derive it (e.g. read the cached MODERN record's own recorded scheme instead
 of trusting a fresh in-memory guess), not just guard the live path.
+
+## T26 - Stage 2: stop inferring the URL scheme from a port allowlist (resume fix)
+
+### What was implemented
+Fixed the VERIFIED_FAIL from the prior T26 pass: `scheme_state` is rebuilt
+fresh on every process start, and the cache-hit branch for the MODERN probe
+(`else: modern_result = cached`) never re-derived it from the cached record,
+so a resumed run whose captures file already held a corrected (or
+wrong-guess) MODERN capture but no POST/GET would issue the remaining ladder
+at the ORIGINAL uncorrected scheme and cache that permanently.
+
+`_capture_record` (darkhosts/stages/s2_probe.py) now carries the `scheme`
+each request actually used (threaded through `_record_modern_probe` and the
+POST/GET record-building call sites in `_probe_path`). On a MODERN cache
+hit, if `scheme_state["checked"]` hasn't fired yet for this target, it now
+reads `cached["scheme"]` verbatim when present (any record written under
+this fix) and restores `scheme_state["scheme"]` from it directly - zero
+extra requests, since the correction was already proven. For a legacy
+record with no `scheme` field, it falls back to the same
+`_looks_like_https_required` diagnostic-sniffing the live path already used,
+which is strictly better than the previous no-op (does nothing) even though
+it can't recover an already-corrected-but-uncorrected-in-body legacy record
+(out of scope: real capture data isn't committed, so no such record exists
+in the repo).
+
+### Files changed
+Modified: darkhosts/stages/s2_probe.py (`_capture_record` gained a `scheme`
+kwarg; `_record_modern_probe` threads it through; the three capture-record
+call sites in `_probe_path` (MODERN x2, POST, GET) pass
+`scheme_state["scheme"]`; the MODERN cache-hit branch now restores
+`scheme_state` from the cached record instead of leaving it untouched).
+Modified: tests/test_s2_probe.py (new
+`test_resume_reuses_a_prior_correction_instead_of_the_original_guess`:
+seeds a captures file with only an already-corrected `scheme: "https"`
+MODERN record and no POST, runs `s2_probe.run()`, and asserts the POST goes
+out over https with zero wasted http connections - the exact reproduction
+the verifier gave).
+
+### Learnings
+- The fix mirrors the verifier's suggested direction exactly: persist the
+  corrected scheme so each cache hit can re-derive it, rather than trusting
+  a fresh in-memory guess that resets every process start.
+- `scheme_state["checked"]` still gates re-derivation to once per target per
+  process (first path's modern result, live or cached, decides it for the
+  rest of the walk) - unchanged from the original design, just now also
+  fires correctly on the cache-hit branch.
+- `python -m pytest -q -W error::RuntimeWarning`: 465 passed, 4 skipped,
+  offline. `python -m darkhosts --contact you@example.org --dry-run` still
+  completes stages 1-6 with no network.
+
+READY_FOR_VERIFICATION: T26

@@ -1304,6 +1304,41 @@ def test_tls_on_a_non_allowlist_port_is_reached_after_one_correction(tmp_path):
                for c in captures if c["ip"] == "1.2.3.4")
 
 
+def test_resume_reuses_a_prior_correction_instead_of_the_original_guess(tmp_path):
+    """The bug the first T26 pass shipped: scheme_state is rebuilt fresh per
+    process, so a resumed run that finds only the (already-corrected) MODERN
+    capture on disk - no POST/GET yet, because the prior run was interrupted -
+    must re-derive https from that cached record's own "scheme" field, not
+    fall back to the http guess and cache a permanently wrong-scheme POST."""
+    resolver = _alive_resolver()
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), [_target("mcp.example.com", port=3739, connect_ips=["1.2.3.4"])])
+
+    prior_modern = {
+        "target_id": "mcp.example.com:3739", "ip": "1.2.3.4", "port": 3739,
+        "host": "mcp.example.com", "path": "/mcp", "final_host": None, "final_path": None,
+        "method": "MODERN", "layer_reached": "http",
+        "dns": {"status": "OK", "a": ["1.2.3.4"], "aaaa": [], "cname_chain": []},
+        "http_status": 404, "headers": {"content-type": "text/plain"},
+        "body_snippet": "not found", "tier": None, "error": None, "cert_valid": True,
+        "scheme": "https", "observed_at": "2026-01-01T00:00:00+00:00",
+    }
+    append_jsonl(str(out_path), prior_modern)
+
+    https_url = "https://1.2.3.4:3739/mcp"
+    client = FakeClient({("POST", https_url): _alive_response()})
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    captures = read_jsonl(str(out_path))
+
+    # no wasted http connection - the correction was already known
+    assert all(url.startswith("https://") for _, url, _, _ in client.calls)
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
+    assert alive["tier"] == "high"
+    assert alive["method"] == "POST"
+
+
 def test_plain_http_on_a_non_allowlist_port_is_unaffected(tmp_path):
     """The regression to guard: a genuine dev server on a non-allowlist port
     (e.g. 3000/8080) must probe over http exactly as before, byte-identical

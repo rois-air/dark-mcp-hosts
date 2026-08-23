@@ -537,13 +537,19 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
 
 def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_result,
                      http_status, headers, body_snippet, tier, error,
-                     cert_valid=True, final_host=None, final_path=None):
+                     cert_valid=True, final_host=None, final_path=None, scheme=None):
     """`path`/`host` are what was ASKED FOR; `final_path`/`final_host` are where
     the redirect chain ended. They differ whenever a hop was followed, and a
     followed hop leaves no 3xx behind - so without these two fields a path is
     silently credited with another path's (or another host's) content, and any
     per-path yield measurement built on that is wrong. None when the request
     never reached HTTP at all.
+
+    `scheme` (T26) is the scheme this exact request used - recorded so a
+    resumed run can re-derive scheme_state from a cached record instead of
+    trusting a fresh in-memory guess, which would otherwise re-issue the
+    remaining ladder at the wrong (uncorrected) scheme. None for captures with
+    no scheme of their own (e.g. the dns-layer REDIRECT record).
     """
     return {
         "target_id": target_id,
@@ -562,6 +568,7 @@ def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_
         "tier": tier,
         "error": error,
         "cert_valid": cert_valid,
+        "scheme": scheme,
         "observed_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -1010,7 +1017,7 @@ def _harvest_oauth_path(headers, authority):
 
 async def _record_modern_probe(client, url, user_agent, authority, bucket, host_header, sni,
                                 insecure_client, target_id, connect, port, path, dns_result,
-                                output_path, existing_by_key, modern_key):
+                                output_path, existing_by_key, modern_key, scheme):
     modern_result = await _probe_modern(client, url, user_agent, authority, bucket,
                                         host_header, sni, insecure_client)
     record = _capture_record(target_id, connect, port, authority, path, _MODERN_METHOD,
@@ -1019,7 +1026,7 @@ async def _record_modern_probe(client, url, user_agent, authority, bucket, host_
                               modern_result["body_snippet"], modern_result["tier"],
                               modern_result["error"], modern_result["cert_valid"],
                               modern_result.get("final_host"),
-                              modern_result.get("final_path"))
+                              modern_result.get("final_path"), scheme)
     if modern_result["supported_versions"] is not None:
         record["supported_versions"] = modern_result["supported_versions"]
     append_jsonl(output_path, record)
@@ -1050,7 +1057,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
             await sleep_fn(config.PER_HOST_DELAY)
         modern_result = await _record_modern_probe(
             client, url(), user_agent, authority, bucket, host_header, sni, insecure_client,
-            target_id, connect, port, path, dns_result, output_path, existing_by_key, modern_key)
+            target_id, connect, port, path, dns_result, output_path, existing_by_key, modern_key,
+            scheme_state["scheme"])
         made_request = True
 
         # T26: this target's very first request is also its one chance to
@@ -1067,9 +1075,23 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                 modern_result = await _record_modern_probe(
                     client, url(), user_agent, authority, bucket, host_header, sni,
                     insecure_client, target_id, connect, port, path, dns_result,
-                    output_path, existing_by_key, modern_key)
+                    output_path, existing_by_key, modern_key, scheme_state["scheme"])
     else:
         modern_result = cached
+        # T26: a resumed run rebuilds scheme_state from scratch, so a cache hit
+        # must re-derive the correction from the cached record itself instead
+        # of trusting the fresh in-memory guess - otherwise a target whose
+        # scheme was already corrected in a prior (interrupted) run would have
+        # its remaining POST/GET issued at the original wrong guess, caching
+        # that wrong-scheme miss permanently. Recent records carry their own
+        # "scheme" verbatim; a legacy record with none falls back to the same
+        # diagnostic-sniffing the live path uses.
+        if not scheme_state["checked"]:
+            scheme_state["checked"] = True
+            if cached.get("scheme"):
+                scheme_state["scheme"] = cached["scheme"]
+            elif scheme_state["scheme"] == "http" and _looks_like_https_required(cached):
+                scheme_state["scheme"] = "https"
 
     if modern_result.get("tier") == "high":
         return modern_result, None, made_request
@@ -1101,7 +1123,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                   post_result["http_status"], post_result["headers"],
                                   post_result["body_snippet"], post_result["tier"],
                                   post_result["error"], post_result["cert_valid"],
-                                  post_result.get("final_host"), post_result.get("final_path"))
+                                  post_result.get("final_host"), post_result.get("final_path"),
+                                  scheme_state["scheme"])
         append_jsonl(output_path, record)
         existing_by_key[post_key] = record
     else:
@@ -1127,7 +1150,8 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                       get_result["http_status"], get_result["headers"],
                                       get_result["body_snippet"], get_result["tier"],
                                       get_result["error"], get_result["cert_valid"],
-                                      get_result.get("final_host"), get_result.get("final_path"))
+                                      get_result.get("final_host"), get_result.get("final_path"),
+                                      scheme_state["scheme"])
             append_jsonl(output_path, record)
             existing_by_key[get_key] = record
         else:
