@@ -1163,17 +1163,24 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
 async def _walk_paths(target_id, connect, authority, port, host_header, sni, scheme_state,
                        dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
                        output_path, existing_by_key, insecure_client, extra_paths):
-    """One full path walk (primary, then legacy if warranted) against one
-    connect address. Returns (found_high, hard_tcp_fail)."""
+    """One full path walk (registry paths, then primary, then legacy if
+    warranted) against one connect address. Returns (found_high, hard_tcp_fail).
+
+    T33: extra_paths are registry-supplied - endpoints a registry explicitly
+    published, not guesses like PRIMARY_PATHS - so every one of them is probed
+    even after an earlier one already hit tier=high. The short-circuit on a
+    high-tier hit is kept for PRIMARY_PATHS/LEGACY_PATHS; a hard TCP failure
+    still breaks out of the registry phase immediately (address-level, not
+    path-dependent)."""
     found_high = False
     hard_tcp_fail = False
     any_signal = False
     made_request = False
     tried = set()
-    paths_to_try = extra_paths + [p for p in PRIMARY_PATHS if p not in extra_paths]
 
-    while paths_to_try:
-        path = paths_to_try.pop(0)
+    registry_queue = list(extra_paths)
+    while registry_queue:
+        path = registry_queue.pop(0)
         if path in tried:
             continue
         tried.add(path)
@@ -1185,7 +1192,6 @@ async def _walk_paths(target_id, connect, authority, port, host_header, sni, sch
 
         if post_result["tier"] == "high" or (get_result and get_result["tier"] == "high"):
             found_high = True
-            break
 
         if post_result["tier"] is not None or (get_result and get_result["tier"] is not None):
             any_signal = True
@@ -1204,8 +1210,43 @@ async def _walk_paths(target_id, connect, authority, port, host_header, sni, sch
             if result is None:
                 continue
             implied = _harvest_oauth_path(result.get("headers"), authority)
-            if implied and implied not in tried and implied not in paths_to_try:
-                paths_to_try.append(implied)
+            if implied and implied not in tried and implied not in registry_queue:
+                registry_queue.append(implied)
+
+    # PRIMARY_PATHS defaults: unreached once the registry phase already
+    # proved (found_high) or killed (hard_tcp_fail) this address - otherwise
+    # short-circuits on the first high-tier hit exactly as before T33.
+    if not found_high and not hard_tcp_fail:
+        paths_to_try = [p for p in PRIMARY_PATHS if p not in tried]
+
+        while paths_to_try:
+            path = paths_to_try.pop(0)
+            if path in tried:
+                continue
+            tried.add(path)
+
+            post_result, get_result, made_request = await _probe_path(
+                target_id, connect, authority, port, host_header, sni, path, scheme_state,
+                dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
+                output_path, existing_by_key, made_request, insecure_client)
+
+            if post_result["tier"] == "high" or (get_result and get_result["tier"] == "high"):
+                found_high = True
+                break
+
+            if post_result["tier"] is not None or (get_result and get_result["tier"] is not None):
+                any_signal = True
+
+            if post_result["layer_reached"] == "tcp" and post_result["error"]:
+                hard_tcp_fail = True
+                break
+
+            for result in (post_result, get_result):
+                if result is None:
+                    continue
+                implied = _harvest_oauth_path(result.get("headers"), authority)
+                if implied and implied not in tried and implied not in paths_to_try:
+                    paths_to_try.append(implied)
 
     # Legacy-transport branch (T15): only when this walk already showed an
     # MCP signal - never on the silent majority - so a post-T14 re-probe can

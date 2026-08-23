@@ -175,6 +175,28 @@ def test_liveness_and_mcp_state_are_both_emitted(tmp_path):
     assert rec["mcp_state"] == "MCP_OPEN"
 
 
+def test_extra_registry_path_capture_does_not_flip_mcp_state(tmp_path):
+    # T33: probing every registry-supplied path (instead of stopping at the
+    # first high-tier hit) adds captures but must never change the target's
+    # aggregate mcp_state - a handshake capture already wins MCP_OPEN under
+    # the first-match ordering regardless of what else is on record.
+    in_path = tmp_path / "02_captures.jsonl"
+    _write_captures(in_path, [
+        _capture("1.1.1.1", 443, "mcp.example.com", "/mcp/preflight", "POST",
+                  layer_reached="http", http_status=406, tier="high",
+                  headers={"mcp-session-id": "abc"},
+                  body_snippet='{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","serverInfo":{"name":"x"}}}'),
+        _capture("1.1.1.1", 443, "mcp.example.com", "/mcp", "POST",
+                  layer_reached="http", http_status=404, tier=None,
+                  body_snippet="not found"),
+    ])
+
+    records = s3_classify.run(input_path=str(in_path), output_path=str(tmp_path / "03.json"))
+    rec = _target(records, "mcp.example.com")
+    assert rec["resolution_status"] == "ALIVE_MCP"
+    assert rec["mcp_state"] == "MCP_OPEN"
+
+
 def test_handshake_version_below_the_offer_is_recorded_as_the_servers_ceiling(tmp_path):
     """A reply lower than what we offered is the whole point of offering the
     newest: it is the server's own latest supported revision, not an artifact of

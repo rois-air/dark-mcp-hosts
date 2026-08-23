@@ -705,6 +705,48 @@ def test_legacy_paths_skipped_when_the_target_shows_no_signal_at_all(tmp_path, m
     assert "https://1.2.3.4:443/sse" not in calls
 
 
+def test_registry_high_tier_hit_does_not_skip_remaining_registry_paths(tmp_path):
+    # T33: extra_paths (target["paths"]) are registry-supplied evidence, not
+    # guesses - a high-tier hit on the first one must not discard the second.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"],
+                     paths=["/mcp/preflight", "/mcp"])]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    client = FakeClient({
+        ("POST", "https://1.2.3.4:443/mcp/preflight"): _alive_response(),
+        ("POST", "https://1.2.3.4:443/mcp"): FakeStreamResponse(
+            404, {"content-type": "text/plain"}, body=b"not found"),
+    })
+    resolver = _alive_resolver()
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    captures = read_jsonl(str(out_path))
+
+    preflight_hit = _legacy_captures(captures, path="/mcp/preflight", method="POST")
+    second_registry_path = _legacy_captures(captures, path="/mcp", method="POST")
+    assert preflight_hit and preflight_hit[0]["tier"] == "high"
+    assert second_registry_path, "second registry path must still be probed after an earlier high-tier hit"
+
+
+def test_registry_hard_tcp_failure_stops_remaining_registry_paths(tmp_path):
+    # A hard TCP failure is address-level (fails before Host/SNI is even
+    # sent), so it still short-circuits the registry-path walk immediately.
+    seed = [_target("mcp.example.com", connect_ips=["1.2.3.4"],
+                     paths=["/mcp/preflight", "/mcp"])]
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), seed)
+    client = FakeClient({})  # unplanned url -> ConnectError on every call
+    resolver = _alive_resolver()
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    captures = read_jsonl(str(out_path))
+
+    assert any(c["path"] == "/mcp/preflight" for c in captures)
+    assert not any(c["path"] == "/mcp" for c in captures)
+
+
 def test_oauth_harvested_path_is_probed_for_this_target_only(tmp_path, monkeypatch):
     monkeypatch.setattr(s2_probe, "PRIMARY_PATHS", ["/mcp"])
     monkeypatch.setattr(s2_probe, "LEGACY_PATHS", [])

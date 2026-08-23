@@ -3606,3 +3606,77 @@ Modified (data, not code): data/rdap_cache.json (removed the gone.com entry).
 READY_FOR_VERIFICATION: T32
 
 VERIFIED_PASS: T32 — Adversarially confirmed all 5 acceptance criteria: (1) data/rdap_cache.json byte-identical (md5 831d1f292eb9130237bdb1dbd3455477) and mtime-identical across two full suite runs; (2) RdapCache() with no explicit path resolves into tmp_path via the new autouse _isolate_darkhosts_paths fixture, confirmed by test_conftest_isolation.py and by inspecting rdap_cache.py's lazy env-var read; (3) manually injected a throwaway test writing into data/ and confirmed the session-scoped guard raised AssertionError naming the file and failed the run, then removed the probe test/file; (4) data/rdap_cache.json's 356 entries contain no gone.com key; (5) pytest -q is green (492 passed, 4 skipped) and a diff of tests/test_watch.py and tests/test_config.py between the pre-T32 and T32 commits is byte-identical, confirming no assertions changed — only tests/conftest.py and tests/test_conftest_isolation.py were added. prd.json T32 passes set to true.
+
+---
+
+## T33 - Stage 2 - a high-tier hit on registry path #1 discards registry path #2 unprobed
+
+### Verification plan (one sentence per acceptance criterion)
+- Registry paths ['/mcp/preflight', '/mcp'], first hits high tier: build a
+  seed target with both as `paths`, plan the first as the FastMCP-style
+  high-tier fixture and the second as a plain 404, assert captures exist for
+  both paths.
+- No registry paths, PRIMARY_PATHS[0] hits high: already covered by the
+  pre-existing `test_high_tier_post_fixture_grades_high_and_stops_the_walk`,
+  unaffected since the registry phase is a no-op when `extra_paths` is empty.
+- Hard TCP failure on the first registry path: plan an unplanned/ConnectError
+  client against both registry paths, assert only the first is attempted.
+- Target-level mcp_state unchanged: feed s3_classify two captures for one
+  target (a HANDSHAKE at `/mcp/preflight` plus a plain 404 at `/mcp`) and
+  assert `mcp_state` is still `MCP_OPEN`, matching the single-capture case.
+- Full suite green and offline: `python -m pytest -q`.
+
+### What was implemented
+- `darkhosts/stages/s2_probe.py::_walk_paths` — split the single combined
+  `paths_to_try` queue into two sequential phases. Phase 1 walks
+  `extra_paths` (the registry-supplied paths straight from the seed record's
+  `paths` field) to completion: a `tier == "high"` hit sets `found_high` but
+  no longer `break`s, so every registry path is probed regardless of an
+  earlier hit; a hard TCP failure (`layer_reached == "tcp"` and `error`) still
+  breaks immediately, since that failure is address-level and every
+  remaining path against the same address would fail identically. RFC 9728
+  harvest during this phase still appends any implied path into the same
+  registry queue, unchanged in spirit from before. Phase 2 (the
+  `PRIMARY_PATHS` defaults) only runs `if not found_high and not
+  hard_tcp_fail` — i.e. only when the registry phase didn't already prove or
+  kill the target — and keeps the original break-on-first-high-tier-hit
+  short-circuit verbatim, including its own RFC 9728 harvest. The
+  `LEGACY_PATHS` branch and its `any_signal` gate are untouched other than
+  reading `tried`/`found_high`/`hard_tcp_fail`/`any_signal` now threaded
+  across both phases instead of one loop.
+- `tests/test_s2_probe.py` —
+  `test_registry_high_tier_hit_does_not_skip_remaining_registry_paths` (AC1)
+  and `test_registry_hard_tcp_failure_stops_remaining_registry_paths` (AC3).
+- `tests/test_s3_classify.py` —
+  `test_extra_registry_path_capture_does_not_flip_mcp_state` (AC4), proving
+  the extra capture T33 now produces doesn't change the target's mcp_state
+  under the first-match state machine.
+
+### Files changed
+Modified: darkhosts/stages/s2_probe.py, tests/test_s2_probe.py,
+tests/test_s3_classify.py.
+
+### Learnings
+- The existing combined-queue implementation deduped `extra_paths` and
+  `PRIMARY_PATHS` via one `paths_to_try = extra_paths + [p for p in
+  PRIMARY_PATHS if p not in extra_paths]` list; splitting into two phases
+  needed the dedup to move to a shared `tried` set instead
+  (`paths_to_try = [p for p in PRIMARY_PATHS if p not in tried]` for phase 2),
+  which is the same net effect — a path already probed in phase 1 is skipped
+  in phase 2 — without reintroducing a single queue that would blur which
+  phase's break-semantics apply to a given path.
+- No change needed to `_walk_paths`'s call sites or its `(found_high,
+  hard_tcp_fail)` return contract — the connect_ips advancement logic and the
+  outer per-connect-address loop in `probe_target` read only those two
+  booleans, so this story is entirely contained inside `_walk_paths`.
+- Confirmed AC4's premise directly: `s3_classify.classify_mcp_state`'s
+  first-match ordering means any single HANDSHAKE-bearing capture already
+  wins `MCP_OPEN` outright — adding a second, lower-signal capture for the
+  same target (a plain 404) contributes no evidence that could win an earlier
+  slot in the ordering, so the extra capture T33 introduces cannot flip a
+  target's classification, matching the story's explicit "this is a counting
+  bug, not a classification bug" framing.
+- `python -m pytest -q`: 495 passed, 4 skipped (pre-existing golden-fixture
+  skip-if-baseline-mismatch tests, unrelated), offline, 7.6s.
+
+READY_FOR_VERIFICATION: T33
