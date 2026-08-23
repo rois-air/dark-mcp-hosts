@@ -50,7 +50,7 @@ import html as html_lib
 import os
 import re
 
-from . import cards, derivations, derive, inventory, load, watch_reader
+from . import cards, derivations, derive, inventory, load, targets, watch_reader
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 _ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
@@ -519,6 +519,29 @@ _VERDICTS_FALLBACK_CAVEAT = (
 )
 
 
+def _provenance_handoff_caveat(conn):
+    """D64: mockup.html:229-230 ends this coverage caveat with 'Filter by
+    provenance below...'. Restoring that verbatim would send a reader to
+    /targets' own provenance filter even on a load where it offers nothing
+    to narrow (D46: every row NULL, so only 'any' and 'ABSENT' are
+    selectable there). Checked against the exact same live distinct-value
+    count /targets' own _provenance_label reads, so the branch always
+    matches what /targets can actually do - never a fixed wording picked
+    ahead of the data."""
+    distinct = targets._distinct(conn, "provenance", source=targets._FILTER_UNION_SOURCE)
+    if distinct:
+        return (
+            ' Filter by provenance on <a href="/targets">/targets</a> to '
+            'separate published names from scanner artefacts.'
+        )
+    present, total = conn.execute(targets.PROVENANCE_COVERAGE_SQL).fetchone()
+    return (
+        f' The <code>provenance</code> axis carries no values yet — {_n(present)} '
+        f'of {_n(total)} rows — so there is nothing to filter by on /targets until '
+        'that field lands upstream.'
+    )
+
+
 def _overstatement_caveat_html(hosts):
     """D51/D14: the takeoverable count's own most severe caveat, DERIVED from
     `derivations.overstatement_candidates` rather than naming a fixed host -
@@ -709,6 +732,7 @@ def _fallback_coverage_stage_html(conn, total_names, reason, composition_note_ht
         inconclusive=_n(fallback["inconclusive"]), reason=reason,
     )
     caveat += _overstatement_caveat_html(derivations.overstatement_candidates(conn))
+    caveat += _provenance_handoff_caveat(conn)
 
     takeover = derivations.takeoverable_from_verdicts(conn)
     return (

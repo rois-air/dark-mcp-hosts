@@ -655,6 +655,69 @@ def test_fallback_coverage_matches_the_independent_name_grain_query(conn):
     assert f"Coverage first: RDAP has run on {independent} of 21 names" in body
 
 
+# --- D64: the coverage caveat's hand-off is chosen from the live count,
+# never a fixed wording that could point a reader at a filter with nothing
+# to narrow -------------------------------------------------------------------
+
+def test_provenance_handoff_names_targets_when_it_can_narrow_over_http(db_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route, follow
+    # the sentence's own claim to /targets, and parse THAT route's own
+    # <select name="provenance"> independently of funnel.py.
+    from analysis import targets as targets_mod
+    c = sqlite3.connect(db_path)
+    try:
+        distinct = targets_mod._distinct(c, "provenance", source=targets_mod._FILTER_UNION_SOURCE)
+        assert len(distinct) >= 1  # this fixture set genuinely has real values
+    finally:
+        c.close()
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        caveat = body.split('<div class="caveat danger">')[1].split("</div>")[0]
+        assert 'href="/targets"' in caveat
+        assert "no values yet" not in caveat
+
+        status, targets_body = _get(srv, "/targets")
+        assert status == 200
+        select = targets_body.split('name="provenance"')[1].split("</select>")[0]
+        non_empty_values = re.findall(r'<option value="([^"]+)"', select)
+        assert len(non_empty_values) >= 2
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
+
+
+def test_provenance_handoff_says_no_values_yet_when_the_axis_is_empty_over_http(tmp_path):
+    # analysis_snapshot_d47_rollup carries a provenance KEY on every verdict
+    # but every value is null - the axis exists but has nothing to narrow by,
+    # so the hand-off must say so rather than point at /targets regardless.
+    from analysis import targets as targets_mod
+    db_path = str(tmp_path / "d64_empty.sqlite")
+    load.load_snapshot(FIXTURE_D47, db_path)
+    c = sqlite3.connect(db_path)
+    try:
+        distinct = targets_mod._distinct(c, "provenance", source=targets_mod._FILTER_UNION_SOURCE)
+        assert distinct == []  # confirms this fixture is genuinely the empty case
+    finally:
+        c.close()
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        caveat = body.split('<div class="caveat danger">')[1].split("</div>")[0]
+        assert "no values yet" in caveat
+        assert 'href="/targets"' not in caveat
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_watch_present_names_both_sources(conn):
     # D41 acceptance #4: with a watch run present, the watcher's own figure
     # takes precedence over the in-snapshot verdicts fallback, but BOTH are
