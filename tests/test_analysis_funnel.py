@@ -505,6 +505,66 @@ def test_access_stage_is_labelled_a_separate_axis_and_not_nested(conn):
     assert "a separate axis, not a rung" in body
 
 
+# --- D72: the per-rung composition cross-reference must not claim a scoped
+# rung shares the seed strip's split when it measurably does not ------------
+
+def test_composition_xref_differs_says_so_and_still_names_the_strip(conn):
+    # The unit-level contract `_composition_xref` picks between: an
+    # obviously-different scoped population (half of one run, none of
+    # another) must render the "differs" sentence, never the blanket "same
+    # split applies" claim - and both sentences still point back to the
+    # Seeded & probed rung, so the D53 regression's substring count
+    # (`Per-run composition: see the`) keeps matching either one.
+    strip_rows = [{"snapshot": "a", "arm": "x", "targets": 50}, {"snapshot": "b", "arm": "x", "targets": 50}]
+    same_rows = [{"snapshot": "a", "arm": "x", "targets": 10}, {"snapshot": "b", "arm": "x", "targets": 10}]
+    differing_rows = [{"snapshot": "a", "arm": "x", "targets": 9}, {"snapshot": "b", "arm": "x", "targets": 1}]
+    same_html = funnel._composition_xref(strip_rows, same_rows)
+    differs_html = funnel._composition_xref(strip_rows, differing_rows)
+    assert same_html == funnel._COMPOSITION_XREF_SAME
+    assert differs_html == funnel._COMPOSITION_XREF_DIFFERS
+    assert "differ" in differs_html
+    assert "the same deduplicated-union split applies" not in differs_html
+    for html in (same_html, differs_html):
+        assert "Per-run composition: see the" in html
+
+
+def test_composition_xref_treats_a_rung_with_no_matching_rows_as_differing(conn):
+    # A rung whose own population has no row left in this DB (e.g. an
+    # empty judged/dark host list) has no split to compare - must not
+    # silently claim "the same split applies" for data it cannot see.
+    strip_rows = funnel.composition(conn)
+    assert funnel._composition_xref(strip_rows, []) == funnel._COMPOSITION_XREF_DIFFERS
+
+
+def test_confidence_rung_keeps_the_same_composition_claim(conn):
+    # mcp_confidence's bands partition the EXACT same rows the strip does
+    # (the header's own probe_targets) - the one rung this claim is
+    # actually true for, on any fixture.
+    body = funnel.render_body(conn)
+    conf_start = body.index("MCP confidence</div>")
+    access_start = body.index("Access</div>")
+    assert funnel._COMPOSITION_XREF_SAME in body[conf_start:access_start]
+
+
+def test_access_and_dark_rungs_state_the_split_differs_on_this_fixture(conn):
+    # D72's own defect: on this fixture, access (14 of 24 probe targets) and
+    # the narrow-dark rung (3 of 24) are both proper subsets whose per-run
+    # shares provably diverge from the strip's - confirmed independently
+    # against the raw compositions before trusting the rendered wording.
+    strip_rows = funnel.composition(conn)
+    assert funnel._composition_differs(strip_rows, funnel.access_composition(conn))
+    assert funnel._composition_differs(strip_rows, funnel.dark_narrow_composition(conn))
+    body = funnel.render_body(conn)
+    access_start = body.index("Access</div>")
+    dark_start = body.index("Live / dark</div>")
+    takeoverable_start = body.index("Takeoverable</div>")
+    assert "this rung is scoped to a subset" in body[access_start:dark_start]
+    assert "this rung is scoped to a subset" in body[dark_start:takeoverable_start]
+    # Never the blanket claim the D72 defect made for these two rungs.
+    assert "the same deduplicated-union split applies" not in body[access_start:dark_start]
+    assert "the same deduplicated-union split applies" not in body[dark_start:takeoverable_start]
+
+
 def test_narrow_dark_is_the_headline_wide_is_a_labelled_second_number(conn):
     body = funnel.render_body(conn)
     assert "3 hostnames dark" in body

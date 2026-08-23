@@ -690,6 +690,23 @@ def takeoverable_from_verdicts(conn):
     return {"judged": judged, "takeoverable": takeoverable}
 
 
+# D72: the host list behind `takeoverable_from_verdicts`' own `judged` count
+# - used by funnel.py to build that rung's own per-run composition (never to
+# recompute the judged/takeoverable counts themselves, which stay owned by
+# TAKEOVERABLE_FROM_VERDICTS_SQL above).
+JUDGED_TAKEOVERABLE_HOSTS_SQL = (
+    "SELECT DISTINCT host FROM inventory WHERE kind != 'ip' AND verdict_takeoverable IS NOT NULL"
+)
+
+
+def judged_takeoverable_hosts(conn):
+    """Every hostname (kind != 'ip') stage 4 ever recorded a takeover
+    verdict for, on at least one port - the same population
+    `takeoverable_from_verdicts`' `judged` count sums, as a host list rather
+    than a count."""
+    return [row[0] for row in conn.execute(JUDGED_TAKEOVERABLE_HOSTS_SQL).fetchall()]
+
+
 # D51: the takeoverable count's own most severe caveat (D14), derived rather
 # than naming a fixed host. The shape: a verdict of takeoverable=1 recorded
 # against a resolution_status this census's OWN probe currently calls ALIVE -

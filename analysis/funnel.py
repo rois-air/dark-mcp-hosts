@@ -147,6 +147,69 @@ def composition(conn):
     return [{"snapshot": r[0], "arm": r[1], "targets": r[2]} for r in rows]
 
 
+# D72: the access/live-dark rungs' own per-run composition, at the SAME
+# probe-target grain as COMPOSITION_SQL but scoped to that rung's own
+# population - `mcp_confidence != 'NONE'` is exactly ACCESS_TARGETS_SQL's
+# own WHERE clause below, and `resolution_status IN (...)` is
+# dark_narrow_reason_split's (derivations.py), so each is guaranteed to sum
+# to that rung's own already-displayed total rather than a second,
+# independently-derived figure that could drift from it.
+ACCESS_COMPOSITION_SQL = (
+    "SELECT snapshot, arm, count(*) FROM inventory_derived "
+    "WHERE access IS NOT NULL GROUP BY snapshot, arm ORDER BY snapshot"
+)
+DARK_NARROW_COMPOSITION_SQL = (
+    "SELECT snapshot, arm, count(*) FROM inventory_derived "
+    "WHERE resolution_status IN ('NO_DNS','DANGLING_CNAME') "
+    "GROUP BY snapshot, arm ORDER BY snapshot"
+)
+
+
+def access_composition(conn):
+    """Per-run counts of the MCP-positive subset only - same shape as
+    `composition()`, scoped like `access_bands`."""
+    rows = conn.execute(ACCESS_COMPOSITION_SQL).fetchall()
+    return [{"snapshot": r[0], "arm": r[1], "targets": r[2]} for r in rows]
+
+
+def dark_narrow_composition(conn):
+    """Per-run counts of the narrow-dark subset only - same shape as
+    `composition()`, scoped like `dark_definitions`'s 'narrow' row."""
+    rows = conn.execute(DARK_NARROW_COMPOSITION_SQL).fetchall()
+    return [{"snapshot": r[0], "arm": r[1], "targets": r[2]} for r in rows]
+
+
+# D72: the takeoverable rung's own per-run composition has no WHERE clause
+# of its own - its population is a HOST list (the watcher's dark rows, or
+# this snapshot's own judged-verdict hosts), not a column predicate on
+# inventory_derived - so it is built with a parametrised `host IN (...)`
+# instead of a named SQL constant. Shape shown here for the collapsed
+# <details> query panel, since the real statement's parameter list can't be
+# inlined there without exposing real hostnames.
+HOST_SCOPED_COMPOSITION_SQL_SHAPE = (
+    "SELECT snapshot, arm, count(*) FROM inventory_derived "
+    "WHERE host IN (<this rung's own hostnames>) GROUP BY snapshot, arm ORDER BY snapshot"
+)
+
+
+def _host_scoped_composition(conn, hosts):
+    """Per-run counts of inventory_derived restricted to `hosts` - same
+    shape as `composition()`, at the probe-target (port) grain, so a
+    multi-port host contributes one row per port exactly like the strip
+    does. Never asserted against a NAME-grain figure computed elsewhere
+    (the takeoverable rung's own headline count) - that would compare two
+    different grains as though they were a partition of one another."""
+    if not hosts:
+        return []
+    placeholders = ",".join("?" * len(hosts))
+    sql = (
+        f"SELECT snapshot, arm, count(*) FROM inventory_derived "
+        f"WHERE host IN ({placeholders}) GROUP BY snapshot, arm ORDER BY snapshot"
+    )
+    rows = conn.execute(sql, list(hosts)).fetchall()
+    return [{"snapshot": r[0], "arm": r[1], "targets": r[2]} for r in rows]
+
+
 CONFIDENCE_HOST_ROWS_SQL = (
     f"SELECT mcp_confidence, count(*) FROM ({HOST_GRAIN_UNION_SQL}) GROUP BY mcp_confidence"
 )
@@ -621,7 +684,7 @@ def _composition_strip_html(rows, expected_total):
     SAME bars (always summing to the header's whole-union total) under every
     rung's own, differently-scoped number, which reads as a decomposition of
     a figure it does not partition (a 797-target rung under a 65,659-wide
-    bar). Every other rung now gets `_COMPOSITION_XREF`, a one-line pointer
+    bar). Every other rung now gets `_composition_xref`'s one-line pointer
     back to this one. D38: the legend is followed by an explicit sentence
     naming the grain and stating outright that this is not a re-partition of
     the stage it sits under (and not always what /runs prints for the same
@@ -655,15 +718,63 @@ def _composition_strip_html(rows, expected_total):
 
 
 # D53: mockup.html's #funnel has exactly ONE `<div class="strip">`, on the
-# "Seeded & probed" rung - not one per stage. Every other rung gets this
+# "Seeded & probed" rung - not one per stage. Every other rung gets a
 # one-line cross-reference instead of a repeated (and, for a filtered/scoped
 # rung, actively misleading - it decomposes a total 82x larger than the
 # rung's own number) copy of the same bar.
-_COMPOSITION_XREF = (
+#
+# D72: that cross-reference used to make ONE claim regardless of the rung -
+# "the same...split applies to every rung on this page" - which is only true
+# for a rung that partitions the EXACT SAME rows the strip does
+# (mcp_confidence: its bands sum to the header's own probe_targets, the
+# strip's own total). Every other rung (access, live/dark, takeoverable) is
+# scoped to a proper SUBSET of the union, and a subset's own per-run shares
+# are not obliged to match the whole union's - measured on the real census,
+# the live/dark rung's split (3.9/30.7/14.9/50.4%) differs from the strip's
+# (24.9/41.3/18.9/14.9%) by more than a point in every run. `_composition_xref`
+# below picks between the two sentences below by actually comparing the
+# rung's own per-run shares against the strip's, never by which rung it is -
+# a rung that happens to become non-scoped on a future data shape gets the
+# "same" sentence back automatically, and one that becomes scoped gets
+# "differs" the same way.
+_COMPOSITION_XREF_SAME = (
     '<p class="gloss">Per-run composition: see the <b>Seeded &amp; probed</b> '
     "rung above — the same deduplicated-union split applies to every rung on "
     "this page, not just its own count.</p>"
 )
+_COMPOSITION_XREF_DIFFERS = (
+    '<p class="gloss">Per-run composition: see the <b>Seeded &amp; probed</b> '
+    "rung above for the deduplicated-union split — this rung is scoped to a "
+    "subset of it, and its own per-run split differs from that one (see the "
+    "query below for this rung's own per-run counts).</p>"
+)
+
+
+def _composition_pct_by_snapshot(rows):
+    total = sum(r["targets"] for r in rows)
+    if not total:
+        return {}
+    return {r["snapshot"]: 100.0 * r["targets"] / total for r in rows}
+
+
+def _composition_differs(strip_rows, rung_rows, tol=1.0):
+    """True unless `rung_rows` (composition()-shaped, scoped to one rung's
+    own population) splits the loaded runs in the same proportions as
+    `strip_rows` (the seed rung's own, whole-union composition) - within
+    `tol` percentage points on every loaded snapshot. An empty/all-zero rung
+    (no row of its own population survives in this DB) has no split to
+    compare and is treated as differing rather than silently claiming
+    sameness it cannot support."""
+    rung_pct = _composition_pct_by_snapshot(rung_rows)
+    if not rung_pct:
+        return True
+    strip_pct = _composition_pct_by_snapshot(strip_rows)
+    snapshots = set(strip_pct) | set(rung_pct)
+    return any(abs(strip_pct.get(s, 0.0) - rung_pct.get(s, 0.0)) > tol for s in snapshots)
+
+
+def _composition_xref(strip_rows, rung_rows):
+    return _COMPOSITION_XREF_DIFFERS if _composition_differs(strip_rows, rung_rows) else _COMPOSITION_XREF_SAME
 
 
 def _stage_html(title, subtitle, val_html):
@@ -698,20 +809,26 @@ def _watch_absence_reason(watch_dir):
     return None
 
 
-def _takeoverable_stage_html(conn, watch_dir, provenance, composition_note_html):
+def _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows):
     total_names = header_counts(conn)["names"]
     reason = _watch_absence_reason(watch_dir)
     if reason:
-        return _fallback_coverage_stage_html(conn, total_names, reason, composition_note_html)
+        return _fallback_coverage_stage_html(conn, total_names, reason, strip_rows)
     run = watch_reader.load_run(watch_dir)
     fallback = derivations.rdap_coverage_from_verdicts(conn)
+    # D72: this rung's own population is the watcher's dark rows (takeoverable
+    # + dark_not_takeoverable, watch_reader.all_dark_rows) - not the whole
+    # union the strip splits - so its own per-run shares are compared against
+    # the strip's rather than assumed to match it.
+    hosts = sorted({r["host"] for r in watch_reader.all_dark_rows(run) if r.get("host")})
+    composition_html = _composition_xref(strip_rows, _host_scoped_composition(conn, hosts))
     return watch_reader.render_takeoverable_stage(
-        run, total_names, provenance=provenance, composition_html=composition_note_html,
+        run, total_names, provenance=provenance, composition_html=composition_html,
         verdicts_fallback=fallback,
     )
 
 
-def _fallback_coverage_stage_html(conn, total_names, reason, composition_note_html):
+def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     """The Takeoverable rung when no watch/<date>.json run exists yet - D41:
     the question is not unmeasured just because the watcher hasn't run.
     Stage 4's own verdict already sits in this snapshot's `verdicts` table
@@ -742,6 +859,12 @@ def _fallback_coverage_stage_html(conn, total_names, reason, composition_note_ht
     caveat += _provenance_handoff_caveat(conn)
 
     takeover = derivations.takeoverable_from_verdicts(conn)
+    # D72: this rung's own population is every host stage 4 ever judged
+    # (derivations.judged_takeoverable_hosts) - a proper subset of the whole
+    # union the strip splits, so its own per-run shares are compared against
+    # the strip's rather than assumed to match it.
+    hosts = derivations.judged_takeoverable_hosts(conn)
+    composition_html = _composition_xref(strip_rows, _host_scoped_composition(conn, hosts))
     return (
         '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
         '<div class="s">read from this snapshot\'s own verdicts, not the watcher'
@@ -749,7 +872,7 @@ def _fallback_coverage_stage_html(conn, total_names, reason, composition_note_ht
         '<div class="big"><a href="/targets?takeover=takeoverable">'
         f'{_n(takeover["takeoverable"])}</a> <small>of {_n(takeover["judged"])} '
         'judged</small></div>'
-        f'{composition_note_html}'
+        f'{composition_html}'
         f'<div class="caveat danger">{caveat}</div></div></div>'
     )
 
@@ -782,7 +905,8 @@ def render_body(conn, watch_dir=None, provenance=None):
     disagreement_gap = disagreement.get("disagreement", _empty_band)
     disagreement_impossible = disagreement.get("impossible_handshake_marked_dark", _empty_band)
 
-    composition_html = _composition_strip_html(composition(conn), probe_targets)
+    strip_rows = composition(conn)
+    composition_html = _composition_strip_html(strip_rows, probe_targets)
 
     # /runs counts state's own distinct (host,port) grain, which `inventory`
     # (this header's own `probe_targets`) is always a strict subset of - the
@@ -807,7 +931,12 @@ def render_body(conn, watch_dir=None, provenance=None):
             for band in _CONFIDENCE_ORDER if band in conf_bands
         )
         + "</div>"
-        + _COMPOSITION_XREF
+        # D72: mcp_confidence's bands partition the SAME rows the strip does
+        # (asserted above against the header's own host_rows/probe_targets)
+        # - comparing strip_rows against itself is trivially "same", kept
+        # dynamic rather than hardcoded so a future scoped confidence band
+        # would flip this automatically.
+        + _composition_xref(strip_rows, strip_rows)
         + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=_n(host_rows), targets=_n(probe_targets))}</p>'
     )
 
@@ -825,7 +954,7 @@ def render_body(conn, watch_dir=None, provenance=None):
             for band in _ACCESS_ORDER if band in acc_bands
         )
         + "</div>"
-        + _COMPOSITION_XREF
+        + _composition_xref(strip_rows, access_composition(conn))
         + f'<p class="gloss">{access_gloss}</p>'
     )
 
@@ -839,7 +968,7 @@ def render_body(conn, watch_dir=None, provenance=None):
     dark_val = (
         f'<div class="big">{_n(narrow["hostnames"])} hostnames dark <small>&middot; '
         f'{_n(narrow["probe_targets"])} probe targets</small></div>'
-        f'{_COMPOSITION_XREF}'
+        f'{_composition_xref(strip_rows, dark_narrow_composition(conn))}'
         f'<p class="gloss">{_DARK_WIDE_GLOSS.format(no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames), wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier)}</p>'
         f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]))}</div>'
     )
@@ -850,7 +979,9 @@ def render_body(conn, watch_dir=None, provenance=None):
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(CONFIDENCE_ANY_PORT_HOSTS_SQL)};\n"
         f"{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n{_e(ACCESS_ANY_PORT_HOSTS_SQL)};\n"
         f"{_e(dark_card.sql)};\n{_e(reason_split_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
-        f"{_e(derivations.SEEDLESS_STATE_SQL)};\n{_e(derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL)}"
+        f"{_e(derivations.SEEDLESS_STATE_SQL)};\n{_e(derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL)};\n"
+        f"{_e(ACCESS_COMPOSITION_SQL)};\n{_e(DARK_NARROW_COMPOSITION_SQL)};\n"
+        f"{_e(derivations.JUDGED_TAKEOVERABLE_HOSTS_SQL)};\n{_e(HOST_SCOPED_COMPOSITION_SQL_SHAPE)}"
         "</pre></details>"
     )
 
@@ -862,7 +993,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
         + _stage_html("Access", "a separate axis, not a rung", access_val)
         + _stage_html("Live / dark", "narrow definition", dark_val)
-        + _takeoverable_stage_html(conn, watch_dir, provenance, _COMPOSITION_XREF)
+        + _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows)
         + query_details
     )
     funnel_section = (
