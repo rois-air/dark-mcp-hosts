@@ -794,6 +794,39 @@ def test_checked_caveat_number_word_rises_to_three_with_a_third_bucket_over_http
         srv.server_close()
 
 
+def test_last_seen_source_options_partition_the_full_inventory_over_http(tmp_path):
+    # D81: PROBE + SEED alone left the real census's 1,097 NULL-source rows
+    # with no way to select them - ABSENT closes that (D57's fix, already in
+    # analysis/targets.py). What was still missing is this check: parse the
+    # axis's own rendered <option> values, never a hardcoded list, so a
+    # future source added to the data without a matching option shows up as
+    # a sum short of the unfiltered total rather than passing unnoticed.
+    db_path = _db_with(tmp_path, os.path.join(HERE, "fixtures", "analysis_snapshot_d09"))
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets")
+        assert status == 200
+        select_match = re.search(r'<select name="last_seen_source">(.*?)</select>', body, re.S)
+        assert select_match, "no last_seen_source control rendered"
+        values = [v for v in re.findall(r'<option value="([^"]*)"', select_match.group(1)) if v]
+        assert values, "no options found on the rendered control"
+
+        def _host_row_total(resp_body):
+            m = re.search(r'class="count">([\d,]+) host row', resp_body)
+            assert m, "no host-row count rendered"
+            return int(m.group(1).replace(",", ""))
+
+        unfiltered_total = _host_row_total(body)
+        summed = 0
+        for value in values:
+            _, filtered_body = _get(srv, f"/targets?last_seen_source={value}")
+            summed += _host_row_total(filtered_body)
+        assert summed == unfiltered_total
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_do_get_and_do_post_wrap_their_entire_body_in_a_try_except():
     # Structural guard, mirroring this project's other AST-based source
     # checks (test_detection_only, test_no_network_at_import): do_GET and
