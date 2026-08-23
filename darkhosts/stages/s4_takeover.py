@@ -174,11 +174,20 @@ def _load_host_evidence(captures_path):
     CNAME target, which is not what these are keyed by.
     """
     _NONE = (False, False, False)
-    best, rank_seen = {}, {}
+    best, rank_seen, mcp_seen = {}, {}, set()
     for capture in read_jsonl(captures_path):
         host = (capture.get("host") or "").lower()
         body = capture.get("body_snippet")
-        if not host or not body:
+        if not host:
+            continue
+        # Tracked across ALL captures for the host, not just the selected one:
+        # a handshake at /mcp and the platform's not-found page at / would
+        # otherwise let one name be judged vacant while stage 3 calls it
+        # MCP_OPEN. Nothing served a live MCP server AND a vacant-slot page in
+        # the 08-22 arms, but nothing prevented it either.
+        if capture.get("tier") == "high" or '"jsonrpc"' in (body or ""):
+            mcp_seen.add(host)
+        if not body:
             continue
         # USABILITY first, then method, then path. Stage 2 probes each path with
         # GET, POST and MODERN, and the non-GET attempts routinely draw a
@@ -196,7 +205,8 @@ def _load_host_evidence(captures_path):
         if rank_seen.get(host, _NONE) >= rank and host in best:
             continue
         best[host], rank_seen[host] = (body, capture.get("http_status")), rank
-    return {host: ev for host, ev in best.items() if rank_seen[host][0]}
+    return {host: ev + (host in mcp_seen,)
+            for host, ev in best.items() if rank_seen[host][0]}
 
 
 async def _confirm_body(client, host, contact, bucket, throttle=None):
@@ -227,7 +237,7 @@ async def _confirm_body(client, host, contact, bucket, throttle=None):
     return body.decode("utf-8", errors="ignore"), getattr(resp, "status_code", None)
 
 
-def _is_occupied(body, http_status):
+def _is_occupied(body, http_status, mcp_seen=False):
     """Did something coherent answer for this name?
 
     An occupied slot is unclaimable under EVERY mechanism at once, so this
@@ -242,6 +252,8 @@ def _is_occupied(body, http_status):
     exactly what a body fingerprint is for. JSON-RPC overrides that: an MCP
     server answering 404 with a protocol error is still an app on the slot.
     """
+    if mcp_seen:
+        return True
     if not body:
         return False
     if '"jsonrpc"' in body:
@@ -390,7 +402,8 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
 
     # Captures only ever describe `host`, so the dark lane - whose probe target
     # is the CNAME target - cannot use them.
-    body, http_status = captured if (captured and dark_reason is None) else (None, None)
+    body, http_status, mcp_seen = (
+        captured if (captured and dark_reason is None) else (None, None, False))
     if body is None:
         if dark_reason is not None:
             probe_host = final_target if confirmable else None
@@ -425,7 +438,16 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             # and no mechanism can claim it. This is the only branch that speaks
             # for the 15 vendored platforms with no body fingerprint, where the
             # comparison below has nothing to compare against.
-            if not both_match and _is_occupied(body, http_status):
+            #
+            # `mcp_seen` wins over the fingerprint outright, which is why it is
+            # checked before both_match rather than beside it: if ANY capture
+            # for this host completed an MCP handshake, an app is deployed, and
+            # a not-found page on some other path cannot unsay that. Without
+            # this a handshake at /mcp plus the platform's 404 at / would report
+            # a live MCP server as a vacant slot - stage 3 calling it MCP_OPEN
+            # while stage 4 called it claimable. No name did both in the 08-22
+            # arms, and nothing prevented it either.
+            if mcp_seen or (_is_occupied(body, http_status) and not both_match):
                 return {
                     "takeoverable": False,
                     "method": "PROVIDER_FINGERPRINT",

@@ -107,7 +107,7 @@ def test_the_body_loader_prefers_GET_over_a_method_refusal(tmp_path):
     _capture(tmp_path, "u.github.io", LIVE, "/", "POST", "405 Not Allowed", 405)
     _capture(tmp_path, "u.github.io", LIVE, "/", "GET", PAGES_NO_SITE, 404)
     bodies = s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl"))
-    assert bodies["u.github.io"] == (PAGES_NO_SITE, 404)
+    assert bodies["u.github.io"] == (PAGES_NO_SITE, 404, False)
 
 
 @pytest.mark.parametrize("status", [405, 501, 502, 503, 504])
@@ -131,7 +131,7 @@ def test_usability_outranks_the_method_the_body_came_from(tmp_path):
     _capture(tmp_path, "vacant.vercel.app", LIVE, "/", "GET", "503 Service Unavailable", 503)
     _capture(tmp_path, "vacant.vercel.app", LIVE, "/mcp", "POST", VERCEL_UNCLAIMED, 404)
     bodies = s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl"))
-    assert bodies["vacant.vercel.app"] == (VERCEL_UNCLAIMED, 404)
+    assert bodies["vacant.vercel.app"] == (VERCEL_UNCLAIMED, 404, False)
 
 
 def test_GET_then_root_still_decides_among_usable_bodies(tmp_path):
@@ -143,7 +143,7 @@ def test_GET_then_root_still_decides_among_usable_bodies(tmp_path):
     _capture(tmp_path, "taken.vercel.app", LIVE, "/", "GET", "<html>from root</html>", 200)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/", "POST", "<html>later POST</html>", 405)
     bodies = s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl"))
-    assert bodies["taken.vercel.app"] == ("<html>from root</html>", 200)
+    assert bodies["taken.vercel.app"] == ("<html>from root</html>", 200, False)
 
 
 def test_a_slot_whose_only_body_is_a_method_refusal_is_a_question_not_an_answer(tmp_path):
@@ -338,5 +338,26 @@ def test_a_documented_negative_still_buys_no_request(tmp_path):
            {"status": "OK", "a": ["203.0.113.10"], "aaaa": [],
             "cname_chain": ["svc.up.railway.app"]})
     row = _run(tmp_path)[0]                        # NoNetwork: any GET raises
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is False
+
+
+def test_a_handshake_anywhere_outranks_a_not_found_page_elsewhere(tmp_path):
+    """stage3=MCP_OPEN and stage4=vacant is a contradiction, and it was
+    reachable: the evidence loader picks ONE body, so a platform not-found page
+    at "/" could outrank an MCP handshake at "/mcp" and report a live server as
+    a claimable slot. No name did both in the 08-22 arms - which is exactly the
+    kind of "true today for a reason nobody stated" this codebase keeps finding."""
+    _setup(tmp_path, "live.vercel.app", LIVE)
+    _capture(tmp_path, "live.vercel.app", LIVE, "/mcp", "POST",
+             '{"jsonrpc":"2.0","result":{}}', 200)
+    _capture(tmp_path, "live.vercel.app", LIVE, "/", "GET", VERCEL_UNCLAIMED, 404)
+
+    body, status, mcp_seen = s4_takeover._load_host_evidence(
+        str(tmp_path / "02_captures.jsonl"))["live.vercel.app"]
+    assert (body, status) == (VERCEL_UNCLAIMED, 404), "root still wins the body"
+    assert mcp_seen is True, "but the handshake is remembered"
+
+    row = _run(tmp_path)[0]
     assert row["verdict"]["takeoverable"] is False
     assert row["verdict"]["review"] is False
