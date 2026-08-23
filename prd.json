@@ -853,7 +853,7 @@
         "WHEN a target has a multi-label public suffix (foo.example.com.br), THEN the domain asked about is example.com.br and never com.br",
         "WHEN the suite runs, THEN no test performs a live RDAP request and the suite is green offline"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T29",

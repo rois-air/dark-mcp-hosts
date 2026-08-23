@@ -3216,3 +3216,37 @@ one T27 test, added four new T28 tests, `_run` helper gained an optional
   inside the full suite run.
 
 READY_FOR_VERIFICATION: T28
+
+VERIFIED_PASS: T28 — Reviewed darkhosts/stages/s4_takeover.py's new _stub_lookup
+(reuses existing _registrable_domain and rdap.lookup with the same
+bucket/throttle/cache/bootstrap/resolver and max_age_days=0 dark-name policy
+stage 4 already uses — no reimplementation, no widened footprint). Verified
+each acceptance criterion against the actual test fixtures in
+tests/test_s4_takeover.py, re-deriving expected output by hand rather than
+trusting aggregate pass counts:
+  - REGISTERED stub -> takeoverable false, review false, no contradiction key
+    (test_dead_a_record_registered_domain_settles_as_clean_negative).
+  - UNREGISTERED stub -> takeoverable false, review true,
+    contradiction == "dead_a_record_but_registrable_domain_unregistered"
+    (test_dead_a_record_unregistered_domain_is_a_contradiction_not_a_finding) —
+    confirms the IMPORTANT POLICY (never publish as a finding) is honoured.
+  - INCONCLUSIVE (.zzz, no bootstrap entry, no resolver) -> rdap_status
+    INCONCLUSIVE, review true, zero HTTP calls
+    (test_dead_a_record_with_no_fingerprint_is_flagged_for_review).
+  - IP-literal authority -> NOT_ASKED unchanged, zero HTTP calls
+    (test_dead_a_record_ip_literal_target_stays_not_asked) — confirms T27's
+    case is untouched.
+  - Multi-label SLD (dead.foo.example7.com.br) -> RDAP request goes to
+    .../domain/example7.com.br only, bootstrap keyed on bare TLD "br"
+    (test_dead_a_record_multi_label_sld_asks_the_right_domain) — traced
+    _registrable_domain by hand (labels[-2]="com" in _MULTI_LABEL_SLDS ->
+    join(labels[-3:])) and rdap.lookup's tld = domain.rsplit(".",1)[-1]="br"
+    to confirm the request path, not just the final status.
+Ran `pytest -q`: 471 passed, 4 skipped, fully offline, no hang. Confirmed
+test_no_network_at_import's known failure-in-isolation is pre-existing (fails
+identically on HEAD~2, before T28, in a scratch worktree) and passes inside
+the full suite, so not a regression from this story. Confirmed
+test_detection_only.py's outbound-primitive confinement still holds:
+_stub_lookup calls only rdap.lookup, no new client.get/httpx construction.
+No forbidden resource-acquiring verb, no scratchpad/tmp file copied into the
+repo. prd.json T28 passes set to true.
