@@ -579,7 +579,14 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # still a clean negative, and not_claimable entries are label-only.
         unresolved = any(mech(m) is None
                          for m in _mechanisms(cname_chain, cname_platform))
-        takeoverable = auto_confirmable(cname_platform)
+        # `confirmation` says we could RECOGNISE the match without a human. It
+        # never said anyone could claim it - 11 entries are auto-confirmable
+        # with no mechanism documented true, so the dark lane was publishing
+        # findings on platforms whose claimability is an open question. The
+        # resolving lane has always required a true mechanism; this is the same
+        # null contract, finally applied to the lane that skipped it.
+        takeoverable = auto_confirmable(cname_platform) and any(
+            mech(m) is True for m in _mechanisms(cname_chain, cname_platform))
         return {
             "takeoverable": takeoverable,
             "method": "PROVIDER_FINGERPRINT",

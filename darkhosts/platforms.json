@@ -457,11 +457,11 @@
       "*.netlify.app",
       "*.netlify.com"
     ],
-    "body_fingerprint": "Not Found - Request ID",
+    "body_fingerprint": null,
     "confirmation": "manual",
     "claim_custom_domain": null,
     "claim_tenant_slot": null,
-    "caveat": "Takeable only when the name is released on the platform; a suffix match alone never confirms it. Both mechanisms UNKNOWN: Netlify's own docs never mention ownership verification, and the only material on either question is user forum posts - which additionally contradict each other on whether a deleted site's subdomain is quarantined or released. A docs page or a staff reply would settle both."
+    "caveat": "Takeable only when the name is released on the platform; a suffix match alone never confirms it. Both mechanisms UNKNOWN: Netlify's own docs never mention ownership verification, and the only material on either question is user forum posts - which additionally contradict each other on whether a deleted site's subdomain is quarantined or released. A docs page or a staff reply would settle both. 2026-08-23: removed the inherited pre-2023 fingerprint. Not replaced: the current page's wording differs from a LIVE Netlify site's own 404 only in its tail (`exist on Netlify` vs `exist on this site`), and that discrimination was not verified first-hand."
   },
   {
     "platform": "Shopify",
@@ -775,12 +775,13 @@
     "cname_patterns": [
       "*.up.railway.app"
     ],
-    "body_fingerprint": null,
-    "confirmation": "manual",
+    "body_fingerprint": "\"message\":\"Application not found\"",
+    "confirmation": "body",
     "claim_custom_domain": false,
     "claim_tenant_slot": null,
-    "claim_evidence": "Railway domains docs: a custom domain needs both records - 'Railway uses the TXT record to confirm domain ownership before routing traffic', and 'If the TXT record is missing, requests to your custom domain will return a 404 error even after the CNAME resolves.'",
-    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'. claim_tenant_slot is UNKNOWN: Railway's docs show generated domains carrying an opaque code (g05ns7.up.railway.app) but never specify the format, and say nothing about a deleted service releasing its name."
+    "claim_evidence": "Railway domains docs: a custom domain needs both records - 'Railway uses the TXT record to confirm domain ownership before routing traffic', and 'If the TXT record is missing, requests to your custom domain will return a 404 error even after the CNAME resolves.' Fingerprint measured directly in 2026-08-22 captures: 1,987 responses over 112 hosts, every one carrying `x-railway-fallback: true`, and the string never appears without that header. The header is the truer signal; the body is a faithful proxy for it and needs no new plumbing. body_confirms_tenant_slot is false because Railway staff attribute the same fallback to owned apps whose edge routes were never installed.",
+    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'. claim_tenant_slot is UNKNOWN: Railway's docs show generated domains carrying an opaque code (g05ns7.up.railway.app) but never specify the format, and say nothing about a deleted service releasing its name.",
+    "body_confirms_tenant_slot": false
   },
   {
     "platform": "Zeabur",
@@ -847,12 +848,13 @@
     "cname_patterns": [
       "*.replit.app"
     ],
-    "body_fingerprint": null,
-    "confirmation": "manual",
+    "body_fingerprint": "<title>This app isn&#39;t live yet</title>",
+    "confirmation": "body",
     "claim_custom_domain": false,
     "claim_tenant_slot": null,
-    "claim_evidence": "Replit custom-domain docs: a domain needs an A record plus a `replit-verify=...` TXT, and 'The replit-verify=... TXT record must stay in your DNS for the full lifetime of the domain' because Replit uses it for certificate issuance and renewal.",
-    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_tenant_slot is UNKNOWN: the docs give the format '<your-live-app-subdomain-name>.replit.app' with no random or account component, but never cover what happens to it when a deployment is deleted."
+    "claim_evidence": "Replit custom-domain docs: a domain needs an A record plus a `replit-verify=...` TXT, and 'The replit-verify=... TXT record must stay in your DNS for the full lifetime of the domain' because Replit uses it for certificate issuance and renewal. Vacancy page measured in 2026-08-22 captures (3 of 7 hosts, 404). Research reported this platform as having no known fingerprint; our own captures carried one. Entity-encoded apostrophe is quoted as observed - if Replit changes the encoding the match simply fails, which is the safe direction.",
+    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_tenant_slot is UNKNOWN: the docs give the format '<your-live-app-subdomain-name>.replit.app' with no random or account component, but never cover what happens to it when a deployment is deleted.",
+    "body_confirms_tenant_slot": false
   },
   {
     "platform": "Koyeb",

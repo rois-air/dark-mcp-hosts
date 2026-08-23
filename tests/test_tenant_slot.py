@@ -277,11 +277,13 @@ def test_a_live_app_settles_a_platform_that_has_no_fingerprint(tmp_path):
 
     An occupied slot is unclaimable under every mechanism at once, so a coherent
     answer settles the name without knowing anything about the platform."""
-    railway = next(e for e in PLATFORMS if e["platform"] == "Railway")
-    assert railway["body_fingerprint"] is None and railway["confirmation"] == "manual"
+    # Tailscale Funnel, not Railway: Railway grew a fingerprint on 2026-08-23
+    # and can no longer stand for the fingerprint-less case.
+    funnel = next(e for e in PLATFORMS if e["platform"] == "Tailscale Funnel")
+    assert funnel["body_fingerprint"] is None and funnel["confirmation"] == "manual"
 
-    _setup(tmp_path, "svc.up.railway.app", LIVE)
-    _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", "<html>real app</html>", 200)
+    _setup(tmp_path, "svc.tail1.ts.net", LIVE)
+    _capture(tmp_path, "svc.tail1.ts.net", LIVE, "/", "GET", "<html>real app</html>", 200)
     row = _run(tmp_path)[0]
     assert row["verdict"]["takeoverable"] is False
     assert row["verdict"]["confidence"] == "high"
@@ -301,11 +303,11 @@ def test_an_mcp_server_answering_404_is_still_an_occupied_slot(tmp_path):
 
 
 def test_a_bare_404_without_a_fingerprint_stays_a_question(tmp_path):
-    """The case the whole fingerprint apparatus exists for. Railway has no
-    signature, so a 404 could be Railway saying "no such deployment" or the
-    deployed app's own 404 page. Answering it either way would be invention."""
-    _setup(tmp_path, "svc.up.railway.app", LIVE)
-    _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", "<html>not found</html>", 404)
+    """The case the whole fingerprint apparatus exists for. Tailscale Funnel has
+    no signature, so a 404 could be the platform saying "no such deployment" or
+    the deployed app's own 404 page. Answering it either way would be invention."""
+    _setup(tmp_path, "svc.tail1.ts.net", LIVE)
+    _capture(tmp_path, "svc.tail1.ts.net", LIVE, "/", "GET", "<html>not found</html>", 404)
     row = _run(tmp_path)[0]
     assert row["verdict"]["takeoverable"] is False
     assert row["verdict"]["review"] is True
@@ -361,3 +363,35 @@ def test_a_handshake_anywhere_outranks_a_not_found_page_elsewhere(tmp_path):
     row = _run(tmp_path)[0]
     assert row["verdict"]["takeoverable"] is False
     assert row["verdict"]["review"] is False
+
+
+RAILWAY_FALLBACK = ('{"status":"error","code":404,'
+                    '"message":"Application not found","request_id":"abc"}')
+
+
+def test_railway_fallback_page_is_vacant_but_still_a_question(tmp_path):
+    """Measured in the 2026-08-22 captures: 1,987 responses over 112 hosts, and
+    the string never appears without `x-railway-fallback: true`.
+
+    It stays in review because the same fallback is served for owned, paying
+    apps whose edge routes were never installed - absent resource, not free
+    slot. Encoding it as takeoverable would be the GitHub Pages bug again."""
+    _setup(tmp_path, "svc.up.railway.app", LIVE)
+    _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", RAILWAY_FALLBACK, 404)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is True
+    assert row["verdict"]["confidence"] == "high"
+
+
+def test_railway_tenant_404_is_now_a_settled_negative(tmp_path):
+    """The payoff: a tenant framework's own 404 no longer looks like vacancy,
+    because Railway's real fallback is a different string. FastAPI's
+    `{"detail":"Not Found"}` was the most common 404 across our 240 Railway
+    hosts."""
+    _setup(tmp_path, "svc.up.railway.app", LIVE)
+    _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", '{"detail":"Not Found"}', 404)
+    row = _run(tmp_path)[0]
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is False
+    assert row["verdict"]["confidence"] == "high"
