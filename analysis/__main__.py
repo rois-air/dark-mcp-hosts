@@ -20,6 +20,10 @@ from . import load, server, sql
 # dir exists with zero runs in it).
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DEFAULT_WATCH_DIR = str(REPO_ROOT / "watch")
+# R03: same "doesn't exist in a fresh checkout" convention as DEFAULT_WATCH_DIR -
+# review.discover_run_dirs treats an absent runs/ as zero runs configured, not
+# an error.
+DEFAULT_RUNS_DIR = str(REPO_ROOT / "runs")
 
 
 def _build_parser():
@@ -40,6 +44,11 @@ def _build_parser():
     serve_p.add_argument(
         "--watch-dir", default=DEFAULT_WATCH_DIR,
         help=f"directory of watch/<date>.json runs (default: {DEFAULT_WATCH_DIR}; "
+        "pass '' for explicitly not configured)",
+    )
+    serve_p.add_argument(
+        "--runs-dir", default=DEFAULT_RUNS_DIR,
+        help=f"directory of pipeline run directories for /review (default: {DEFAULT_RUNS_DIR}; "
         "pass '' for explicitly not configured)",
     )
     return parser
@@ -81,7 +90,9 @@ def main(argv=None):
         print(sql.format_table(result))
     elif args.command == "serve":
         try:
-            running = server.make_server(args.port, args.db, args.snapshots_root, args.watch_dir)
+            running = server.make_server(
+                args.port, args.db, args.snapshots_root, args.watch_dir, runs_dir=args.runs_dir,
+            )
         except server.MissingDatabaseError as exc:
             print(f"no database at {exc.db_path} - run: python -m analysis load", file=sys.stderr)
             sys.exit(1)

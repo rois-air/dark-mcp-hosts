@@ -15,7 +15,7 @@ import sqlite3
 import threading
 from urllib.parse import parse_qsl, urlsplit
 
-from . import chat, funnel, load, runs, targets
+from . import chat, funnel, load, review, runs, targets
 
 DEFAULT_PORT = 8765
 
@@ -356,6 +356,7 @@ _ROUTES = {
     "/targets": "targets",
     "/runs": "runs",
     "/drill": "drill",
+    "/review": "review",
 }
 
 # D110: every route answers GET/HEAD; only /drill also takes POST (the chat
@@ -488,6 +489,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
         elif tab == "runs":
             body = runs.render_runs_body(conn)
+        elif tab == "review":
+            body = review.render_body(self.server.runs_dir)
         else:
             params = dict(parse_qsl(split.query))
             snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
@@ -620,7 +623,7 @@ class DashboardServer(http.server.ThreadingHTTPServer):
         or removed, not one being edited in place. Reload the census (which
         rewrites the DB) or restart the server if that matters."""
         stamps = []
-        for target in (self.db_path, self.snapshots_root, self.watch_dir):
+        for target in (self.db_path, self.snapshots_root, self.watch_dir, self.runs_dir):
             if target is None:
                 stamps.append("unconfigured")
                 continue
@@ -666,11 +669,15 @@ class DashboardServer(http.server.ThreadingHTTPServer):
         return conn
 
 
-def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, run_fn=None):
+def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None,
+                run_fn=None, runs_dir=None):
     """Build (but do not start) the server. Binds 127.0.0.1 ONLY - there is
     no parameter to change the host, on purpose. `run_fn`, if given,
     replaces chat.py's subprocess call - the test seam that lets a test
-    drive a real POST /drill without spawning the `claude` binary."""
+    drive a real POST /drill without spawning the `claude` binary.
+    `runs_dir` (R03) is the directory of pipeline run directories /review
+    reads - same "not configured" vs "configured but empty" distinction as
+    `watch_dir`, handled in review.discover_run_dirs rather than here."""
     db_path = db_path or load.DB_PATH
     if not os.path.exists(db_path):
         raise MissingDatabaseError(db_path)
@@ -680,15 +687,17 @@ def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=
     server.db_path = db_path
     server.snapshots_root = snapshots_root
     server.watch_dir = watch_dir
+    server.runs_dir = runs_dir
     server.run_fn = run_fn
     return server
 
 
-def serve(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, ready=None, run_fn=None):
+def serve(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None, ready=None,
+          run_fn=None, runs_dir=None):
     """Blocking call: build the server and serve forever. `ready`, if given,
     is called with the bound server once it is listening - the test seam
     that lets a test hit a real ephemeral port without a race."""
-    server = make_server(port, db_path, snapshots_root, watch_dir, run_fn=run_fn)
+    server = make_server(port, db_path, snapshots_root, watch_dir, run_fn=run_fn, runs_dir=runs_dir)
     if ready is not None:
         ready(server)
     try:
