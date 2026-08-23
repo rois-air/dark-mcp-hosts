@@ -177,7 +177,23 @@ def ip_keyed_summary(conn):
 FILTER_KEYS = (
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
     "takeover", "provenance", "arm", "snapshot", "domain_class", "paas_zone",
-    "kind", "host",
+    "kind", "host", "dark_reach",
+)
+
+# D92: the ONLY way to select the exact rows `_dark_reachability_caveat`
+# describes - a name that IS wide-dark on some port but whose host-grain
+# row (the strongest port wins the rollup) reads live instead, so no other
+# axis on this table can ever isolate it. Mirrors DARK_REACHABILITY_SQL's
+# own CTEs so a row this filter selects is always exactly a row that CTE
+# counts as "hidden".
+_HIDDEN_DARK_WHERE = (
+    "host IN (SELECT DISTINCT host FROM inventory WHERE kind != 'ip' "
+    "AND resolution_status IN ('NO_DNS', 'DANGLING_CNAME', 'DEAD_A_RECORD')) "
+    "AND host NOT IN (SELECT DISTINCT host FROM inventory_host_derived "
+    "WHERE resolution_status IN ('NO_DNS', 'DANGLING_CNAME', 'DEAD_A_RECORD'))"
+)
+_DARK_REACH_OPTIONS = (
+    ("hidden", "hidden by rollup (dark on a losing port)"),
 )
 
 
@@ -283,6 +299,10 @@ def _apply_filters(filters, now):
         else:
             where.append("last_seen_source = ?")
             params.append(last_seen_source)
+
+    dark_reach = filters.get("dark_reach")
+    if dark_reach == "hidden":
+        where.append(_HIDDEN_DARK_WHERE)
 
     last_seen_live = filters.get("last_seen_live")
     if last_seen_live == "never":
@@ -670,7 +690,15 @@ def _dark_reachability_caveat(conn):
     """Computed, never hardcoded (same rule D46's _checked_at_caveat/
     _provenance_label follow), so this stays honest as the census grows.
     Empty when every wide-dark name is reachable (a rollup with no
-    multi-port dark/alive split anywhere in it)."""
+    multi-port dark/alive split anywhere in it).
+
+    D92: used to end with "expand the row to see the dark port's own
+    resolution_status directly" - true only for a name you already know by
+    name; the 41,584-row table offered no axis that could ever surface one
+    of the `hidden` names on its own. `?dark_reach=hidden` (see
+    _HIDDEN_DARK_WHERE) now selects exactly this set, so the hand-off names
+    a filter a reader can actually apply instead of an action that
+    presupposes they already found the row."""
     stats = _dark_reachability(conn)
     if stats["hidden"] == 0:
         return ""
@@ -679,8 +707,10 @@ def _dark_reachability_caveat(conn):
         f"{stats['wide_dark_names']:,} wide-dark names as dark.</b> The other "
         f"{stats['hidden']:,} are dark on a port that lost this table's host-grain "
         "rollup to a live port on the same host, so their Takeover/resolution "
-        "state here reads live instead — expand the row to see the dark port's "
-        "own resolution_status directly."
+        'state here reads live instead — filter <a href="/targets?dark_reach=hidden">'
+        "Dark reachability = hidden by rollup</a> to list exactly those "
+        f"{stats['hidden']:,} names, then expand a row to see the dark port's own "
+        "resolution_status directly."
     )
 
 
@@ -864,6 +894,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         "last-seen-live range", "all dates")
     filters["paas_zone"], zone_note = _parse_paas_zone(filters["paas_zone"])
     filters["host"], host_note = _validate_host(filters["host"])
+    filters["dark_reach"], dark_reach_note = _validate_choice(
+        filters["dark_reach"], tuple(v for v, _ in _DARK_REACH_OPTIONS),
+        "dark reachability value", "all rows")
 
     rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
     port_total = probe_target_total(conn, filters, resolved_now)
@@ -888,6 +921,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         # means the census never looked. A select over the fixed watchlist
         # can't be typed wrong.
         _select_field("paas_zone", _opt_pairs(sorted(classify.PAAS_ZONES)), filters["paas_zone"], "Zone"),
+        _select_field("dark_reach", _DARK_REACH_OPTIONS, filters["dark_reach"], "Dark reachability"),
         f'<label>Host contains<input name="host" value="{_e(filters["host"])}" placeholder="e.g. herenow"></label>',
         '<label>Rows per page<input type="number" name="page_size" '
         f'min="{MIN_PAGE_SIZE}" max="{MAX_PAGE_SIZE}" value="{page_size}"></label>',
@@ -1008,7 +1042,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         page_note, size_note, zone_note, host_note,
         mcp_confidence_note, access_note, last_seen_source_note, takeover_note,
         provenance_note, arm_note, snapshot_note, domain_class_note, kind_note,
-        last_seen_live_note,
+        last_seen_live_note, dark_reach_note,
     ) if n]
     page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
 

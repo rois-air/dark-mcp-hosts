@@ -850,6 +850,41 @@ def test_last_seen_source_options_partition_the_full_inventory_over_http(tmp_pat
         srv.server_close()
 
 
+def test_dark_reachability_caveat_names_a_filter_that_actually_narrows_over_http(tmp_path):
+    # D92: the caveat used to end "expand the row to see the dark port's own
+    # resolution_status directly" - an instruction that presupposes the
+    # reader already knows which of the 41,584 rows to expand, with no axis
+    # on the page able to surface one. FIXTURE_D47 (analysis_snapshot_d47_rollup)
+    # is D47's own fixture: hidden-dark.example is dark on :8080 but the
+    # host-grain rollup shows it live via :443, exactly the row this
+    # caveat's hand-off must be able to select on its own.
+    FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
+    db_path = _db_with(tmp_path, FIXTURE_D47)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets")
+        assert status == 200
+        assert 'href="/targets?dark_reach=hidden"' in body, (
+            "the caveat must name a query parameter the reader can follow, "
+            "not just an instruction to expand an already-found row"
+        )
+
+        def _host_row_total(resp_body):
+            m = re.search(r'class="count">([\d,]+) host row', resp_body)
+            assert m, "no host-row count rendered"
+            return int(m.group(1).replace(",", ""))
+
+        unfiltered_total = _host_row_total(body)
+        _, filtered_body = _get(srv, "/targets?dark_reach=hidden")
+        filtered_total = _host_row_total(filtered_body)
+        assert 0 < filtered_total < unfiltered_total
+        assert "hidden-dark.example" in filtered_body
+        assert "plain-dark.example" not in filtered_body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_do_get_and_do_post_wrap_their_entire_body_in_a_try_except():
     # Structural guard, mirroring this project's other AST-based source
     # checks (test_detection_only, test_no_network_at_import): do_GET and

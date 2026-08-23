@@ -56,8 +56,45 @@ table{border-collapse:collapse;width:100%;font-size:13px}
 th,td{text-align:left;padding:5px 10px 5px 0;vertical-align:top;border-bottom:1px solid var(--line)}
 th{color:var(--mut);font-weight:600;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;white-space:nowrap}
 td.k{color:var(--mut);width:210px;white-space:nowrap}
-.cols{display:grid;grid-template-columns:352px minmax(0,1fr);gap:16px;align-items:start}
-@media (max-width:960px){.cols{grid-template-columns:1fr}}
+.cols{display:grid;grid-template-columns:368px minmax(0,1fr);gap:26px;align-items:start;
+  margin:18px 0 0}
+@media (max-width:960px){.cols{grid-template-columns:1fr;gap:20px}}
+
+/* Each of the three regions is its own PLANE. The queue is recessed into the page,
+   the evidence panel is raised off it, and the decision deck sits above both. Same
+   token palette throughout - what separates them is ground, elevation and a label. */
+.region{border:1px solid var(--line);border-radius:11px;overflow:hidden}
+.region>.rh{display:flex;align-items:baseline;gap:9px;padding:10px 15px;
+  border-bottom:1px solid var(--line);position:sticky;top:0;z-index:2}
+.region>.rh .t{font-size:11px;font-weight:700;letter-spacing:.13em;text-transform:uppercase}
+.region>.rh .c{font-size:12px;color:var(--mut);margin-left:auto;font-variant-numeric:tabular-nums}
+.region>.rb{padding:14px 15px}
+
+/* QUEUE - recessed. Sunk ground, inset shadow, muted label. Reads as a rail. */
+.region.queue{background:var(--code);box-shadow:inset 0 2px 7px rgba(0,0,0,.05)}
+.region.queue>.rh{background:var(--b4);border-bottom-color:var(--b3)}
+.region.queue>.rh .t{color:var(--mut)}
+
+/* EVIDENCE - raised. Panel ground, real drop shadow, accent label. */
+.region.evidence{background:var(--panel);box-shadow:0 2px 10px rgba(0,0,0,.06)}
+.region.evidence>.rh{background:var(--accent-soft);border-bottom-color:var(--b3)}
+.region.evidence>.rh .t{color:var(--accent)}
+
+/* Inside the recessed rail, group cards are ROWS, not twelve competing cards. */
+.region.queue .grp{border:0;border-radius:7px;background:transparent;margin:0;
+  padding:11px 12px;border-bottom:1px solid var(--line)}
+.region.queue .grp:last-child{border-bottom:0}
+.region.queue .grp:hover{background:var(--panel)}
+.region.queue .grp[aria-selected=true]{background:var(--panel);box-shadow:inset 3px 0 0 var(--accent)}
+.region.queue h3{margin:16px 0 2px;padding:0 12px}
+.region.queue h3:first-child{margin-top:0}
+.region.queue .caveat{margin:8px 12px}
+
+/* Inside the raised panel, stages are flat inner surfaces - they must not look
+   like the panel they sit in. */
+.region.evidence .stage{background:var(--bg);box-shadow:none}
+.region.evidence .stage>.sh{background:var(--panel)}
+.region.evidence .card{box-shadow:none;background:var(--bg)}
 .qtabs{display:flex;gap:8px;margin:0 0 12px}
 .qtab{border:1px solid var(--line);background:var(--panel);border-radius:7px;padding:8px 12px;
   font-size:13px;color:var(--mut);cursor:pointer;flex:1;text-align:left}
@@ -81,8 +118,15 @@ td.k{color:var(--mut);width:210px;white-space:nowrap}
 .stage>.sb{padding:11px 13px}
 .stage .name{font-weight:600}
 .stage .gist{color:var(--mut);font-size:12.5px;margin-left:auto;text-align:right}
-.dec{position:sticky;bottom:0;background:var(--panel);border:1px solid var(--accent);border-radius:9px;
-  padding:13px 15px;margin-top:14px;box-shadow:0 -3px 14px rgba(0,0,0,.06)}
+.deck{position:sticky;bottom:0;z-index:4;margin:26px 0 0;
+  border-top:3px solid var(--accent);border-radius:11px 11px 0 0;
+  background:var(--panel);box-shadow:0 -8px 22px rgba(0,0,0,.13)}
+.deck>.rh{display:flex;align-items:baseline;gap:9px;padding:9px 17px;
+  background:var(--accent);border-radius:8px 8px 0 0}
+.deck>.rh .t{font-size:11px;font-weight:700;letter-spacing:.13em;text-transform:uppercase;
+  color:var(--panel)}
+.deck>.rh .c{font-size:12px;color:var(--accent-soft);margin-left:auto}
+.dec{padding:14px 17px 17px}
 .btns{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
 .btn{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:7px;
   padding:8px 15px;font-size:13.5px;cursor:pointer;font-weight:600;font-family:inherit}
@@ -139,7 +183,9 @@ one host at a time, and labelled at the point of use.</div>
 
 <div class="cols">
 
-<div>
+<div class="region queue">
+  <div class="rh"><span class="t">Queue</span><span class="c">pick a group</span></div>
+  <div class="rb" style="padding:12px 3px">
   <h3>Verify queue · 12 rows in 4 groups</h3>
   <p class="foot" style="margin:0 0 9px">Grouped by the judge's route. Smallest first — a 1-row group
   is a 30-second answer and must not sit under a 533-row one.</p>
@@ -170,9 +216,20 @@ one host at a time, and labelled at the point of use.</div>
   </div>
 
   <h3 style="margin-top:20px">Resolve queue · 571 rows in 8 groups</h3>
-  <div class="caveat"><b>93% of the queue is one question.</b> 533 of 571 review rows are the same
-  group: no platform matched, name dead, RDAP inconclusive. Answer it once. The remaining 38 rows
-  are seven platform questions of 1–19 rows each.</div>
+  <div class="caveat"><b>93% of the queue is one shape, and it is not a question yet.</b> 533 of 571
+  review rows carry <code>host: null</code> — no dark name was ever judged for them. The 38 that remain
+  are seven real platform questions of 1–19 rows each, and they are the only rows in this queue a human
+  can currently answer.
+  <br><br><b>Don't spend a human day on the 533 — but not because a lookup failed. Because none
+  ran.</b> Once stage 4 asks the registry for the name already in <code>target_id</code>, most are
+  expected to come back <code>REGISTERED</code>, which settles them as clean negatives: a dead A record
+  on a domain somebody owns is not a takeover. Only the <code>UNREGISTERED</code> tail is a finding.</div>
+
+  <div class="caveat danger"><b>Not evidence: <code>INCONCLUSIVE</code> paired with
+  <code>NOT_APPLICABLE</code>.</b> 51 registrable domains carry that pair and it means nothing —
+  <code>NOT_APPLICABLE</code> is recorded when RDAP was never consulted because the name matched a
+  platform suffix. Excluded from any "the pipeline contradicted itself" count, or the console
+  manufactures 51 fake contradictions on top of 8 real ones.</div>
 
   <div class="grp">
     <div class="hd"><span>Shopify · <span class="mono">RESOLVES</span></span><span class="n">1</span></div>
@@ -211,16 +268,31 @@ one host at a time, and labelled at the point of use.</div>
     <div class="meta"><span class="pill">mechanism null</span><span class="pill m">19 hosts</span><span class="pill">new</span></div>
   </div>
   <div class="grp">
-    <div class="hd"><span>No platform · <span class="mono">DEAD_A_RECORD</span></span><span class="n">533</span></div>
-    <div class="q">A record gone, no platform fingerprint, RDAP <b>inconclusive</b> for every one.
-    One question: is RDAP failing us, or are these genuinely unknown? Sub-groups by TLD below
-    (<code>.com</code> 211 · <code>.ai</code> 49 · <code>.io</code> 38 · <code>.dev</code> 23 ·
-    <code>.cloud</code> 18 · 71 more).</div>
-    <div class="meta"><span class="pill r">RDAP INCONCLUSIVE ×533</span><span class="pill m">76 TLDs</span></div>
+    <div class="hd"><span>No dark name · <span class="mono">DEAD_A_RECORD</span></span><span class="n">533</span></div>
+    <div class="q"><b>Nothing has been asked about these yet.</b> The target resolved to an A record,
+    every connection was refused, and no dark hostname existed to judge — so stage 4 flagged the target
+    for a human rather than dropping it. That is the whole story. <b>Not an adjudication queue, and not
+    a re-lookup queue</b>: there is no lookup to re-run, because no lookup was performed.</div>
+    <div class="meta"><span class="pill g">unadjudicated by construction</span><span class="pill m">host: null</span></div>
+  </div>
+
+  <div class="caveat danger"><b>The <code>INCONCLUSIVE</code> on these 533 rows is a hardcoded literal,
+  not a measurement.</b> <code>s4_takeover.py:778</code> sets
+  <code>"rdap_status": rdap.INCONCLUSIVE</code> on the <code>host: null</code> path, and the verdict
+  beside it is a shared constant — which is why all 533 rows are byte-identical. No registry is asked
+  for any of them. The comment above that constant says so outright — "No name was judged, so no
+  registry was asked" — while the field it sets says the opposite. The string means <i>we did not
+  ask</i>; every reader downstream takes it as <i>we asked and could not tell</i>.
+  <br><br>So the console never renders it as a lookup result. Until the pipeline emits a distinct
+  status for "not asked", this group shows its real question with no registry language at all — and
+  <code>target_id</code> carries a perfectly good name, so the fix is for stage 4 to ask, not for a
+  human to guess.</div>
   </div>
 </div>
 
-<div>
+<div class="region evidence">
+  <div class="rh"><span class="t">Evidence</span><span class="c">stages 1&ndash;6, in pipeline order</span></div>
+  <div class="rb">
   <div class="card" style="margin-top:0">
     <div style="display:flex;justify-content:space-between;gap:12px;align-items:baseline;flex-wrap:wrap">
       <h2 style="margin:0"><code>mcp.example-stand-in.com:443</code></h2>
@@ -291,6 +363,9 @@ one host at a time, and labelled at the point of use.</div>
   committed. Identify them by predicate: group <code>04_verdicts.json</code> by <code>host</code>,
   keep groups of size &gt; 1, and select those whose rows are not byte-identical outside
   <code>target_id</code> and <code>checked_at</code>.
+  Corroborating, and this is the population that evidence actually applies to: 8 registrable domains
+  carry <i>both</i> <code>INCONCLUSIVE</code> and <code>REGISTERED</code> across the two arms' 3,246
+  rows, all of it from the dark-host lane, where lookups really do happen.
   Port does not enter <code>_build_verdict_for_host</code>, so this is not port-dependence — it is the
   same name judged twice giving two answers, from a live GET and an RDAP lookup that are not
   deterministic. A name-grain queue that silently picks one row would make two of these names appear or
@@ -406,10 +481,17 @@ date: Thu, 13 Aug 2026 09:12:44 GMT</pre>
       <tr><td class="k">contradictions</td><td><code>[]</code></td></tr>
     </table></div></div>
 
+  </div>
+</div>
+</div>
+
+<div class="deck">
+  <div class="rh"><span class="t">Decision</span>
+    <span class="c">no default · no auto-advance · undecided until a human says otherwise</span></div>
   <div class="dec">
     <div style="display:flex;justify-content:space-between;gap:10px;align-items:baseline;flex-wrap:wrap">
-      <b style="font-size:14px">Decision — undecided</b>
-      <span class="foot">no default, no auto-advance; the next row is a click</span>
+      <b style="font-size:14px">Undecided</b>
+      <span class="foot">the next row is a click, never automatic</span>
     </div>
     <div class="scope">
       <label><input type="radio" name="scope"> just this name <span class="foot">(both ports — a name
@@ -424,12 +506,11 @@ date: Thu, 13 Aug 2026 09:12:44 GMT</pre>
     </div>
     <textarea placeholder="Reason. Mandatory on reject — this text is what becomes a platforms.json fix or a code change."></textarea>
     <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:9px;flex-wrap:wrap">
-      <span class="foot">recorded as <b>rois@air.security</b> · keyed on
+      <span class="foot">recorded as <b>the operator's configured contact</b> · keyed on
         <code>(target_id, host)</code> · survives a re-run</span>
       <button class="btn save" disabled>Save decision</button>
     </div>
   </div>
-</div>
 </div>
 
 <div class="card">

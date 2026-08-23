@@ -900,6 +900,12 @@ def _direct_ip_survivor_count(conn, key, value, now):
             f"SELECT COUNT(*) FROM (SELECT *, {targets._TAKEOVER_CASE_SQL} AS takeover_code "
             "FROM inventory_ip_host_derived) WHERE takeover_code = ?", (value,)
         ).fetchone()[0]
+    if key == "dark_reach":
+        # D92: _HIDDEN_DARK_WHERE's first clause requires a host present in
+        # `inventory` with kind != 'ip' - an IP-keyed host row never matches
+        # that by construction, so this excludes every IP row unconditionally,
+        # the same way domain_class/paas_zone already do.
+        return 0
     return conn.execute(
         f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} = ?", (value,)
     ).fetchone()[0]
@@ -929,6 +935,7 @@ def test_ip_caveat_clause_flips_with_actual_survival_on_every_select_axis(combin
         "provenance": ("CERT_OR_WEB_PROPERTY", "PUBLISHED_LISTING", "ABSENT"),
         "arm": ("registry", "censys+censys_web+registry+shodan"),
         "snapshot": ("analysis_snapshot_d06_registry", "analysis_snapshot_d09"),
+        "dark_reach": tuple(v for v, _ in targets._DARK_REACH_OPTIONS),
     }
     assert set(axis_values) == set(targets.FILTER_KEYS) - {"host"}, (
         "this test must drive every select axis, not a subset"
@@ -1288,6 +1295,12 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
     ).fetchall():
         ground_truth[("host", host_value)] = _ground_truth_orphans_hidden(
             check_conn, {"host": host_value}
+        )
+    # D92: the 12th select axis added for the dark-reachability caveat's
+    # hand-off - same treatment as every other enum axis above.
+    for dark_reach_value, _label in targets._DARK_REACH_OPTIONS:
+        ground_truth[("dark_reach", dark_reach_value)] = _ground_truth_orphans_hidden(
+            check_conn, {"dark_reach": dark_reach_value}
         )
     check_conn.close()
 
