@@ -419,7 +419,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status, body = self._build_get_response()
             self._send(status, body, write_body=False)
         except Exception as exc:
-            self._send_error(exc)
+            # D80: _send_error used to write its body unconditionally, so a
+            # HEAD that hit a render exception got the equivalent GET's
+            # headers (correct) plus a full error body (RFC 7231 SS4.3.2
+            # violation) - the one path D57's do_HEAD didn't route through
+            # its own write_body=False.
+            self._send_error(exc, write_body=False)
 
     def _build_get_response(self):
         split = urlsplit(self.path)
@@ -529,8 +534,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             f"<p>{html.escape(str(exc))}</p></body></html>"
         )
 
-    def _send_error(self, exc):
-        self._send(500, self._error_body(exc))
+    def _send_error(self, exc, write_body=True):
+        self._send(500, self._error_body(exc), write_body=write_body)
 
 
 class DashboardServer(http.server.ThreadingHTTPServer):

@@ -365,6 +365,76 @@ def test_head_on_unknown_route_returns_404(tmp_path):
         srv.server_close()
 
 
+def _raw_head(srv, path):
+    # http.client is unusable here: per RFC 7231 SS4.3.2 it KNOWS a HEAD
+    # response carries no body, so HTTPResponse.begin() forces length=0 and
+    # .read() always returns b"" regardless of what bytes the server
+    # actually put on the wire - it would pass even the leaking code this
+    # test exists to catch. A raw socket sees exactly what was sent.
+    # "Connection: close" makes end-of-body unambiguous: read to EOF.
+    with socket.create_connection(srv.server_address, timeout=5) as sock:
+        sock.sendall(f"HEAD {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n".encode())
+        chunks = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    raw = b"".join(chunks)
+    header_bytes, _, body_bytes = raw.partition(b"\r\n\r\n")
+    lines = header_bytes.split(b"\r\n")
+    status = int(lines[0].decode().split(" ", 2)[1])
+    headers = {}
+    for line in lines[1:]:
+        if b":" in line:
+            name, _, value = line.partition(b":")
+            headers[name.decode().strip().lower()] = value.decode().strip()
+    return status, headers, body_bytes
+
+
+def test_head_matches_get_across_every_route_including_the_500_path(tmp_path, monkeypatch):
+    # D80: do_HEAD's exception branch used to call _send_error() with its
+    # default write_body=True, so a HEAD that hit a render exception got
+    # the equivalent GET's headers (correct - same status, same
+    # Content-Length) but a full error body anyway (RFC 7231 SS4.3.2
+    # forbids a body on any HEAD response). Covers all four tabs plus the
+    # unknown-path 404, first on the happy path, then with each tab's own
+    # render function forced to raise.
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+
+    def _assert_head_matches_get(path):
+        head_status, head_headers, head_body = _raw_head(srv, path)
+        get_status, get_body = _get(srv, path)
+        assert head_status == get_status
+        assert head_body == b""
+        assert head_headers.get("content-length") == str(len(get_body.encode("utf-8")))
+
+    try:
+        for path in ("/funnel", "/targets", "/runs", "/drill", "/nope"):
+            _assert_head_matches_get(path)
+
+        def _boom(*args, **kwargs):
+            raise RuntimeError("synthetic HEAD 500 for D80")
+
+        for path, module, attr in (
+            ("/funnel?d80=1", server.funnel, "render_body"),
+            ("/targets?d80=1", server.targets, "render_body"),
+            ("/runs?d80=1", server.runs, "render_runs_body"),
+            ("/drill?d80=1", server.runs, "render_drilldown_body"),
+        ):
+            # A distinct query string busts the page cache stored by the
+            # happy-path loop above - otherwise the cached 200 masks the
+            # exception entirely and this loop tests nothing.
+            monkeypatch.setattr(module, attr, _boom)
+            _assert_head_matches_get(path)
+            get_status, _ = _get(srv, path)
+            assert get_status == 500
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_post_to_a_get_only_route_is_405_with_allow_header(tmp_path):
     # D57: this used to be a bare 404 - the route exists (GET works fine on
     # it), only POST doesn't, which is what 405 + Allow (RFC 7231 SS6.5.5)
