@@ -17,9 +17,9 @@
       "JSON + CSV output for later summarization"
     ],
     "scope_out": [
-      "NEVER register, claim, purchase, or provision any domain, bucket, app, or provider resource — detection and reporting only.",
+      "NEVER register, claim, purchase, or provision any domain, bucket, app, or provider resource \u2014 detection and reporting only.",
       "No brute forcing, no port scanning, no exploitation, no authentication attempts, no MCP tool calls.",
-      "The LLM never decides dark-state, resolution status, RDAP result, or platform fingerprint — those are deterministic and auditable.",
+      "The LLM never decides dark-state, resolution status, RDAP result, or platform fingerprint \u2014 those are deterministic and auditable.",
       "No standalone summarization/report layer (done separately over the output JSON)."
     ],
     "ethics_constraints": [
@@ -27,8 +27,8 @@
       "Throttle all outbound traffic; at most one concurrent request per host; inherit MCP-Scanner's per-host delay.",
       "Active footprint is bounded to: the MCP probe (stage 2) + at most one GET per dark candidate (stage 4). Enforced by a source-level test."
     ],
-    "seed_note": "The Shodan query selects `mcp-session-id` present in the banner but NOT in http.html — the CORS/Access-Control-Expose-Headers 'medium: banner session-id leak' population. Every seed record carries that fixed baseline evidence; stage 2 either upgrades it (still answers -> high) or the host is dark.",
-    "mcp_scanner_import": "Stage 2 imports MCP-Scanner's PURE graders from MCP_SCANNER_PATH (default /data/dev/MCP-Scanner): fingerprint_headers, best_tier, parse_sse_json, cert_names, candidate_hosts/construct_urls (via MCPServerScanner('dummy',...), which does NO I/O at construction — proven by MCP-Scanner's test_fingerprints.py). MCP-Scanner's own HTTP layer strips raw headers/bodies and drops misses, so stage 2 OWNS the HTTP walk and raw capture; it reuses only the grading brain."
+    "seed_note": "The Shodan query selects `mcp-session-id` present in the banner but NOT in http.html \u2014 the CORS/Access-Control-Expose-Headers 'medium: banner session-id leak' population. Every seed record carries that fixed baseline evidence; stage 2 either upgrades it (still answers -> high) or the host is dark.",
+    "mcp_scanner_import": "Stage 2 imports MCP-Scanner's PURE graders from MCP_SCANNER_PATH (default /data/dev/MCP-Scanner): fingerprint_headers, best_tier, parse_sse_json, cert_names, candidate_hosts/construct_urls (via MCPServerScanner('dummy',...), which does NO I/O at construction \u2014 proven by MCP-Scanner's test_fingerprints.py). MCP-Scanner's own HTTP layer strips raw headers/bodies and drops misses, so stage 2 OWNS the HTTP walk and raw capture; it reuses only the grading brain."
   },
   "architecture": {
     "pattern": "linear stage pipeline, file-in / file-out, resume by deleting an output",
@@ -91,7 +91,7 @@
       "Read this PRD and progress.txt.",
       "Select the highest-priority story whose passes is false and whose depends_on all pass.",
       "Before coding, write one sentence per acceptance criterion on how you will verify it.",
-      "Implement ONLY that story, fully — no stubs, no TODOs. Match existing code style.",
+      "Implement ONLY that story, fully \u2014 no stubs, no TODOs. Match existing code style.",
       "Run pytest; all tests must pass. A live-network / claude-spawning / real-sleep test is a DEFECT.",
       "Append to progress.txt and signal READY_FOR_VERIFICATION."
     ],
@@ -164,7 +164,7 @@
         "Import from MCP_SCANNER_PATH: fingerprint_headers, best_tier, parse_sse_json, cert_names, and construct candidate hosts/URLs via MCPServerScanner('dummy','ts','ua') (construction must do no I/O). Guard the sys.path insertion; fail with a clear error if the path is wrong",
         "For each seed target: resolve DNS (A/AAAA/CNAME chain) per candidate host and record it as the dns layer; only attempt HTTP if the host resolves",
         "Walk MCP paths per host: do the real GET (and the initialize POST / content GET as MCP-Scanner's ladder dictates), recording the FULL raw exchange per probe: host, path, method, layer_reached, dns, http_status, ALL response headers, body_snippet capped at 2048 bytes, tier (from the imported graders), error class",
-        "Persist EVERY probe attempt as one line in data/02_captures.jsonl — INCLUDING misses (NXDOMAIN, refused, timeout, non-MCP response). Never drop a target for lack of signal",
+        "Persist EVERY probe attempt as one line in data/02_captures.jsonl \u2014 INCLUDING misses (NXDOMAIN, refused, timeout, non-MCP response). Never drop a target for lack of signal",
         "Key captures by (ip,port,host,path,method); on re-run, skip probes already present in the file (resume)",
         "The resolver and HTTP client are injected; inherit PER_HOST_DELAY and never more than one concurrent request per host",
         "Requests carry the contact User-Agent from config.user_agent_for"
@@ -188,10 +188,10 @@
       "status": "pending",
       "description": "Pure function over captures.jsonl assigning one resolution_status per target.",
       "requirements": [
-        "s3_classify.py reads data/02_captures.jsonl and writes data/03_state.json — one record per target with resolution_status and the evidence that decided it",
+        "s3_classify.py reads data/02_captures.jsonl and writes data/03_state.json \u2014 one record per target with resolution_status and the evidence that decided it",
         "resolution_status rules: ALIVE_MCP if any capture tier is 'high'; ALIVE_NOT_MCP if some path answered HTTP but no MCP tier; NO_DNS if every host is NXDOMAIN/NO_RECORDS; DANGLING_CNAME if a CNAME chain exists but its final target does not resolve; DEAD_A_RECORD if a live A record but every connection failed; INCONCLUSIVE for SERVFAIL/timeout-only",
-        "INCONCLUSIVE is NEVER dark — route it to a review list, never a candidate",
-        "Purely a function of the captures file — no network, deterministic, re-runnable"
+        "INCONCLUSIVE is NEVER dark \u2014 route it to a review list, never a candidate",
+        "Purely a function of the captures file \u2014 no network, deterministic, re-runnable"
       ],
       "acceptance_criteria": [
         "WHEN a target has a high-tier capture, THEN resolution_status = ALIVE_MCP",
@@ -978,7 +978,7 @@
         "WHEN stage 3 is re-derived over a fixture whose first registry path already hit high, THEN the target-level mcp_state is identical to the pre-change value",
         "WHEN the suite runs, THEN it is green and offline"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T34",

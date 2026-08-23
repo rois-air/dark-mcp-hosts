@@ -3680,3 +3680,35 @@ tests/test_s3_classify.py.
   skip-if-baseline-mismatch tests, unrelated), offline, 7.6s.
 
 READY_FOR_VERIFICATION: T33
+
+VERIFIED_PASS: T33 — All 5 acceptance criteria confirmed against actual code
+(darkhosts/stages/s2_probe.py _walk_paths, lines 1163-1269) and by running
+pytest myself, not implementer claims.
+- AC1 (registry paths ['/mcp/preflight','/mcp'], first hits high -> both
+  probed): confirmed via test_registry_high_tier_hit_does_not_skip_remaining_registry_paths.
+  Adversarially checked out the pre-T33 version of s2_probe.py and reran this
+  test: it FAILS on old code (second_registry_path == []), passes on current
+  code — the test genuinely exercises the fixed bug, not a vacuous check.
+- AC2 (no registry paths, PRIMARY_PATHS[0] hits high -> walk still stops):
+  confirmed both by code read (found_high break kept at line 1233-1235,
+  gated by `if not found_high and not hard_tcp_fail` before the PRIMARY_PATHS
+  loop even runs) and by the pre-existing
+  test_high_tier_post_fixture_grades_high_and_stops_the_walk, still green.
+- AC3 (hard TCP failure on first registry path breaks immediately, remaining
+  registry paths untried): confirmed via
+  test_registry_hard_tcp_failure_stops_remaining_registry_paths and code at
+  line 1202-1204 (break inside the registry while-loop).
+- AC4 (mcp_state unchanged when an extra registry capture is added):
+  confirmed via test_extra_registry_path_capture_does_not_flip_mcp_state in
+  test_s3_classify.py — target with a high-tier handshake capture plus a
+  plain 404 on a second registry path still classifies MCP_OPEN/ALIVE_MCP.
+- AC5 (suite green, offline): `python3 -m pytest -q` -> 495 passed, 4 skipped
+  (pre-existing golden-fixture skips, unrelated to T33), 6.84s, no network/
+  claude-spawn/sleep. Also confirmed working tree clean after the adversarial
+  checkout-and-revert (git status --short empty).
+Detection-only hard rules unaffected: no new outbound call type introduced,
+this is purely path-walk bookkeeping inside the existing probe; the extra
+requests it enables are still against the same target/address already being
+probed, at the same one-request-per-registry-path budget the story describes
+(~76 extra requests total across the real census, per the story's own
+measurement).
