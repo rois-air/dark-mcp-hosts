@@ -1158,9 +1158,22 @@ def test_paas_zone_caveat_names_exactly_the_zones_seen_by_no_arm_over_http(db_pa
 
         caveat = section.split('<div class="caveat">')[1].split("</div>", 1)[0]
         appended = caveat[len(funnel._PAAS_ZONE_CAVEAT):]
-        zone_names_sentence = appended.split(" absent from every Censys-sourced arm")[0]
+        zone_names_sentence = appended.split(" absent from every loaded arm ")[0]
         named_zones = set(re.findall(r"<code>([^<]+)</code>", zone_names_sentence))
         assert named_zones == zero_zones
+
+        # D101: the excused-arm list must equal the arms actually loaded (a
+        # fixed pre-D101 render would blame only "Censys-sourced" arms and
+        # silently excuse the registry arm, which this db_path fixture set
+        # loads and which does in fact have zero rows in these zones).
+        arm_clause = appended.split(" absent from every loaded arm ")[1].split(", which is a property")[0]
+        named_arms = set(re.findall(r"<code>([^<]+)</code>", arm_clause))
+        db_conn = sqlite3.connect(db_path)
+        try:
+            assert named_arms == set(funnel._arm_run_counts(db_conn))
+        finally:
+            db_conn.close()
+        assert "registry" in named_arms
     finally:
         srv.shutdown()
 
@@ -1189,9 +1202,17 @@ def test_paas_zone_caveat_tracks_a_changed_zero_zone_set(tmp_path):
         section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
         caveat = section.split('<div class="caveat">')[1].split("</div>", 1)[0]
         appended = caveat[len(funnel._PAAS_ZONE_CAVEAT):]
-        zone_names_sentence = appended.split(" absent from every Censys-sourced arm")[0]
+        zone_names_sentence = appended.split(" absent from every loaded arm ")[0]
         named_zones = set(re.findall(r"<code>([^<]+)</code>", zone_names_sentence))
         assert named_zones == zero_zones
+
+        # D101: this fixture's single 'shodan' arm is a different excused
+        # set than the other test's 4-arm db_path fixture - proving the
+        # named arms move with whatever is actually loaded.
+        arm_clause = appended.split(" absent from every loaded arm ")[1].split(", which is a property")[0]
+        named_arms = set(re.findall(r"<code>([^<]+)</code>", arm_clause))
+        assert named_arms == set(funnel._arm_run_counts(conn))
+        assert named_arms == {"shodan"}
     finally:
         conn.close()
 

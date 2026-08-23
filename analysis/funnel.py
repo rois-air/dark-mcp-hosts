@@ -1114,7 +1114,7 @@ def _join_and(items):
     return ", ".join(items[:-1]) + " and " + items[-1]
 
 
-def _paas_zone_caveat(rows):
+def _paas_zone_caveat(rows, loaded_arms):
     """D63: mockup.html:261-264 ties the "never looked" caveat to specific
     zones ("deno.dev and glitch.me are absent from every Censys-sourced
     arm"), which the shipped caveat dropped entirely - and a hardcoded
@@ -1122,15 +1122,27 @@ def _paas_zone_caveat(rows):
     (streamlit.app) has since joined the zero-seen set. Named from the SAME
     `rows` the table itself renders, so the sentence tracks whichever zones
     actually carry 'not seeded by any arm' on this render, however many
-    there are."""
+    there are.
+
+    D101: the "every Censys-sourced arm" wording it landed with was itself a
+    stale literal from when the census had only Censys arms - `seen_by`
+    defaults to 'not seeded by any arm' only when a zone has NO row under
+    ANY loaded arm in `inventory_derived`, registry included, so the claim
+    silently excused whichever arm the reader assumed "Censys-sourced"
+    didn't cover. `loaded_arms` is the same `_arm_run_counts` query the
+    pooled-percentage guard already runs, so the named set is exactly the
+    arms this render actually has loaded - a new arm changes the sentence,
+    a literal cannot satisfy it."""
     zero_zones = [row[0] for row in rows if row[4] == "not seeded by any arm"]
     if not zero_zones:
         return _PAAS_ZONE_CAVEAT
     named = _join_and([f"<code>{_e(z)}</code>" for z in zero_zones])
     verb = "is" if len(zero_zones) == 1 else "are"
+    arm_names = _join_and([f"<code>{_e(a)}</code>" for a in sorted(loaded_arms)])
     return (
-        f"{_PAAS_ZONE_CAVEAT} {named} {verb} absent from every Censys-sourced arm, "
-        "which is a property of the seed and not a finding about the platform."
+        f"{_PAAS_ZONE_CAVEAT} {named} {verb} absent from every loaded arm "
+        f"({arm_names}), which is a property of the seed and not a finding "
+        "about the platform."
     )
 
 
@@ -1367,7 +1379,7 @@ def _paas_zone_card_html(conn):
         numeric_columns={"probed", "mcp_present", "open_count"},
         mono_columns={"zone"},
         pill={"seen_by": _seen_by_pill_variant},
-        caveat=_paas_zone_caveat(card.rows),
+        caveat=_paas_zone_caveat(card.rows, set(_arm_run_counts(conn))),
         extra_html=headline_query_html,
         partition=cards.PartitionSpec(
             column="mcp_present", expected_total=watchlist_total,
