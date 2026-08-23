@@ -244,7 +244,20 @@ def confidence_bands(conn, expected_host_rows, expected_targets):
     `probe_targets` because `host_rows` and `probe_targets` are two
     DIFFERENT CLASSES at two different grains, not one population: a band
     can (and on the real census routinely does) show more probe_targets
-    than host_rows, and `any_port_hosts` is what explains why."""
+    than host_rows, and `any_port_hosts` is what explains why.
+
+    D74: the host_rows `_assert_sum` below is NOT an independent check.
+    `CONFIDENCE_HOST_ROWS_SQL` GROUPs `HOST_GRAIN_UNION_SQL` by band, and
+    `expected_host_rows` (header_counts' `names + ip_hosts`) is `count(*)`
+    over that exact same UNION ALL - a GROUP BY count(*) over a source
+    always sums to that source's own total row count, so no DB state can
+    ever make this side raise; it stays only as a regression guard against a
+    future edit that scopes one query but not the other. The probe_targets
+    `_assert_sum` right after it IS independent: `CONFIDENCE_TARGETS_SQL`
+    reads `inventory_derived` while `expected_targets` is `count(*) FROM
+    inventory`, two different tables that can genuinely diverge. The
+    rendered gloss (`_CONFIDENCE_GLOSS`) states this distinction in words,
+    on the page, rather than only in this comment."""
     host_rows = dict(conn.execute(CONFIDENCE_HOST_ROWS_SQL).fetchall())
     target_rows = dict(conn.execute(CONFIDENCE_TARGETS_SQL).fetchall())
     any_port_hosts = dict(conn.execute(CONFIDENCE_ANY_PORT_HOSTS_SQL).fetchall())
@@ -256,11 +269,14 @@ def confidence_bands(conn, expected_host_rows, expected_targets):
         }
         for band in set(host_rows) | set(target_rows) | set(any_port_hosts)
     }
+    # D74: true by construction - see the docstring above. Kept as a
+    # regression guard, not a live-data check.
     _assert_sum(
         "mcp_confidence (host_rows)",
         sum(b["host_rows"] for b in bands.values()),
         expected_host_rows,
     )
+    # D74: the real cross-table check - inventory_derived against inventory.
     _assert_sum(
         "mcp_confidence (probe_targets)",
         sum(b["probe_targets"] for b in bands.values()),
@@ -513,9 +529,14 @@ _TOP_CAVEAT = (
 _CONFIDENCE_GLOSS = (
     'Two different classes, at two different grains — never one population. '
     '{host_rows} hosts (host grain: names and IP-keyed together, each host '
-    'rolled up by its OWN strongest port) partitions exactly on its own; '
-    '{targets} probe targets (port grain: every port counted once) partitions '
-    'exactly on its own, separately. A band with more targets than hosts is a '
+    'rolled up by its OWN strongest port) sums to {host_rows} <b>by '
+    'construction</b> — every host-grain row falls into exactly one band, so '
+    'this side can never fail to add up; it is kept as a regression guard, '
+    'not a live check. {targets} probe targets (port grain: every port '
+    'counted once) is checked <b>independently</b>, against the separate '
+    '<code>inventory</code> table this rung\'s own <code>inventory_derived'
+    '</code> bands are not read from — a real cross-table equality that '
+    'could genuinely fail. A band with more targets than hosts is a '
     'multi-port host with a weaker port sitting in another band, not a '
     'miscount — see each band\'s own two figures below. <b>Confirmed</b> means '
     'protocol-level proof — a handshake, or an RFC 9728 challenge on a located '
