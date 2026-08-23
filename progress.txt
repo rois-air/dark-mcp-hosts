@@ -3744,3 +3744,14 @@ Modified: darkhosts/stages/s2_probe.py (docstring only), README.md.
   a docs-only story.
 
 READY_FOR_VERIFICATION: T34
+
+VERIFIED_PASS: T34 — docs-only story confirmed. s2_probe.py module docstring
+and README.md both state the early-exit nature of 02_captures.jsonl, that a
+missing path capture is not evidence of absence, and the post-T33 behaviour
+split (exhaustive over registry extra_paths, early-exit over
+PRIMARY_PATHS/LEGACY_PATHS). Measured numbers (4,168/9,764 root captures,
+4,884/9,762 registry-overlap gap, 32/9/2 stage-4 body-source split) match
+the PRD description exactly. git diff f2b1007..17e26e1 touches only README.md
+(prose), s2_probe.py (docstring only, no code lines), and progress.txt — no
+probe/control-flow change. No /tmp or scratchpad content vendored.
+pytest: 495 passed, 4 skipped, 6.94s, offline.
