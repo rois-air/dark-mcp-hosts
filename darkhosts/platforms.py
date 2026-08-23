@@ -84,6 +84,20 @@ def match_cname(target):
     return None
 
 
+def body_matches(text, platform):
+    """Does THIS platform's fingerprint appear in text?
+
+    The judge only ever needs this question, and match_body answers a harder one
+    ("which platform is this?") whose answer depends on file order. A fingerprint
+    generic enough to match unrelated pages - Unbounce shipped the stock Apache
+    404, Fury the Next.js default - then SHADOWS a correct entry further down the
+    file, and the judge reads the mismatch as "some other platform is serving
+    this name", i.e. a confident clean negative. Asking directly cannot shadow.
+    """
+    fingerprint = platform.get("body_fingerprint")
+    return bool(fingerprint) and fingerprint in (text or "")
+
+
 def match_body(text):
     """Return (platform entry, matched snippet) for the first platform whose
     body_fingerprint appears in text, or (None, None) if nothing matches.

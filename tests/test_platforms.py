@@ -1,7 +1,10 @@
 import os
 
 from darkhosts import platforms
-from darkhosts.platforms import PLATFORMS, auto_confirmable, match_body, match_cname
+import pytest
+
+from darkhosts.platforms import (PLATFORMS, auto_confirmable, body_matches,
+                                 match_body, match_cname)
 
 FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "http_bodies")
 
@@ -150,3 +153,52 @@ def test_loader_makes_no_network_calls():
     assert "httpx" not in source
     assert "urllib" not in source
     assert "socket" not in source
+
+
+# Pages that any host on the internet can serve. None of them says anything
+# about a tenant slot, so no platform fingerprint may claim one.
+DECOY_PAGES = {
+    "stock apache 404": "<html><head><title>404 Not Found</title></head><body>"
+                        "<h1>Not Found</h1><p>The requested URL was not found on "
+                        "this server.</p></body></html>",
+    "nextjs default 404": "<html><body><h1>404</h1>"
+                          "<div>404: This page could not be found</div></body></html>",
+    "nginx 405": "<html>\n<head><title>405 Not Allowed</title></head>\n"
+                 "<body>\n<center><h1>405 Not Allowed</h1></center>\n</body>\n</html>",
+    "nginx 502": "<html>\n<head><title>502 Bad Gateway</title></head>\n"
+                 "<body>\n<center><h1>502 Bad Gateway</h1></center>\n</body>\n</html>",
+    "iis 404": "<html><head><title>404 - File or directory not found.</title></head>"
+               "<body><h2>404 - File or directory not found.</h2></body></html>",
+    "generic json 404": '{"error":"not found","status":404}',
+}
+
+
+@pytest.mark.parametrize("label", sorted(DECOY_PAGES))
+def test_no_fingerprint_claims_a_generic_error_page(label):
+    """Two entries shipped a page anyone can serve: Unbounce carried the stock
+    Apache 404 (it matched 108 Google Cloud Run pages) and Fury the Next.js
+    default (57 live Vercel sites). Both are now null.
+
+    A fingerprint this generic is worse than none. match_body returns the FIRST
+    hit in file order, so it can shadow a correct entry further down, and the
+    judge reads the mismatch as "another platform is serving this name" - a
+    confident clean negative on a name that may be wide open.
+    """
+    platform, _snippet = match_body(DECOY_PAGES[label])
+    assert platform is None, (
+        f"{platform['platform']}'s body_fingerprint "
+        f"{platform['body_fingerprint']!r} matches a generic {label}")
+
+
+def test_body_matches_cannot_be_shadowed_by_file_order():
+    """The judge asks about ONE platform, so a generic entry elsewhere in the
+    file cannot answer for it."""
+    vercel = next(e for e in PLATFORMS if e["platform"] == "Vercel")
+    pages = next(e for e in PLATFORMS if e["platform"] == "GitHub Pages")
+    body = "The deployment could not be found on Vercel"
+    assert body_matches(body, vercel) is True
+    assert body_matches(body, pages) is False
+    # An entry with no fingerprint never matches anything, including "".
+    nofp = next(e for e in PLATFORMS if e["body_fingerprint"] is None)
+    assert body_matches(body, nofp) is False
+    assert body_matches("", nofp) is False

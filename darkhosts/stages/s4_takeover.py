@@ -32,7 +32,7 @@ import httpx
 
 from .. import config, rdap
 from ..adapters import AWS_GENERIC_SUFFIXES, is_ephemeral_tunnel, provider_owned_suffix
-from ..platforms import auto_confirmable, match_body, match_cname
+from ..platforms import auto_confirmable, body_matches, match_cname
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import RegistryThrottle, TokenBucket, make_resolver, warn_if_no_nxdomain
 from .s3_classify import host_dark_reason, is_ip_literal, target_id_for_capture
@@ -322,7 +322,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # "the slot is occupied", was already sitting on disk.
         confirmable = mech_live or (confirmable and captured_body is not None)
 
-    body_platform, body = None, None
+    body = None
     if confirmable:
         if dark_reason is not None:
             probe_host = final_target       # nothing answers at `host`
@@ -336,11 +336,12 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                 body = captured_body
             else:
                 body = await _confirm_body(client, probe_host, contact, bucket, throttle)
-            if body:
-                body_platform, _snippet = match_body(body)
+
 
     if cname_platform:
-        both_match = body_platform is not None and body_platform["platform"] == cname_platform["platform"]
+        # Asked of THIS platform directly - never "which platform is this?",
+        # whose answer depends on where the entry sits in platforms.json.
+        both_match = body is not None and body_matches(body, cname_platform)
         if dark_reason is None:
             # A resolving name is takeoverable only if the platform, asked about
             # THIS name, says it has no deployment for it. Nothing else in the
