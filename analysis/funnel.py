@@ -851,7 +851,7 @@ def _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows):
     total_names = header_counts(conn)["names"]
     reason = _watch_absence_reason(watch_dir)
     if reason:
-        return _fallback_coverage_stage_html(conn, total_names, reason, strip_rows)
+        return _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provenance)
     run = watch_reader.load_run(watch_dir)
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     # D72: this rung's own population is the watcher's dark rows (takeoverable
@@ -866,7 +866,7 @@ def _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows):
     )
 
 
-def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
+def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provenance=None):
     """The Takeoverable rung when no watch/<date>.json run exists yet - D41:
     the question is not unmeasured just because the watcher hasn't run.
     Stage 4's own verdict already sits in this snapshot's `verdicts` table
@@ -883,7 +883,14 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     D51: this rung previously showed the RDAP coverage figure ALONE, with no
     takeoverable count at all, captioned "read from the watcher" though it
     never reads the watcher - both fixed here, and the caption instead names
-    the table it actually reads."""
+    the table it actually reads.
+
+    D79: `provenance` has no filter to apply here - the in-snapshot verdicts
+    table this rung reads instead of the watcher carries no per-run
+    provenance split (that's `watch_reader.render_takeoverable_stage`'s own
+    filter, over the watcher's rows) - so a `?provenance=` on this branch is
+    named as ignored rather than silently discarded, the one rejection this
+    route was missing."""
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     checked = fallback["checked"]
     pct = round(100 * checked / total_names, 1) if total_names else 0.0
@@ -903,6 +910,14 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     # the strip's rather than assumed to match it.
     hosts = derivations.judged_takeoverable_hosts(conn)
     composition_html = _composition_xref(strip_rows, _host_scoped_composition(conn, hosts))
+    provenance_note = ""
+    if provenance:
+        note_text = (
+            f"provenance={provenance!r} was ignored — this rung has no watcher run to "
+            "filter (see above); it reads this snapshot's own verdicts table directly, "
+            "which this fallback has no per-run provenance filter over."
+        )
+        provenance_note = f'<p class="null">{_e(note_text)}</p>'
     return (
         '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
         '<div class="s">read from this snapshot\'s own verdicts, not the watcher'
@@ -911,7 +926,7 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
         f'{_n(takeover["takeoverable"])}</a> <small>of {_n(takeover["judged"])} '
         'judged</small></div>'
         f'{composition_html}'
-        f'<div class="caveat danger">{caveat}</div></div></div>'
+        f'<div class="caveat danger">{caveat}</div>{provenance_note}</div></div>'
     )
 
 

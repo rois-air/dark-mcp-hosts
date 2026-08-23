@@ -810,6 +810,59 @@ def test_provenance_handoff_says_no_values_yet_when_the_axis_is_empty_over_http(
         srv.server_close()
 
 
+# --- D79: /funnel?provenance=<anything> was parsed, discarded and never
+# mentioned when the fallback branch (no watch run) is taken - the last
+# route parameter that rejected silently. Both branches must name it now. --
+
+def test_fallback_branch_names_an_ignored_provenance_over_http(db_path):
+    # VERIFY AGAINST THE RENDERED BYTES: no watch_dir configured at all, so
+    # this hits the "Not configured" fallback (_watch_absence_reason), which
+    # has no per-run provenance filter to apply.
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel?provenance=BOGUS")
+        assert status == 200
+        assert "provenance" in body and "BOGUS" in body
+        assert "ignored" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_watch_present_branch_also_names_an_unrecognised_provenance_over_http(db_path):
+    # The acceptance criterion is explicit that this must NOT be satisfied
+    # only in the absent-directory case: with WATCH_DIR present, "BOGUS"
+    # doesn't match any of the LATEST run's real provenance values
+    # (CNAME_TARGET / PUBLISHED_LISTING - watch_reader.load_run(WATCH_DIR)
+    # picks 2026-08-17.json, the newest date) and must be rejected the same
+    # way targets.py's _validate_choice rejects any other unknown enum
+    # value, not silently applied as a filter that renders a table of zero
+    # rows.
+    from analysis import server as server_mod
+    srv = server_mod.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent",
+                                  watch_dir=WATCH_DIR)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        status, body = _get(srv, "/funnel?provenance=BOGUS")
+        assert status == 200
+        unescaped = html.unescape(body)
+        assert "provenance" in unescaped and "BOGUS" in unescaped
+        assert "isn't a known" in unescaped
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_watch_present_branch_accepts_a_real_provenance_value_unchanged(conn):
+    # A genuinely valid provenance value must keep working exactly as
+    # before - D79 only touches the unrecognised-value path. CNAME_TARGET is
+    # one of the latest (2026-08-17) run's real provenance values.
+    body = funnel.render_body(conn, watch_dir=WATCH_DIR, provenance="CNAME_TARGET")
+    assert "isn't a known" not in html.unescape(body)
+    assert 'value="CNAME_TARGET" selected' in body
+
+
 def test_watch_present_names_both_sources(conn):
     # D41 acceptance #4: with a watch run present, the watcher's own figure
     # takes precedence over the in-snapshot verdicts fallback, but BOTH are

@@ -126,6 +126,20 @@ def _overstatement_caveat_html(dark_rows):
     )
 
 
+def _validate_provenance(run, provenance):
+    """D79: an unrecognised `provenance` value must say so and drop the
+    filter, the same rule targets.py's `_validate_choice` already applies to
+    every other enum filter - never apply it as a WHERE-equivalent that
+    silently renders zero rows for what is actually a typo. Returns
+    (provenance, note)."""
+    if not provenance:
+        return provenance, None
+    options = provenance_options(run)
+    if provenance in options:
+        return provenance, None
+    return None, f"provenance={provenance!r} isn't a known value for this run — showing all."
+
+
 def render_takeoverable_stage(run, total_names, provenance=None, composition_html="",
                                verdicts_fallback=None):
     """The mockup's #funnel 'Takeoverable' stage, plus a provenance-filtered
@@ -146,6 +160,8 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
     has TWO sources for the coverage question and which one this rung is
     showing: the watcher's run always takes precedence when one exists.
     """
+    provenance, provenance_note = _validate_provenance(run, provenance)
+
     takeoverable = run.get("takeoverable", [])
     dark_rows = all_dark_rows(run)
     dark = run.get("dark", len(dark_rows))
@@ -177,6 +193,8 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
         f'{_overstatement_caveat_html(dark_rows)}{precedence_note}'
         '</div></div></div>'
     )
+    if provenance_note:
+        stage_html += f'<p class="null">{_e(provenance_note)}</p>'
 
     options = provenance_options(run)
     opts_html = ['<option value="">any</option>']
