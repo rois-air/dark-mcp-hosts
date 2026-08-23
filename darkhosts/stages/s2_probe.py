@@ -71,6 +71,15 @@ httpx resolves it like any normal client. DNS resolution is *always* run
 against the authority regardless of connect_ips - it is the darkness
 signal, never the connect target - except for an ip-kind target, which has
 no name to resolve.
+
+Scheme (T26): _scheme_for_port's allowlist is a STARTING GUESS, not the final
+word - MCP servers pick arbitrary ports, so a TLS service on an unlisted one
+used to be probed over plain http forever, reading nginx's own "plain HTTP
+request was sent to HTTPS port" 400 as a dead/non-MCP miss. Each target's
+first request self-corrects: _looks_like_https_required recognises that exact
+diagnostic and flips scheme_state for the rest of the walk, bounding the cost
+to at most one wasted connection and paying nothing at all when the guess was
+already right.
 """
 import asyncio
 import contextlib
@@ -114,7 +123,25 @@ LEGACY_PATHS = ['/sse', '/mcp/stream', '/v1/mcp']
 
 
 def _scheme_for_port(port):
+    """A STARTING GUESS only (T26) - MCP servers pick arbitrary ports, so this
+    allowlist cannot be the final word on scheme. `_probe_target` seeds a
+    per-target scheme_state with this guess and _probe_path self-corrects it
+    from the first request's own response (see _looks_like_https_required);
+    nothing downstream trusts this function alone."""
     return "https" if port in (443, 8443, 8444, 9443) else "http"
+
+
+# T26: the exact diagnostic nginx (and nothing else) sends when a plain-HTTP
+# request lands on a TLS listener - a scheme problem, never an MCP signal.
+_HTTPS_REQUIRED_MARKER = "The plain HTTP request was sent to HTTPS port"
+
+
+def _looks_like_https_required(result):
+    """True iff `result` is that exact nginx diagnostic, meaning the guessed
+    scheme was wrong and every request on this target should retry as https."""
+    if result is None or result.get("http_status") != 400:
+        return False
+    return _HTTPS_REQUIRED_MARKER in (result.get("body_snippet") or "")
 
 
 def _req_kwargs(headers, host_header, sni):
@@ -981,14 +1008,35 @@ def _harvest_oauth_path(headers, authority):
     return implied_path
 
 
-async def _probe_path(target_id, connect, authority, port, host_header, sni, path, scheme,
+async def _record_modern_probe(client, url, user_agent, authority, bucket, host_header, sni,
+                                insecure_client, target_id, connect, port, path, dns_result,
+                                output_path, existing_by_key, modern_key):
+    modern_result = await _probe_modern(client, url, user_agent, authority, bucket,
+                                        host_header, sni, insecure_client)
+    record = _capture_record(target_id, connect, port, authority, path, _MODERN_METHOD,
+                              modern_result["layer_reached"], dns_result,
+                              modern_result["http_status"], modern_result["headers"],
+                              modern_result["body_snippet"], modern_result["tier"],
+                              modern_result["error"], modern_result["cert_valid"],
+                              modern_result.get("final_host"),
+                              modern_result.get("final_path"))
+    if modern_result["supported_versions"] is not None:
+        record["supported_versions"] = modern_result["supported_versions"]
+    append_jsonl(output_path, record)
+    existing_by_key[modern_key] = record
+    return modern_result
+
+
+async def _probe_path(target_id, connect, authority, port, host_header, sni, path, scheme_state,
                        dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
                        output_path, existing_by_key, made_request, insecure_client):
     """POST-first, GET-fallback-on-{400,404,405} ladder for one path (T14),
     preceded by the modern-era existence probe when enabled (T18).
     Returns (post_result, get_result_or_None, made_request)."""
     address = connect if connect is not None else authority
-    url = f"{scheme}://{address}:{port}{path}"
+
+    def url():
+        return f"{scheme_state['scheme']}://{address}:{port}{path}"
 
     # T18: modern probe first, unconditionally. A recognised modern-era reply -
     # a server/discover success or one of the revision's mandated JSON-RPC
@@ -1000,20 +1048,26 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
     if cached is None:
         if made_request:
             await sleep_fn(config.PER_HOST_DELAY)
-        modern_result = await _probe_modern(client, url, user_agent, authority, bucket,
-                                            host_header, sni, insecure_client)
+        modern_result = await _record_modern_probe(
+            client, url(), user_agent, authority, bucket, host_header, sni, insecure_client,
+            target_id, connect, port, path, dns_result, output_path, existing_by_key, modern_key)
         made_request = True
-        record = _capture_record(target_id, connect, port, authority, path, _MODERN_METHOD,
-                                  modern_result["layer_reached"], dns_result,
-                                  modern_result["http_status"], modern_result["headers"],
-                                  modern_result["body_snippet"], modern_result["tier"],
-                                  modern_result["error"], modern_result["cert_valid"],
-                                  modern_result.get("final_host"),
-                                  modern_result.get("final_path"))
-        if modern_result["supported_versions"] is not None:
-            record["supported_versions"] = modern_result["supported_versions"]
-        append_jsonl(output_path, record)
-        existing_by_key[modern_key] = record
+
+        # T26: this target's very first request is also its one chance to
+        # self-correct a wrong scheme guess - nginx's own diagnostic for
+        # "plain HTTP hit my HTTPS listener" is unmistakable and path-
+        # independent, so catching it here bounds the cost to exactly one
+        # wasted connection and fixes the scheme for every request that
+        # follows, on every path, for the rest of this target's walk.
+        if not scheme_state["checked"]:
+            scheme_state["checked"] = True
+            if scheme_state["scheme"] == "http" and _looks_like_https_required(modern_result):
+                scheme_state["scheme"] = "https"
+                await sleep_fn(config.PER_HOST_DELAY)
+                modern_result = await _record_modern_probe(
+                    client, url(), user_agent, authority, bucket, host_header, sni,
+                    insecure_client, target_id, connect, port, path, dns_result,
+                    output_path, existing_by_key, modern_key)
     else:
         modern_result = cached
 
@@ -1039,7 +1093,7 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
         # bucket is applied per network hop inside _probe_post (via
         # _with_stream/_send_with_redirects), not wrapped here - a redirect
         # follow issues more than one hop for this single logical request.
-        post_result = await _probe_post(client, url, user_agent, mcp_scanner,
+        post_result = await _probe_post(client, url(), user_agent, mcp_scanner,
                                         authority, bucket, host_header, sni, insecure_client)
         made_request = True
         record = _capture_record(target_id, connect, port, authority, path, "POST",
@@ -1065,7 +1119,7 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
         cached = existing_by_key.get(get_key)
         if cached is None:
             await sleep_fn(config.PER_HOST_DELAY)
-            get_result = await _probe_get(client, url, user_agent, mcp_scanner,
+            get_result = await _probe_get(client, url(), user_agent, mcp_scanner,
                                           authority, bucket, host_header, sni, insecure_client)
             made_request = True
             record = _capture_record(target_id, connect, port, authority, path, "GET",
@@ -1082,7 +1136,7 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
     return post_result, get_result, made_request
 
 
-async def _walk_paths(target_id, connect, authority, port, host_header, sni, scheme,
+async def _walk_paths(target_id, connect, authority, port, host_header, sni, scheme_state,
                        dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
                        output_path, existing_by_key, insecure_client, extra_paths):
     """One full path walk (primary, then legacy if warranted) against one
@@ -1101,7 +1155,7 @@ async def _walk_paths(target_id, connect, authority, port, host_header, sni, sch
         tried.add(path)
 
         post_result, get_result, made_request = await _probe_path(
-            target_id, connect, authority, port, host_header, sni, path, scheme,
+            target_id, connect, authority, port, host_header, sni, path, scheme_state,
             dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
             output_path, existing_by_key, made_request, insecure_client)
 
@@ -1139,7 +1193,7 @@ async def _walk_paths(target_id, connect, authority, port, host_header, sni, sch
             tried.add(path)
 
             post_result, get_result, made_request = await _probe_path(
-                target_id, connect, authority, port, host_header, sni, path, scheme,
+                target_id, connect, authority, port, host_header, sni, path, scheme_state,
                 dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
                 output_path, existing_by_key, made_request, insecure_client)
 
@@ -1216,7 +1270,9 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     authority = target["authority"]
     port = target["port"]
     is_ip = target.get("kind") == "ip"
-    scheme = _scheme_for_port(port)
+    # T26: shared for the whole target (every connect candidate, every path) so
+    # the guess is corrected at most once - see _looks_like_https_required.
+    scheme_state = {"scheme": _scheme_for_port(port), "checked": False}
 
     # DNS is only the darkness test now - never the connect target (T15): we
     # always resolve the NAME regardless of which connect_ips address we dial,
@@ -1268,7 +1324,7 @@ async def _probe_target(target, mcp_scanner, resolver, client, bucket, user_agen
     for connect in candidates:
         async with gate.hold(_host_key(connect, authority, dns_result), authority):
             found_high, hard_tcp_fail = await _walk_paths(
-                target_id, connect, authority, port, host_header, sni, scheme,
+                target_id, connect, authority, port, host_header, sni, scheme_state,
                 dns_result, client, user_agent, mcp_scanner, bucket, sleep_fn,
                 output_path, existing_by_key, insecure_client, list(extra_paths))
         if not hard_tcp_fail:

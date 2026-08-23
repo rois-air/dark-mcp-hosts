@@ -2836,3 +2836,62 @@ untouched. Ran `python -m pytest -q -W error::RuntimeWarning` myself: 226 passed
 test invokes the local fixture-generator script via sys.executable). test_detection_only and
 test_no_network_at_import both green and unmodified. No scratchpad/tmp content vendored — the
 fixture is generated fresh by a committed, byte-reproducible script.
+
+## T26 - Stage 2: stop inferring the URL scheme from a port allowlist
+
+### What was implemented
+`_scheme_for_port` (darkhosts/stages/s2_probe.py) is now documented and used as a
+STARTING GUESS only, never the final word. Each target's walk carries a shared
+`scheme_state = {"scheme": _scheme_for_port(port), "checked": False}` (created once
+in `_probe_target`, threaded through `_walk_paths`/`_probe_path` in place of the old
+plain `scheme` string). On the very first request of the walk — always the T18 modern
+probe, which runs unconditionally and path-independently — a new `_looks_like_https_
+required(result)` checks for nginx's own diagnostic body ("The plain HTTP request was
+sent to HTTPS port" on a 400). If the guess was `http` and that exact signature comes
+back, `scheme_state["scheme"]` flips to `https` and the SAME modern probe is re-issued
+once under the corrected scheme (factored into a small `_record_modern_probe` helper to
+avoid duplicating the capture-building code between the initial attempt and the retry);
+every request after that, on every path, for the rest of this target's walk (POST, GET
+fallback, legacy paths, other connect_ips candidates) reads the corrected scheme with
+zero further checks or extra connections. `scheme_state["checked"]` is set the moment
+the first opportunity is examined, whether or not it flipped, so a target whose guess
+was already right never pays anything and a target that already flipped is never
+re-checked. Both the wrong-scheme miss and the corrected response are appended to
+02_captures.jsonl as separate lines — the wrong-scheme one is a real network event and
+CLAUDE.md/the module's own contract says every probe attempt is persisted, never
+discarded.
+
+### Files changed
+Modified: darkhosts/stages/s2_probe.py (module docstring +T26 note, `_scheme_for_port`
+docstring, new `_HTTPS_REQUIRED_MARKER` + `_looks_like_https_required`, new
+`_record_modern_probe` helper, `_probe_path`/`_walk_paths`/`_probe_target` reworked to
+thread `scheme_state` instead of a plain `scheme` string).
+Modified: tests/test_s2_probe.py (new "T26: scheme is a self-correcting guess" section:
+TLS-on-non-allowlist-port self-corrects with exactly one wasted connection; genuine
+plain-HTTP on a non-allowlist port is unaffected byte-for-byte; a generic 400 that isn't
+the nginx signature never flips scheme; an allowlisted port (443 etc.) still goes
+straight to https with no extra connection; a source-level check that `_scheme_for_port`
+is read exactly once, as a seed, and that `_looks_like_https_required`/`scheme_state`
+exist as the actual decision mechanism).
+
+### Learnings
+- The T18 modern-era probe (`server/discover`) already runs first, unconditionally, and
+  path-independently on every path — that made it the natural single place to observe
+  the scheme-mismatch signature once per target, instead of needing a dedicated
+  pre-flight connection. Nginx's "plain HTTP sent to HTTPS port" error is emitted at the
+  connection/HTTP layer regardless of path or method, so checking only the very first
+  request's result is sufficient; no need to re-check on later paths.
+- `darkhosts/stages/s2b_attribution.py` imports and calls `_scheme_for_port` directly
+  for its own, separate targeted-attribution walk (T17) and has the same theoretical
+  blind spot, but T26's requirements/acceptance criteria name only s2_probe.py's main
+  walk — left untouched to keep this story's diff to what was actually asked for.
+- A capture's key is `(target_id, connect, path, method)` with no scheme component, so
+  the wrong-scheme and corrected captures for the modern probe share one key; on
+  dict-building from `read_jsonl` (`{_capture_key(r): r for r in ...}`) the later
+  (corrected) line wins, so a resumed run naturally skips re-probing without needing a
+  scheme field added to the capture record.
+- `python -m pytest -q -W error::RuntimeWarning`: 464 passed, 4 skipped (pre-existing),
+  ~14s, fully offline. `python -m darkhosts --contact you@example.org --dry-run` still
+  completes stages 1-6 with no network.
+
+READY_FOR_VERIFICATION: T26

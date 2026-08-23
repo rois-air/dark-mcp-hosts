@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import pathlib
 
 import dns.resolver
 import httpx
@@ -1256,6 +1257,118 @@ def test_modern_probe_plain_404_falls_back_to_legacy_initialize(tmp_path):
     modern_cap = next(c for c in at_url if c["method"] == "MODERN")
     assert modern_cap["tier"] is None        # no JSON-RPC body -> no evidence
     assert "POST" in methods                 # legacy initialize still attempted
+
+
+# ---- T26: scheme is a self-correcting guess, not a port allowlist -------
+
+def _https_required_response():
+    # nginx's own diagnostic for a plain-HTTP request landing on its TLS
+    # listener - the exact signature the fix keys off, byte for byte.
+    body = (b"<html>\r\n<head><title>400 The plain HTTP request was sent to "
+            b"HTTPS port</title></head>\r\n<body>\r\n<center>The plain HTTP "
+            b"request was sent to HTTPS port</center>\r\n</body>\r\n</html>\r\n")
+    return FakeStreamResponse(400, {"content-type": "text/html"}, body=body)
+
+
+def test_tls_on_a_non_allowlist_port_is_reached_after_one_correction(tmp_path):
+    """3739 is nowhere in the port allowlist, so the guess starts at http and
+    is wrong. The wrong-scheme MODERN probe is the one bounded extra
+    connection; every request after it, including the rest of THIS path,
+    uses the corrected scheme."""
+    resolver = _alive_resolver()
+    http_url = "http://1.2.3.4:3739/mcp"
+    https_url = "https://1.2.3.4:3739/mcp"
+    client = FakeClient({
+        ("MODERN", http_url): _https_required_response(),
+        ("MODERN", https_url): FakeStreamResponse(
+            404, {"content-type": "text/plain"}, body=b"not found"),
+        ("POST", https_url): _alive_response(),
+    })
+
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), [_target("mcp.example.com", port=3739, connect_ips=["1.2.3.4"])])
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    captures = read_jsonl(str(out_path))
+
+    urls = [c[1] for c in client.calls]
+    assert urls.count(http_url) == 1          # the one wasted connection
+    assert urls.count(https_url) == 2          # corrected MODERN retry + POST
+
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
+    assert alive["tier"] == "high"
+    assert alive["method"] == "POST"
+    # the wrong-scheme miss is still on record - captures are never discarded
+    assert any(c["http_status"] == 400 and "HTTPS port" in c["body_snippet"]
+               for c in captures if c["ip"] == "1.2.3.4")
+
+
+def test_plain_http_on_a_non_allowlist_port_is_unaffected(tmp_path):
+    """The regression to guard: a genuine dev server on a non-allowlist port
+    (e.g. 3000/8080) must probe over http exactly as before, byte-identical
+    in scheme/status - a real miss must never be mistaken for a TLS mismatch."""
+    resolver = _alive_resolver()
+    http_url = "http://1.2.3.4:3739/mcp"
+    client = FakeClient({("POST", http_url): _alive_response()})
+
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), [_target("mcp.example.com", port=3739, connect_ips=["1.2.3.4"])])
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    captures = read_jsonl(str(out_path))
+
+    assert all(url.startswith("http://") for _, url, _, _ in client.calls)
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
+    assert alive["tier"] == "high"
+    assert alive["method"] == "POST"
+
+
+def test_a_400_that_is_not_the_nginx_signature_never_flips_scheme(tmp_path):
+    """A generic 400 (malformed request, whatever) is not TLS-required
+    evidence - flipping on it would misroute a genuine plain-HTTP server."""
+    resolver = _alive_resolver()
+    http_url = "http://1.2.3.4:3739/mcp"
+    client = FakeClient(
+        {("MODERN", http_url): FakeStreamResponse(
+            400, {"content-type": "text/plain"}, body=b"bad request")},
+        default=FakeStreamResponse(404, {"content-type": "text/plain"}, body=b"not found"))
+
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), [_target("mcp.example.com", port=3739, connect_ips=["1.2.3.4"])])
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+
+    assert all(url.startswith("http://") for _, url, _, _ in client.calls)
+
+
+def test_allowlisted_port_still_probed_https_first_with_no_extra_connection(tmp_path):
+    """443/8443/8444/9443 keep their fast path: the guess is already right,
+    so nothing about T26 adds a connection for them."""
+    resolver = _alive_resolver()
+    client = _alive_client()
+
+    out_path = _run(tmp_path, resolver, client)
+    captures = read_jsonl(out_path)
+
+    assert client.calls and all(url.startswith("https://") for _, url, _, _ in client.calls)
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
+    assert alive["tier"] == "high"
+
+
+def test_scheme_is_not_decided_by_the_port_allowlist_alone():
+    """Source-level guard for the acceptance criterion in prose: the port
+    allowlist (_scheme_for_port) must only ever seed a guess that a separate,
+    response-driven check (_looks_like_https_required) can override - it must
+    not be the only thing standing between a request and its scheme."""
+    text = pathlib.Path(s2_probe.__file__).read_text()
+    assert "_looks_like_https_required" in text
+    # the allowlist function is read exactly once, as an initial value - never
+    # threaded straight into a URL as the final scheme
+    assert text.count("_scheme_for_port(port)") == 2  # def + the one call site
+    assert "scheme_state" in text
 
 
 def test_trimmed_path_list_cuts_projected_request_volume_by_30_percent():
