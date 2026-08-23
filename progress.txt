@@ -2970,3 +2970,40 @@ the verifier gave).
   completes stages 1-6 with no network.
 
 READY_FOR_VERIFICATION: T26
+
+
+VERIFIED_PASS: T26 — Checked darkhosts/stages/s2_probe.py directly against all 6
+acceptance criteria and ran the real suite. (1) TLS on a non-allowlist port (3739)
+self-corrects after exactly one wasted http connection and records the alive https
+response, with the wrong-scheme 400 capture retained, not discarded —
+test_tls_on_a_non_allowlist_port_is_reached_after_one_correction. (2) genuine
+plain-HTTP on a non-allowlist port stays byte-identical (all calls http://) —
+test_plain_http_on_a_non_allowlist_port_is_unaffected, plus
+test_a_400_that_is_not_the_nginx_signature_never_flips_scheme confirms a generic 400
+never flips scheme. (3) allowlisted ports (443 etc.) go straight to https with no
+extra connection — test_allowlisted_port_still_probed_https_first_with_no_extra_connection.
+(4) source-level guard confirms _scheme_for_port is read exactly once as a seed and
+_looks_like_https_required is the actual response-driven decision mechanism —
+test_scheme_is_not_decided_by_the_port_allowlist_alone. (5) exactly one scheme
+attempted when the first guess is right, verified via clean single-scheme call logs
+in both the allowlisted and plain-HTTP tests. (6) `pytest -q -W error::RuntimeWarning`:
+465 passed, 4 skipped, ~12s, fully offline. Specifically re-verified the resume defect
+from the prior VERIFIED_FAIL is actually fixed, not just re-asserted: read
+_capture_record/_probe_path directly and confirmed `scheme` is now persisted on every
+capture and, on a MODERN cache-hit, scheme_state is re-derived from cached["scheme"]
+(or falls back to sniffing a legacy record) BEFORE any POST/GET URL is built
+(s2_probe.py:1081-1094); test_resume_reuses_a_prior_correction_instead_of_the_original_guess
+reproduces the verifier's exact repro (a captures file holding only a corrected
+scheme:"https" MODERN record, no POST) and asserts zero wasted http connections on
+resume. Confirmed scheme_state is threaded consistently through _walk_paths (primary
+and legacy paths) and preserved across connect_ips candidate advancement in
+_probe_target (one scheme_state per target, seeded once, corrected at most once).
+Adversarial check: checked out the pre-T26 commit (7ccec67) for s2_probe.py/test_s2_probe.py
+and confirmed tests/test_no_network_at_import.py fails identically in isolation
+(Python 3.13 + dnspython eager type-hint evaluation racing the socket.socket
+monkeypatch, an import-order artifact) — pre-existing and unrelated to this story, not
+a regression; it passes as part of the full suite, which is the actual gating command.
+Detection-only footprint unchanged: no new hosts/paths, throttle/contact-UA untouched,
+at most one extra connection per target; grepped for register/claim/purchase/provision
+verbs — none found; no scratchpad/tmp paths vendored. git status clean after review.
+Set passes:true for T26 in prd.json.

@@ -801,7 +801,7 @@
         "WHEN a target's first connection attempt succeeds, THEN exactly one scheme is attempted for it (assert the request count in the mock transport)",
         "WHEN the full suite runs, THEN it is green and offline"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T27",
