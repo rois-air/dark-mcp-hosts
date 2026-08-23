@@ -78,6 +78,21 @@ def read_verdict(run_dir, target_id):
     return _load_row_list(run_dir, VERDICTS_FILE, target_id)
 
 
+def read_verdicts(run_dir, target_id):
+    """UNKNOWN if 04_verdicts.json doesn't exist; else every row matching
+    target_id, in file order. Unlike read_verdict (first match only), a
+    target can carry more than one 04_verdicts.json row - one per dark host
+    it owns, or a single host=None row for a DEAD_A_RECORD target with no
+    dark name to judge - and R05's target panel needs the row for one
+    specific (target_id, host) pair, not whichever happened to be first."""
+    path = os.path.join(run_dir, VERDICTS_FILE)
+    if not os.path.exists(path):
+        return UNKNOWN
+    with open(path) as f:
+        rows = json.load(f)
+    return [row for row in rows if row.get("target_id") == target_id]
+
+
 def read_llm(run_dir, target_id):
     return _load_row_list(run_dir, LLM_FILE, target_id)
 

@@ -25,9 +25,12 @@ import html as html_lib
 import json
 import os
 
+from darkhosts.platforms import PLATFORMS as _DEFAULT_PLATFORMS
+
 from . import pipeline_reader
 
 VERDICTS_FILE = pipeline_reader.VERDICTS_FILE
+UNKNOWN = pipeline_reader.UNKNOWN
 
 
 def _e(value):
@@ -272,3 +275,289 @@ def render_body(runs_dir):
         f"{evidence_html}"
         "</div>"
     )
+
+
+# --- R05: the target panel - six stages, in pipeline order -----------------
+#
+# Two of stage 4's inputs are never written to 04_verdicts.json: which
+# capture the judge would point a human at, and whether ANY capture for this
+# host ever showed an MCP handshake (a single true there outranks a platform
+# fingerprint outright). Both are re-derived here, from 02_captures.jsonl,
+# and both are labelled as the console's own derivation - never as something
+# stage 4 emitted. The judge's actual if/elif branch is NOT re-derivable from
+# what stage 4 persists, and is not shown; inventing one would be worse than
+# leaving it out.
+
+_LAYER_LADDER = ("http", "tls", "tcp")
+_DERIVED_LABEL = '<span class="pill g">derived by the console, not emitted by stage 4</span>'
+_BRANCH_ABSENCE_NOTE = (
+    "<p class=\"foot\">The judge's branch is not recorded by stage 4 - which "
+    "if/elif path in <code>_build_verdict_for_host</code> produced this "
+    "verdict is never written to <code>04_verdicts.json</code>, so none is "
+    "shown here. Inventing one would be worse than leaving it out.</p>"
+)
+
+
+def _select_capture(captures):
+    """The console's own pick of the capture a human would look at first -
+    never stage 4's; stage 4 records no such selection. Highest layer
+    reached wins (http beats tls beats tcp beats dns-only), first such
+    capture in file order on a tie."""
+    if not captures:
+        return None
+    for layer in _LAYER_LADDER:
+        for c in captures:
+            if c.get("layer_reached") == layer:
+                return c
+    return captures[0]
+
+
+def _mcp_seen(captures):
+    """Whether any capture for this host ever carried MCP-Scanner's own
+    high tier - the strongest evidence this pipeline records of a real
+    handshake, as opposed to a bare platform fingerprint match."""
+    return any(c.get("tier") == "high" for c in captures)
+
+
+def _flatten(value, prefix=""):
+    """A dict, arbitrarily nested, to a flat list of (label, value) pairs -
+    verdict.method, mechanism: tenant_slot - so every stage can be
+    rendered by the same generic table without a hardcoded field list per
+    stage that would silently go stale the moment a pipeline stage grows a
+    field."""
+    pairs = []
+    for key, val in value.items():
+        label = f"{prefix}{key}"
+        if isinstance(val, dict):
+            pairs.extend(_flatten(val, prefix=f"{label}: "))
+        elif isinstance(val, list):
+            pairs.append((label, ", ".join(str(v) for v in val) if val else "none"))
+        else:
+            pairs.append((label, val))
+    return pairs
+
+
+def _kv_table(pairs):
+    rows = "".join(
+        f'<tr><td class="k">{_e(k)}</td><td>{_e(v) if v is not None else "none"}</td></tr>'
+        for k, v in pairs
+    )
+    return f"<table>{rows}</table>"
+
+
+def _stage_dict_html(value, empty_message):
+    if value is UNKNOWN:
+        return '<p class="null">UNKNOWN - no file for this stage in this run.</p>'
+    if value is None:
+        return f'<p class="null">{_e(empty_message)}</p>'
+    return _kv_table(_flatten(value))
+
+
+def _render_captures_stage(captures):
+    if captures is UNKNOWN:
+        return '<p class="null">UNKNOWN - no 02_captures.jsonl for this run.</p>'
+    if not captures:
+        return '<p class="null">No captures recorded for this host.</p>'
+    summary_rows = "".join(
+        f'<tr><td><code>{_e(c.get("probe_mode"))}</code></td>'
+        f'<td><code>{_e(c.get("host"))}{_e(c.get("path"))}</code></td>'
+        f'<td><code>{_e(c.get("http_status"))}</code></td>'
+        f'<td><code>{_e(c.get("layer_reached"))}</code></td>'
+        f'<td>{_e(c.get("observed_at"))}</td></tr>'
+        for c in captures
+    )
+    table = (
+        "<table><tr><th>probe</th><th>host/path</th><th>status</th>"
+        f"<th>layer</th><th>observed</th></tr>{summary_rows}</table>"
+    )
+    detail_blocks = "".join(
+        "<details><summary>capture - "
+        f'<code>{_e(c.get("probe_mode"))} {_e(c.get("path"))}</code> to '
+        f'<code>{_e(c.get("http_status"))}</code></summary>'
+        f'<pre>{_e(json.dumps(c.get("headers") or {}, sort_keys=True))}</pre>'
+        f'<pre>{_e(c.get("body_snippet") or "")}</pre>'
+        "</details>"
+        for c in captures
+    )
+    return table + detail_blocks
+
+
+def _platform_row(platform_name, platforms_db):
+    if not platform_name:
+        return None
+    for entry in platforms_db:
+        if entry.get("platform") == platform_name:
+            return entry
+    return None
+
+
+def _render_platform_fields(entry, selected_capture):
+    """Every field the matched platforms.json row carries, generically -
+    never a hardcoded list of field names, so a richer schema (a zone, a
+    mechanism map, a body_confirms_tenant_slot flag, a host-shape
+    exception) renders exactly as it comes, without this module needing to
+    change first. body_fingerprint gets one extra computed column: whether
+    it actually matched the capture the console selected above."""
+    pairs = []
+    for key, value in entry.items():
+        if key == "platform":
+            continue
+        if key == "body_fingerprint":
+            body = (selected_capture or {}).get("body_snippet") or ""
+            if value:
+                matched = "matched" if value in body else "not matched"
+                pairs.append((key, f"{value} - {matched}"))
+            else:
+                pairs.append((key, "none"))
+            continue
+        if isinstance(value, dict):
+            for subkey, subvalue in value.items():
+                pairs.append((f"{key}: {subkey}", subvalue))
+        elif isinstance(value, list):
+            pairs.append((key, ", ".join(str(v) for v in value) if value else "none"))
+        else:
+            pairs.append((key, value))
+    return pairs
+
+
+def _stage4_html(verdict_row, captures, platforms_db):
+    if verdict_row is UNKNOWN:
+        return '<p class="null">UNKNOWN - no 04_verdicts.json for this run.</p>'
+    if verdict_row is None:
+        return '<p class="null">Stage 4 never judged this (target, host) pair.</p>'
+
+    facts_html = _kv_table(_flatten(verdict_row))
+
+    selected = _select_capture(captures)
+    seen = _mcp_seen(captures)
+    selected_desc = (
+        f'<code>{_e(selected.get("probe_mode"))} {_e(selected.get("path"))}</code> '
+        f'-&gt; <code>{_e(selected.get("http_status"))}</code>'
+    ) if selected else "no capture reached far enough to select one"
+
+    inputs_html = (
+        "<h3>The judge's inputs</h3>"
+        + _BRANCH_ABSENCE_NOTE
+        + "<table>"
+        f'<tr><td class="k">capture selected</td><td>{selected_desc} {_DERIVED_LABEL}</td></tr>'
+        f'<tr><td class="k">mcp_seen (any capture, this host)</td>'
+        f'<td><b>{"true" if seen else "false"}</b> {_DERIVED_LABEL}</td></tr>'
+        "</table>"
+    )
+
+    platform_name = (verdict_row.get("verdict") or {}).get("platform")
+    entry = _platform_row(platform_name, platforms_db)
+    if entry is not None:
+        platform_html = (
+            '<h3><code>platforms.json</code> row in force</h3>'
+            + _kv_table(_render_platform_fields(entry, selected))
+        )
+    else:
+        platform_html = (
+            '<p class="foot">No platforms.json row matched '
+            f'({_e(platform_name) if platform_name else "no platform"}).</p>'
+        )
+
+    return facts_html + inputs_html + platform_html
+
+
+def _stage5_html(llm_row):
+    if llm_row is UNKNOWN or llm_row is None:
+        return (
+            '<div class="caveat"><b>Narration only. Never a reason for a '
+            "verdict.</b> Stage 5 did not run for this target - there is no "
+            f"{pipeline_reader.LLM_FILE} row to narrate, so this states that "
+            "plainly rather than rendering an empty box.</div>"
+        )
+    return (
+        '<div class="caveat"><b>Narration only. Never a reason for a '
+        "verdict.</b> The fields below are stage 5's judgment layer - they "
+        "may explain the facts above, never change them.</div>"
+        + _kv_table(_flatten(llm_row))
+    )
+
+
+def _seed_gist(seed):
+    if seed is UNKNOWN or seed is None:
+        return "no seed row"
+    return f'{len(seed.get("sources") or [])} source(s)'
+
+
+def _captures_gist(captures):
+    if captures is UNKNOWN:
+        return "no captures file"
+    return f"{len(captures)} capture(s)"
+
+
+def _state_gist(state):
+    if state is UNKNOWN or state is None:
+        return "not classified"
+    return str(state.get("resolution_status"))
+
+
+def _verdict_gist(verdict_row):
+    if verdict_row is UNKNOWN or verdict_row is None:
+        return "not judged"
+    v = verdict_row.get("verdict") or {}
+    return f'takeoverable: {v.get("takeoverable")} - {v.get("confidence")}'
+
+
+def _candidate_gist(candidate):
+    if candidate is UNKNOWN or candidate is None:
+        return "no output row"
+    contradictions = candidate.get("contradictions")
+    if contradictions == UNKNOWN:
+        return "contradictions unknown"
+    return f'contradictions: {contradictions if contradictions else "none"}'
+
+
+def _stage_details(num, name, gist, body_html, open_stage=False):
+    return (
+        f'<details class="stage"{" open" if open_stage else ""}>'
+        f'<summary class="sh"><span class="num">{num}</span>'
+        f'<span class="name">{_e(name)}</span>'
+        f'<span class="gist">{_e(gist)}</span></summary>'
+        f'<div class="sb">{body_html}</div>'
+        "</details>"
+    )
+
+
+def render_target_panel(run_dir, target_id, host, platforms_db=None):
+    """R05: one target's whole pipeline history, six stages in pipeline
+    order, stage 4 (the takeover judge) open by default - it is the stage a
+    reviewer is here to check. platforms_db defaults to the pipeline's own
+    platforms.json but is injectable so a future richer schema can be tested
+    without this module changing."""
+    if platforms_db is None:
+        platforms_db = _DEFAULT_PLATFORMS
+
+    seed = pipeline_reader.read_seed(run_dir, target_id)
+    captures = pipeline_reader.read_captures(run_dir, target_id)
+    state = pipeline_reader.read_state(run_dir, target_id)
+    verdict_rows = pipeline_reader.read_verdicts(run_dir, target_id)
+    llm_row = pipeline_reader.read_llm(run_dir, target_id)
+    candidate = pipeline_reader.read_candidate(run_dir, target_id)
+
+    if verdict_rows is UNKNOWN:
+        verdict_row = UNKNOWN
+    else:
+        verdict_row = next((r for r in verdict_rows if r.get("host") == host), None)
+
+    captures_for_stage4 = [] if captures is UNKNOWN else captures
+
+    stages = (
+        _stage_details(1, "Seed", _seed_gist(seed),
+                        _stage_dict_html(seed, "This target has no seed row in this run.")),
+        _stage_details(2, "Captures", _captures_gist(captures), _render_captures_stage(captures)),
+        _stage_details(3, "Classify", _state_gist(state),
+                        _stage_dict_html(state, "Stage 3 never classified this target.")),
+        _stage_details(4, "Takeover judge", _verdict_gist(verdict_row),
+                        _stage4_html(verdict_row, captures_for_stage4, platforms_db),
+                        open_stage=True),
+        _stage_details(5, "LLM narration",
+                        "absent for this run" if llm_row is UNKNOWN or llm_row is None else "present",
+                        _stage5_html(llm_row)),
+        _stage_details(6, "Output row", _candidate_gist(candidate),
+                        _stage_dict_html(candidate, "This target never became an output row.")),
+    )
+    return '<div class="panel">' + "".join(stages) + "</div>"
