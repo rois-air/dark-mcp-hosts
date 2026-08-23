@@ -1339,8 +1339,8 @@ def _paas_zone_card_html(conn):
             f"The same {len(card.rows)}-zone watchlist, counted by distinct name, one "
             "arm at a time, oldest arm first by its own first-seen snapshot — never "
             "sorted by the count itself. The limit was never <code>host.</code> versus "
-            "<code>web.</code> query prefixes; it was which seed arm looked, not about "
-            "the zone."
+            "<code>web.</code> query prefixes, and it was never about the zone; it was "
+            "which seed arm looked."
         )
         # D95: the heading's per-arm figures (state grain, one name counted
         # once per arm that observed it) and the tfoot's whole-watchlist

@@ -248,3 +248,46 @@ def test_the_percent_examples_would_have_failed_under_the_pre_d75_guard_scope(tm
             )  # the pre-D75, whole-page scope: still fails on the same bytes
     finally:
         srv.shutdown()
+
+
+# --- D113: the PaaS gloss's non-parallel "it was X, not about Y" clause ----
+
+def test_paas_gloss_replaces_the_non_parallel_clause_over_http(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES over HTTP, style block stripped, as
+    # D113 requires. Two arms so the len(prog_rows) >= 2 branch (the one
+    # that carries this clause) actually renders.
+    snapshots_root = str(tmp_path / "snapshots")
+    os.makedirs(snapshots_root)
+    registry_dir = _write_paas_snapshot(
+        snapshots_root, "d113a_registry", "registry:watchlist", "2026-08-01",
+        {"workers.dev": ["site1.workers.dev", "site2.workers.dev", "site3.workers.dev"]},
+    )
+    shodan_dir = _write_paas_snapshot(
+        snapshots_root, "d113b_shodan", "shodan", "2026-08-05",
+        {"netlify.app": ["site1.netlify.app"]},
+    )
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(registry_dir, db_path)
+    load.load_snapshot(shodan_dir, db_path)
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        body = re.sub(r"<style>.*?</style>", "", body, flags=re.DOTALL)
+        section = _paas_section(body)
+
+        # Today's exact non-parallel string is gone.
+        assert "it was which seed arm looked, not about the zone" not in section
+
+        # The replacement still names both the rejected explanation (the
+        # query prefixes) and the real one (which seed arm looked).
+        assert "query prefixes" in section
+        assert "which seed arm looked" in section
+
+        # <code>host.</code> / <code>web.</code> survive untouched, periods
+        # inside the tags - the fix must not delete or "correct" them.
+        assert "<code>host.</code>" in section
+        assert "<code>web.</code>" in section
+    finally:
+        srv.shutdown()
