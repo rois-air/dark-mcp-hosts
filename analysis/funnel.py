@@ -864,6 +864,32 @@ _PAAS_ZONE_CAVEAT = (
 _PAAS_ZONE_HEADERS = ["Zone", "Probed", "MCP present", "Open", "Seen by"]
 
 
+def _join_and(items):
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _paas_zone_caveat(rows):
+    """D63: mockup.html:261-264 ties the "never looked" caveat to specific
+    zones ("deno.dev and glitch.me are absent from every Censys-sourced
+    arm"), which the shipped caveat dropped entirely - and a hardcoded
+    two-name literal would now be wrong anyway, since a third zone
+    (streamlit.app) has since joined the zero-seen set. Named from the SAME
+    `rows` the table itself renders, so the sentence tracks whichever zones
+    actually carry 'not seeded by any arm' on this render, however many
+    there are."""
+    zero_zones = [row[0] for row in rows if row[4] == "not seeded by any arm"]
+    if not zero_zones:
+        return _PAAS_ZONE_CAVEAT
+    named = _join_and([f"<code>{_e(z)}</code>" for z in zero_zones])
+    verb = "is" if len(zero_zones) == 1 else "are"
+    return (
+        f"{_PAAS_ZONE_CAVEAT} {named} {verb} absent from every Censys-sourced arm, "
+        "which is a property of the seed and not a finding about the platform."
+    )
+
+
 def _seen_by_pill_variant(seen_by):
     """D42: `seen_by` is composed text (however many arms matched a zone,
     e.g. "web + registry"), not a small fixed enum - so the variant is
@@ -1037,7 +1063,7 @@ def _paas_zone_card_html(conn):
         numeric_columns={"probed", "mcp_present", "open_count"},
         mono_columns={"zone"},
         pill={"seen_by": _seen_by_pill_variant},
-        caveat=_PAAS_ZONE_CAVEAT,
+        caveat=_paas_zone_caveat(card.rows),
         extra_html=headline_query_html,
         partition=cards.PartitionSpec(
             column="mcp_present", expected_total=watchlist_total,

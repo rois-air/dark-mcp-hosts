@@ -867,6 +867,67 @@ def test_paas_zone_meaning_fallback_is_reachable_with_a_single_loaded_arm(tmp_pa
         conn.close()
 
 
+# --- D63: the caveat must name exactly the zero-seen zones, computed live --
+
+def test_paas_zone_caveat_names_exactly_the_zones_seen_by_no_arm_over_http(db_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route.
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+
+        table_rows = re.findall(
+            r'<td class="mono">([^<]+)</td>.*?<span class="pill[^"]*">([^<]+)</span>',
+            section, re.DOTALL,
+        )
+        assert table_rows  # the parse actually matched real rows, not nothing
+        zero_zones = {zone for zone, seen_by in table_rows if seen_by == "not seeded by any arm"}
+        # this fixture set carries 20 zero-seen zones - a static two-name
+        # literal (the pre-D63 "deno.dev and glitch.me" wording, or any
+        # other fixed-size list) cannot possibly name them all.
+        assert len(zero_zones) > 2
+
+        caveat = section.split('<div class="caveat">')[1].split("</div>", 1)[0]
+        appended = caveat[len(funnel._PAAS_ZONE_CAVEAT):]
+        zone_names_sentence = appended.split(" absent from every Censys-sourced arm")[0]
+        named_zones = set(re.findall(r"<code>([^<]+)</code>", zone_names_sentence))
+        assert named_zones == zero_zones
+    finally:
+        srv.shutdown()
+
+
+def test_paas_zone_caveat_tracks_a_changed_zero_zone_set(tmp_path):
+    # D63 AC: "the test must fail if a fourth such zone appears" - proven
+    # here by loading a DIFFERENT fixture set (FIXTURE_D48_DEDUP, one arm,
+    # one watchlist zone probed) and checking the caveat's named set moves
+    # with it rather than staying pinned to whatever the other test's
+    # fixture set happened to produce.
+    path = str(tmp_path / "d63.sqlite")
+    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        from analysis import derive
+        derive.ensure_view(conn)
+        conn.commit()
+
+        card = derivations.paas_zone_by_watchlist(conn)
+        zero_zones = {row[0] for row in card.rows if row[4] == "not seeded by any arm"}
+        assert zero_zones  # this fixture leaves most of the watchlist unseen
+        assert zero_zones != {"deno.dev", "glitch.me"}  # a different set than the other test's
+
+        body = funnel.render_body(conn)
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        caveat = section.split('<div class="caveat">')[1].split("</div>", 1)[0]
+        appended = caveat[len(funnel._PAAS_ZONE_CAVEAT):]
+        zone_names_sentence = appended.split(" absent from every Censys-sourced arm")[0]
+        named_zones = set(re.findall(r"<code>([^<]+)</code>", zone_names_sentence))
+        assert named_zones == zero_zones
+    finally:
+        conn.close()
+
+
 # --- D70: by-arm progression counts each arm's OWN observation, never the
 # dedup-winning arm ----------------------------------------------------------
 
