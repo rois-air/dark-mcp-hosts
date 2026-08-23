@@ -6,6 +6,7 @@ no live DB, no `claude` subprocess.
 """
 import html
 import http.client
+import json
 import os
 import re
 import sqlite3
@@ -1648,6 +1649,118 @@ def _paas_zone_open_cell(funnel_body, zone):
     )
     assert row, f"{zone!r} row not found in the rendered zone table"
     return int(row.group(1).replace(",", ""))
+
+
+# --- D102: the evidence-tier note names the excess as "the multi-source
+# targets" - the excess is EXTRA SOURCE MEMBERSHIPS (per-source total minus
+# per-target total), a strictly bigger number than the count of distinct
+# multi-source targets, whenever any target carries more than 2 sources ---
+
+def _write_d102_fixture(root):
+    # A minimal synthetic snapshot, built directly (not copied from a golden
+    # fixture) because no committed fixture happens to carry a
+    # NOT_MCP_UNVERIFIED target with MORE than 2 sources - needed to prove
+    # the excess is distinct from the multi-source-target count rather than
+    # coincidentally equal to it (which a 2-source-max fixture cannot rule
+    # out: excess and multi-source-target count both come out 1 when every
+    # multi-source target has exactly 2 sources).
+    def source(name):
+        return {"evidence": f"low: {name} marker", "observed_at": "2026-08-22T00:00:00Z", "query": None, "source": name}
+
+    seed_rows = [
+        {
+            "target_id": "d102-triple.example:443", "authority": "d102-triple.example", "port": 443,
+            "kind": "name", "connect_ips": [], "paths": [], "aliases": [], "meta": {}, "ssl": None,
+            "sources": [source("censys"), source("shodan"), source("registry:foo")],
+        },
+        {
+            "target_id": "d102-double.example:443", "authority": "d102-double.example", "port": 443,
+            "kind": "name", "connect_ips": [], "paths": [], "aliases": [], "meta": {}, "ssl": None,
+            "sources": [source("censys"), source("shodan")],
+        },
+        {
+            "target_id": "d102-single.example:443", "authority": "d102-single.example", "port": 443,
+            "kind": "name", "connect_ips": [], "paths": [], "aliases": [], "meta": {}, "ssl": None,
+            "sources": [source("censys")],
+        },
+    ]
+    state_rows = [
+        {
+            "target_id": row["target_id"], "host": row["authority"], "port": row["port"],
+            "resolution_status": "ALIVE_NOT_MCP", "evidence": {"reason": "fixture"}, "dark_hosts": [],
+            "liveness": "HTTP_OK", "mcp_state": "NOT_MCP_UNVERIFIED", "framework": None, "cors_scope": None,
+            "oauth_resource_metadata": None, "oauth_implied_host": None, "oauth_implied_path": None,
+            "modern_supported_versions": None, "protocol_version": None,
+            "protocol_version_source": None, "protocol_version_offered": None,
+        }
+        for row in seed_rows
+    ]
+    manifest = {
+        "snapshot": "analysis_snapshot_d102_multi_source", "taken_at": "2026-08-23",
+        "seed": {"sources": ["censys", "shodan", "registry"], "targets": 3},
+        "stages_run": [1, 3],
+    }
+    with open(os.path.join(root, "MANIFEST.json"), "w") as f:
+        json.dump(manifest, f)
+    with open(os.path.join(root, "01_seed.json"), "w") as f:
+        json.dump(seed_rows, f)
+    with open(os.path.join(root, "03_state.json"), "w") as f:
+        json.dump(state_rows, f)
+    with open(os.path.join(root, "04_verdicts.json"), "w") as f:
+        json.dump([], f)
+    open(os.path.join(root, "02_captures.jsonl"), "w").close()
+
+
+def test_evidence_tier_note_names_extra_source_memberships_not_multi_source_targets(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES over HTTP.
+    snapshot_dir = tmp_path / "analysis_snapshot_d102_multi_source"
+    snapshot_dir.mkdir()
+    _write_d102_fixture(str(snapshot_dir))
+    db_path = str(tmp_path / "d102.sqlite")
+    load.load_snapshot(str(snapshot_dir), db_path)
+    conn = sqlite3.connect(db_path)
+
+    total = derivations.evidence_tier_target_total(conn)
+    per_source_total = derivations.evidence_tier_per_source_total(conn)
+    excess = per_source_total - total
+    assert excess > 0, "fixture must actually have a multi-source target for this to be a real check"
+
+    multi_source_targets = conn.execute(
+        """
+        SELECT count(*) FROM (
+            SELECT i.host, i.port, count(*) AS n
+            FROM inventory i, json_each(i.sources) s
+            WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
+            GROUP BY i.host, i.port
+            HAVING n > 1
+        )
+        """
+    ).fetchone()[0]
+    # This fixture is built specifically so these two populations differ
+    # (3 sources on one target + 2 on another => excess 3, multi-source
+    # targets 2) - otherwise the assertion below would pass by coincidence.
+    assert (excess, multi_source_targets) == (3, 2)
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        section = body.split('id="evidence-tiers"')[1].split("</section>", 1)[0]
+        # AC1: the rendered excess equals a derivable count of the population
+        # the sentence names - "extra source memberships" is per_source_total
+        # minus per_target total by construction, so this can never drift.
+        assert f"{excess:,} more, exactly the extra source" in section
+        assert f"{per_source_total:,}" in section
+        assert f"{total:,} rows" in section
+        # The old wording claimed the excess WAS the count of multi-source
+        # targets - a strictly smaller population whenever a target carries
+        # more than 2 sources, as this fixture's own data does.
+        assert "an excess of exactly the multi-source targets" not in section
+        assert excess != multi_source_targets
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        conn.close()
 
 
 def _targets_host_row_total(targets_body):

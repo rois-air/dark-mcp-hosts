@@ -128,7 +128,9 @@ def evidence_tier_by_target(conn):
     marker AND a high-tier Censys endpoint type) is counted once, at its
     highest tier - counting per SOURCE instead was the published defect
     (1,770/563/133 = 2,466 against 2,113 rows, an excess of exactly the
-    multi-source targets). Evidence with no tier prefix at all (the
+    extra source memberships those multi-source targets carry beyond their
+    first - not the count of multi-source targets itself, see D102).
+    Evidence with no tier prefix at all (the
     censys_web aggregate marker, a registry-survey listing, ...) is its own
     explicit bucket rather than being dropped by a filter that only
     recognised the tiered shape - the published defect this replaces.
@@ -153,10 +155,12 @@ ORDER BY tier_rank DESC, targets DESC
 
 def evidence_tier_per_source_total(conn):
     """The population `evidence_tier_by_target` counts, at the per-SOURCE
-    grain instead of per-target (mockup.html #funnel's own note: "counting
-    per source instead of per target gives an excess of exactly the
-    multi-source targets"). Never rendered as the card's own total - only as
-    the contrasting figure in that note, computed live so a stale literal
+    grain instead of per-target (funnel.py's own note: counting per source
+    instead of per target gives an excess of exactly the extra source
+    memberships multi-source targets carry beyond their first - D102: NOT
+    the count of multi-source targets, which is a smaller, separate number).
+    Never rendered as the card's own total - only as the contrasting figure
+    in that note, computed live so a stale literal
     (1,770/563/133 = 2,466 against 2,113 targets, the published defect this
     guards against) can never drift back onto the page."""
     query = """

@@ -1445,9 +1445,17 @@ def _evidence_tier_card_html(conn):
             )
         )
 
+    # D102: the excess (per-source total minus per-target total) is the count of
+    # EXTRA SOURCE MEMBERSHIPS - every source beyond the first on a target that
+    # carries more than one - not the count of multi-source targets themselves
+    # (888 on the real census, against a 1,911 excess run to 69 sources on one
+    # target). Naming the excess "the multi-source targets" implied the two were
+    # the same population; they never were.
+    excess = per_source_total - total
     details_note = (
         f"Counting per <em>source</em> instead of per target gives {per_source_total:,} "
-        f"against {total:,} rows — an excess of exactly the multi-source targets. "
+        f"against {total:,} rows — {excess:,} more, exactly the extra source "
+        "memberships those multi-source targets carry beyond their first. "
         "That was a published defect."
     )
 
