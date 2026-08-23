@@ -80,7 +80,7 @@ _LAST_SEEN_LIVE_RANGES = {"24h": 1, "3d": 3}
 # Straight `column = ?` filters - the column already exists under this exact
 # name on both halves of the host-grain union.
 _EQUALITY_FILTERS = (
-    "mcp_confidence", "access", "arm", "snapshot", "kind",
+    "mcp_confidence", "arm", "snapshot", "kind",
 )
 
 # Every column selected out of the host-grain union, before the
@@ -263,6 +263,18 @@ def _apply_filters(filters, now):
         else:
             where.append("provenance = ?")
             params.append(provenance)
+
+    # D107: `access` is NULL by construction on every non-MCP-positive row
+    # (derive.py's D04 axis split) - 11,154 of them on the real census, with
+    # no option in _ACCESS_OPTIONS able to select them. Same ABSENT idiom as
+    # provenance/last_seen_source just above.
+    access = filters.get("access")
+    if access:
+        if access == "ABSENT":
+            where.append("access IS NULL")
+        else:
+            where.append("access = ?")
+            params.append(access)
 
     last_seen_source = filters.get("last_seen_source")
     if last_seen_source:
@@ -495,7 +507,10 @@ def _e(value):
 
 
 _MCP_CONFIDENCE_OPTIONS = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
-_ACCESS_OPTIONS = ("OPEN", "AUTH_GATED", "DISABLED", "UNREACHED")
+# D107: ABSENT added the same way provenance's/last_seen_source's already
+# work - `access` is NULL on every row that isn't MCP-positive (derive.py's
+# D04 axis split), and none of the four states could select those rows.
+_ACCESS_OPTIONS = ("OPEN", "AUTH_GATED", "DISABLED", "UNREACHED", "ABSENT")
 # D57: PROBE/SEED alone left the NULL-source rows (last_seen_live_reason
 # named, no date at all) with no way to select them - unlike provenance's
 # own "ABSENT" bucket, this axis was short of the full inventory by exactly

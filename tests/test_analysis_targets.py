@@ -307,6 +307,59 @@ def test_last_seen_source_absent_never_returns_a_row_with_a_real_source(conn):
     assert all(row["last_seen_source"] is None for row in rows)
 
 
+# --- access: ABSENT is a first-class filter value, like provenance/last_seen_source ---
+
+def test_access_options_partition_the_full_inventory(conn):
+    # D107: access is NULL by construction on every non-MCP-positive row
+    # (derive.py's D04 axis split), and the four real access states alone
+    # were short of the unfiltered total by exactly that count - no option
+    # could select them. Must now be a true partition.
+    _rows, total = targets.query_targets(conn, {}, now=NOW)
+    covered = 0
+    for value in targets._ACCESS_OPTIONS:
+        _rows, count = targets.query_targets(conn, {"access": value}, now=NOW)
+        covered += count
+    assert covered == total
+    _rows, absent = targets.query_targets(conn, {"access": "ABSENT"}, now=NOW)
+    assert absent > 0  # the fixture must actually exercise the new bucket
+
+
+def test_access_absent_never_returns_a_row_with_a_real_access_state(conn):
+    rows, _total = targets.query_targets(conn, {"access": "ABSENT"}, now=NOW)
+    assert all(row["access"] is None for row in rows)
+
+
+def test_access_control_rendered_options_reach_every_row_over_http(tmp_path):
+    # D107 AC: the option list must be read from the rendered <select> itself
+    # (so an access state added without a matching option fails this test),
+    # and submitting each one over HTTP must produce host-row counts that
+    # sum exactly to the unfiltered total.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, unfiltered = _get(srv, "/targets")
+        assert status == 200
+        stripped = re.sub(r"<style>.*?</style>", "", unfiltered, flags=re.S)
+        total = int(re.search(r"showing [\d,]+-[\d,]+ of ([\d,]+)", stripped).group(1).replace(",", ""))
+
+        select_html = re.search(r'<select name="access">(.*?)</select>', stripped, re.S).group(1)
+        option_values = [v for v in re.findall(r'<option value="([^"]*)"', select_html) if v]
+        assert option_values, "the access <select> must render at least one real option"
+
+        covered = 0
+        for value in option_values:
+            status, body = _get(srv, f"/targets?access={value}")
+            assert status == 200
+            body = re.sub(r"<style>.*?</style>", "", body, flags=re.S)
+            match = re.search(r"showing [\d,]+-[\d,]+ of ([\d,]+)", body)
+            covered += int(match.group(1).replace(",", "")) if match else 0
+        assert covered == total
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- takeover cell: five states, never blank -----------------------------------
 
 def test_every_takeover_cell_is_one_of_the_five_named_states(conn):
@@ -819,7 +872,7 @@ def _direct_ip_survivor_count(conn, key, value, now):
     axes with special semantics) the same rule the UI documents for that
     axis, so this check cannot pass merely by re-running the code under
     test against itself."""
-    if key in ("provenance", "last_seen_source"):
+    if key in ("provenance", "last_seen_source", "access"):
         if value == "ABSENT":
             return conn.execute(
                 f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} IS NULL"
