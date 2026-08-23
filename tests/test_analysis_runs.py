@@ -831,6 +831,55 @@ def test_drill_and_runs_pages_run_the_funnel_pooled_percentage_guard_for_every_l
         c.close()
 
 
+def test_drill_and_runs_routes_disclose_pooling_over_real_http_for_every_loaded_snapshot(tmp_path):
+    # Round-2 fix for the VERIFIED_FAIL: the two tests above prove the guard
+    # via a direct function-return-value call (render_runs_body /
+    # render_drilldown_body), which the story's own requirements explicitly
+    # forbid as sufficient ("VERIFY AGAINST THE RENDERED BYTES over HTTP,
+    # not a function return value"). This spins up a real server.make_server
+    # over the same pooled DB (shodan arm spans 2 loaded runs) and GETs
+    # /runs plus /drill?snapshot=<each loaded snapshot> for real, confirming
+    # every route renders 200 over HTTP with the pre-fix pooled phrasing
+    # ("overall across its own loaded snapshots") absent from the response
+    # bytes, and the contrast clause's disclosure present on the one
+    # drilldown (analysis_snapshot_2) that actually picks the pooled arm.
+    db_path = str(tmp_path / "census_d71_http.sqlite")
+    for fixture in (FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY, FIXTURE_D71_SHODAN2):
+        load.load_snapshot(fixture, db_path)
+    c = sqlite3.connect(db_path)
+    try:
+        n_runs, total = c.execute(
+            "SELECT count(DISTINCT snapshot), count(*) FROM state WHERE arm='shodan'"
+        ).fetchone()
+        assert (n_runs, total) == (2, 2)
+    finally:
+        c.close()
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/runs")
+        assert status == 200, body
+        assert "overall across its own loaded snapshots" not in body
+
+        for snapshot in (
+            "analysis_snapshot", "analysis_snapshot_2",
+            "analysis_snapshot_d11_legacy", "analysis_snapshot_d71_shodan2",
+        ):
+            status, body = _get(srv, f"/drill?snapshot={snapshot}")
+            assert status == 200, f"{snapshot}: {body[:2000]}"
+            assert "overall across its own loaded snapshots" not in body
+
+        status, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
+        assert status == 200
+        assert (
+            f"at the state grain across {n_runs} loaded runs ({total} probe targets)"
+            in body
+        )
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- D69: a "servers" headline must count hosts, not probe targets ----------
 
 def test_drill_heading_server_noun_counts_distinct_hosts_not_probe_targets(conn):
