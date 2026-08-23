@@ -905,7 +905,7 @@
         "WHEN a contradiction is reported, THEN the candidate's verdict fields are byte-identical to what they were before the guard ran",
         "WHEN the suite runs, THEN it is green and offline"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T31",
