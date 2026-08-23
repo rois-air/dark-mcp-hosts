@@ -1,3 +1,4 @@
+import errno
 import html
 import http.client
 import json
@@ -923,6 +924,71 @@ def test_refuses_to_start_on_a_port_already_in_use(tmp_path):
             server.make_server(port=port, db_path=db_path)
     finally:
         occupied.close()
+
+
+def test_restarting_on_a_lingering_port_names_cause_and_remedy(capsys, tmp_path):
+    # D115: `ss -ltn` shows nothing listening, yet a restart on the same
+    # port fails - because allow_reuse_address is deliberately False (D07)
+    # and the old socket is still draining TIME_WAIT. The operator's own
+    # evidence (nothing listening) must not be left contradicting the
+    # message; the port and the wording are both read from this run.
+    from analysis import __main__ as cli
+
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    occupied = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    occupied.bind(("127.0.0.1", 0))
+    occupied.listen(1)
+    port = occupied.getsockname()[1]
+    try:
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["serve", "--db", db_path, "--port", str(port)])
+    finally:
+        occupied.close()
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert str(port) in err
+    # the cause: reuse is off on purpose, not a stray process or a port
+    # this run doesn't own
+    assert "lingers" in err and "TIME_WAIT" in err
+    # the remedy: another port works right now
+    assert "--port" in err
+
+
+def test_a_different_bind_oserror_still_gets_todays_plain_wording(tmp_path, capsys, monkeypatch):
+    # The fix must not be a blanket rewrite of the OSError handler: any
+    # cause other than EADDRINUSE (e.g. permission denied on a low port)
+    # keeps exactly today's one-line message.
+    from analysis import __main__ as cli
+
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+
+    def _raise_eacces(*args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(cli.server, "make_server", _raise_eacces)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["serve", "--db", db_path, "--port", "1"])
+    assert exc.value.code != 0
+    err = capsys.readouterr().err
+    assert err == "cannot bind 127.0.0.1:1: [Errno 13] Permission denied\n"
+    assert "lingers" not in err
+    assert "--port to use" not in err
+
+
+def test_allow_reuse_address_is_still_false_with_its_rationale_documented():
+    # Reading the class attribute (not grepping the source for the literal
+    # "= False") is what actually pins the behaviour - a grep can be fooled
+    # by a comment or a docstring. The comment is checked separately so
+    # that deleting *only* the comment (leaving the attribute untouched)
+    # still fails this test.
+    import inspect
+
+    assert server.DashboardServer.allow_reuse_address is False
+
+    lines = inspect.getsource(server).splitlines()
+    attr_line = next(i for i, line in enumerate(lines) if "allow_reuse_address = False" in line)
+    preceding = "\n".join(lines[max(0, attr_line - 8):attr_line])
+    assert "D07" in preceding
 
 
 # D20 - the stylesheet ported from mockup.html. Every assertion below reads

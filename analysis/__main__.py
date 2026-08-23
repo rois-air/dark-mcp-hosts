@@ -5,6 +5,7 @@
 Omit snapshot-id to discover and load every snapshot under snapshots/.
 """
 import argparse
+import errno
 import os
 import pathlib
 import sqlite3
@@ -92,7 +93,16 @@ def main(argv=None):
             )
             sys.exit(1)
         except OSError as exc:
-            print(f"cannot bind 127.0.0.1:{args.port}: {exc}", file=sys.stderr)
+            message = f"cannot bind 127.0.0.1:{args.port}: {exc}"
+            if exc.errno == errno.EADDRINUSE:
+                message += (
+                    "\nreuse is off on purpose (D07) so a taken port refuses "
+                    "rather than silently sharing; a socket from a server "
+                    "killed moments ago lingers in TIME_WAIT for roughly a "
+                    "minute during that window - wait it out, or pass --port "
+                    "to use a different port right now"
+                )
+            print(message, file=sys.stderr)
             sys.exit(1)
         print(f"serving on http://127.0.0.1:{args.port}/", file=sys.stderr)
         try:

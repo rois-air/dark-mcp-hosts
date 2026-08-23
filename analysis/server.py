@@ -581,6 +581,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class DashboardServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
+    # D07: the port is a flag that must refuse to start, with a clear
+    # message, if it's already taken. SO_REUSEADDR (the stdlib default)
+    # would let a bind succeed over a socket still lingering in TIME_WAIT,
+    # so a second server could start against a port the operator believes
+    # is free. The cost - a killed server's port stays refused for roughly
+    # a minute - is deliberate; see the EADDRINUSE handling in __main__.py.
     allow_reuse_address = False
 
     #: GET pages are cached until an input on disk changes; a reload of an
