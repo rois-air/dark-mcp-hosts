@@ -877,7 +877,7 @@
         "WHEN a dark name is looked up with max_age_days=0 and a PREVIOUS run's entry exists in the cache file, THEN that stale entry is still not returned (no regression on the deliberate rule)",
         "WHEN the suite runs, THEN it is green, offline, and contains no real-time sleep"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T30",

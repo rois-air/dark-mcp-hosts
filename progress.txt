@@ -3313,3 +3313,32 @@ coroutines actually interleave, plus four new tests).
   skipped, ~10.4s, fully offline. No new skips or warnings introduced.
 
 READY_FOR_VERIFICATION: T29
+
+VERIFIED_PASS: T29 — Checked darkhosts/rdap_cache.py's new lock_for() (per-domain
+asyncio.Lock, lazily created, no await between dict lookup and creation) and
+darkhosts/rdap.py's lookup() double-checked-locking (cache.get() outside the lock,
+re-check inside async with cache.lock_for(domain) before calling the extracted
+_ask_registry()). Reproduced the pre-fix race myself: monkeypatched lock_for() to
+return a no-op context manager against the actual test_concurrent_lookups_for_the_
+same_domain_share_one_request scenario and got ['UNREGISTERED', 'REGISTERED'] with
+2 client calls — confirms the shipped test would have failed before this fix, not
+a coincidental pass. All 5 acceptance criteria verified against tests/test_rdap.py:
+- same-domain race -> one request, same status (test_concurrent_lookups_for_the_
+  same_domain_share_one_request): PASS
+- different-domain concurrency not serialised (test_concurrent_lookups_for_
+  different_domains_do_not_block_each_other, using a GatedClient + asyncio.Event
+  to prove b.com is issued while a.com is still gated): PASS
+- a raise inside the locked section does not poison the domain (test_an_in_flight_
+  lookup_that_raises_does_not_poison_the_domain, invalid contact raises ValueError
+  under the lock, next lookup for the same domain proceeds normally): PASS
+- max_age_days=0 still ignores a previous run's stale cache entry under the lock
+  (test_dark_name_max_age_zero_still_ignores_a_previous_runs_cache_entry_under_
+  the_lock): PASS, no regression on the pre-existing dark-name rule
+- suite is green, offline, no real-time sleep: `pytest -q -W error::RuntimeWarning`
+  -> 475 passed, 4 skipped, ~10s. Only asyncio.sleep(0) calls (same-tick yield, not
+  a real delay) appear in the new tests. Confirmed detection-only hard rules hold
+  (test_detection_only still passes, 12/12). Noted tests/test_no_network_at_import.py
+  fails when run standalone (dns.query import-time annotation evaluation breaks
+  under monkeypatched socket.socket) but reproduces identically on HEAD~1 before
+  this story's changes — pre-existing order-dependent flake, not a T29 regression,
+  and it passes within the full suite run. Set passes:true for T29 in prd.json.
