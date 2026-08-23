@@ -3428,3 +3428,78 @@ checks both candidates get flagged, the header counter counts 2, the CSV
 READY_FOR_VERIFICATION: T30
 
 VERIFIED_PASS: T30 — All 7 acceptance criteria checked against code (darkhosts/stages/s6_output.py) and re-run tests, not implementer claims: (1) mcp_served_but_review_pending fires off a candidate's own served state + an unfiltered all_verdicts entry with review:true/takeoverable:false on a non-dark host; (2) _sibling_disagreements groups by host into a set, so 2 or 3 disagreeing rows collapse to one host entry, and the per-candidate code string is deduped via sorted(set(found)); (3) rows differing only by target_id/checked_at yield an empty disagreement set; (4) the three pre-existing single-code fixtures (mcp_served_but_slot_claimable, takeoverable_and_review, mcp_served_but_target_dark) are unchanged; (5) dark-name-on-live-IP and MCP_PRESENT_UNREACHED-on-dark stay unflagged; (6) re-ran the T29-shaped end-to-end test myself and confirmed both sibling candidates' verdict/rdap_status fields are byte-identical to their un-guarded input while both get flagged and the header counts 2; (7) pytest -q -> 484 passed, 4 skipped (pre-existing, unrelated golden-baseline skips), offline, ~11s; test_detection_only.py and test_no_network_at_import.py both green. Diff scope confined to s6_output.py + its tests + progress.txt — no network code added, no scratch files vendored, published takeover_verdicts list unchanged. prd.json T30.passes set to true.
+
+---
+
+## T31 - Stage 4 - record WHY a row went to review; the reason is computed and thrown away
+
+### Verification plan (one sentence per acceptance criterion)
+- Non-empty `reason` on every verdict: `test_every_verdict_reason_is_in_the_documented_vocabulary`
+  runs a fixture spanning RDAP_UNREGISTERED, two dark-platform-match shapes,
+  and both DEAD_A_RECORD sub-cases, and asserts every returned verdict has a
+  truthy `reason`.
+- Every return path covered by a documented, non-overlapping vocabulary:
+  `test_every_reason_label_in_the_source_is_documented` regex-scans the whole
+  module for every `"reason": "..."` / `["reason"] = "..."` literal (so it
+  also catches the resolving-lane branches only exercised by
+  test_degate.py/test_tenant_slot.py) and asserts each is a key of the new
+  module-level `REASONS` dict.
+- Purely additive - no existing field changes: every pre-existing
+  full-dict-equality assertion in test_s4_takeover.py and test_degate.py
+  (the only two files that compared a verdict dict wholesale) was updated to
+  expect the *same* prior fields plus the new `reason` key, so a value drift
+  in any other field would fail those tests exactly as before.
+- `reason` reaches stage 6 JSON + CSV: extended
+  `test_review_and_rdap_lifecycle_reach_the_csv` in test_s6_output.py to set
+  `verdict["reason"]` and assert it round-trips into both the JSON
+  candidate and a new `verdict_reason` CSV column.
+- Suite green, offline: `pytest -q`.
+
+### What was implemented
+- `darkhosts/stages/s4_takeover.py` - added a module-level `REASONS` dict
+  (15 entries) directly above `_judge`, one line of prose per label, so a
+  consumer can enumerate the vocabulary without reading every branch. Added
+  `"reason": "<label>"` to all 11 of `_judge`'s return sites (the RDAP lane,
+  the 7 resolving-lane branches inside `if cname_platform:`, the dark lane's
+  platform-match return, the provider-suffix-unresearched return, and the
+  final no-match catch-all), plus the 4 outcomes `_stub_lookup` can produce
+  (IP-literal/NOT_ASKED, RDAP REGISTERED, RDAP UNREGISTERED-contradiction,
+  RDAP INCONCLUSIVE) - the shared `_REVIEW_VERDICT` template is left
+  reason-less and each of its two call sites sets `verdict["reason"]` itself,
+  since the template is shared by two semantically distinct outcomes
+  (nothing to ask vs. asked-but-inconclusive).
+- `darkhosts/stages/s6_output.py` - `_csv_row` reads `verdict.get("reason",
+  "")` into a new `verdict_reason` CSV column (added to `CSV_FIELDS` right
+  after `verdict_review`); the JSON side needed no change since `candidate["verdict"]`
+  is the stage-4 dict verbatim.
+- Updated every pre-existing full-verdict-dict-equality assertion (4 in
+  test_s4_takeover.py, 1 in test_degate.py) to include the correct `reason`,
+  added `reason` assertions to two more existing tests that only checked a
+  subset of keys, and added two new tests (see verification plan) plus the
+  CSV/JSON round-trip check in test_s6_output.py.
+
+### Files changed
+Modified: darkhosts/stages/s4_takeover.py, darkhosts/stages/s6_output.py,
+tests/test_s4_takeover.py, tests/test_degate.py, tests/test_s6_output.py.
+
+### Learnings
+- Two same-shaped return dicts (`confidence: high, review: True`) at lines
+  ~512 and ~586 of the pre-change file were easy to conflate at a glance -
+  the first is "the platform's body fingerprint cannot tell an occupied
+  account from a free slot for this platform" (GitHub Pages), the second is
+  "the fingerprint confirmed vacancy but nobody has documented whether a
+  freed slot returns to the pool" (the review-queue population the story's
+  own description calls out, 43 rows). Giving them distinct labels
+  (`resolving_tenant_slot_body_inconclusive` vs. `resolving_reclaim_undocumented`)
+  is exactly the distinction a dashboard grouping by outcome shape alone
+  would have missed.
+- `_REVIEW_VERDICT` (the shared dict copied by `_stub_lookup`) intentionally
+  does NOT carry a baked-in `reason` - it backs three different outcomes
+  (IP-literal/no-name-to-ask, RDAP-inconclusive, and - after mutation -
+  UNREGISTERED-contradiction), so the label has to be set per call site, not
+  in the template.
+- `pytest -q`: 486 passed (was 484), 4 skipped (pre-existing golden-baseline
+  skips, unrelated), offline, ~12s. No existing test's non-reason
+  expectations changed; only additions.
+
+READY_FOR_VERIFICATION: T31

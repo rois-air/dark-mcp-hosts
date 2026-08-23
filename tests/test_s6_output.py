@@ -395,16 +395,22 @@ def test_review_and_rdap_lifecycle_reach_the_csv(tmp_path):
     v = _verdict("slot.vercel.app", 443, "RESOLVES", False,
                  method="PROVIDER_FINGERPRINT", platform="Vercel", confidence="high")
     v["verdict"]["review"] = True
+    v["verdict"]["reason"] = "resolving_mechanism_confirmed"
     v["verdict"]["rdap_lifecycle"] = {
         "epp_statuses": ["redemption period"], "events": {},
         "pending_release": True, "pending_release_reasons": ["redemption_period"],
     }
     paths = _setup(tmp_path, [_state("slot.vercel.app", 443, "ALIVE")], verdicts=[v])
-    _output_path, csv_path, _result = _run(tmp_path, *paths)
+    output_path, csv_path, _result = _run(tmp_path, *paths)
+
+    on_disk = read_stage(str(output_path))
+    candidate = next(c for c in on_disk["candidates"] if c["target"] == "slot.vercel.app:443")
+    assert candidate["verdict"]["reason"] == "resolving_mechanism_confirmed"
 
     with open(csv_path, newline="") as f:
         row = next(iter(csv.DictReader(f)))
     assert row["verdict_review"] == "True"
+    assert row["verdict_reason"] == "resolving_mechanism_confirmed"
     assert row["rdap_pending_release"] == "True"
     assert row["rdap_pending_release_reasons"] == "redemption_period"
 

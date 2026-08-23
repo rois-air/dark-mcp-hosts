@@ -1,4 +1,6 @@
+import inspect
 import json
+import re
 
 from darkhosts import rdap
 from darkhosts.stages import s4_takeover
@@ -79,6 +81,7 @@ def test_rdap_unregistered_takes_priority(tmp_path):
     v = next(r for r in verdicts if r["target_id"] == "ghost.example.com:443")["verdict"]
     assert v == {"takeoverable": True, "method": "RDAP_UNREGISTERED",
                  "platform": None, "confidence": "high", "review": False,
+                 "reason": "rdap_unregistered_domain",
                  # a 404 carries no domain object, so there is no lifecycle
                  "rdap_lifecycle": None}
 
@@ -101,6 +104,7 @@ def test_dangling_cname_confirmed_by_body(tmp_path):
     v = next(r for r in verdicts if r["target_id"] == "old.example2.com:443")["verdict"]
     assert v == {"takeoverable": True, "method": "PROVIDER_FINGERPRINT",
                  "platform": "Amazon S3", "confidence": "high", "review": False,
+                 "reason": "dark_name_platform_match",
                  "rdap_lifecycle": None}
     body_calls = [c for c in client.calls if c == "https://ghostbucket.s3.amazonaws.com/"]
     assert len(body_calls) == 1
@@ -138,7 +142,8 @@ def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
 
     row = next(r for r in verdicts if r["target_id"] == "dead.example4.zzz:443")
     assert row["verdict"] == {"takeoverable": False, "method": "NONE", "platform": None,
-                 "confidence": "low", "review": True, "rdap_lifecycle": None}
+                 "confidence": "low", "review": True,
+                 "reason": "dead_a_record_rdap_inconclusive", "rdap_lifecycle": None}
     # A lookup WAS performed (the name is right there in target_id), so the
     # row must say INCONCLUSIVE, never NOT_ASKED (T27's "nobody asked").
     assert row["rdap_status"] == rdap.INCONCLUSIVE
@@ -159,7 +164,8 @@ def test_dead_a_record_ip_literal_target_stays_not_asked(tmp_path):
     row = next(r for r in verdicts if r["target_id"] == "10.0.0.9:443")
     assert row["rdap_status"] == rdap.NOT_ASKED
     assert row["verdict"] == {"takeoverable": False, "method": "NONE", "platform": None,
-                 "confidence": "low", "review": True, "rdap_lifecycle": None}
+                 "confidence": "low", "review": True,
+                 "reason": "dead_a_record_ip_literal", "rdap_lifecycle": None}
     assert client.calls == []
 
 
@@ -343,6 +349,7 @@ def test_a_dark_name_in_redemption_is_flagged_without_becoming_takeoverable(tmp_
     assert life["pending_release_reasons"] == ["expiration_passed", "redemption_period"]
     assert life["epp_statuses"] == ["client transfer prohibited", "redemption period"]
     assert life["events"] == {"expiration": "1999-04-01T00:00:00Z"}
+    assert row["verdict"]["reason"] == "no_platform_match"
 
 
 def test_a_registry_that_publishes_nothing_still_gets_a_lifecycle(tmp_path):
@@ -362,3 +369,59 @@ def test_a_registry_that_publishes_nothing_still_gets_a_lifecycle(tmp_path):
     assert row["verdict"]["rdap_lifecycle"] == {
         "epp_statuses": [], "events": {}, "pending_release": False,
         "pending_release_reasons": []}
+    assert row["verdict"]["reason"] == "no_platform_match"
+
+
+def test_every_verdict_reason_is_in_the_documented_vocabulary(tmp_path):
+    """A group-by-reason over the output is only a faithful partition if every
+    label a run can produce is enumerated in one place (s4_takeover.REASONS)."""
+    state = [
+        _state("ghost.example.com", 443, "NO_DNS"),
+        _state("old.example2.com", 443, "DANGLING_CNAME"),
+        _state("old.example3.zzz", 443, "DANGLING_CNAME"),
+        _state("dead.example4.zzz", 443, "DEAD_A_RECORD"),
+        _state("10.0.0.9", 443, "DEAD_A_RECORD"),
+    ]
+    captures = [
+        _capture("10.0.0.1", 443, "ghost.example.com",
+                 {"status": "NXDOMAIN", "a": [], "aaaa": [], "cname_chain": []}),
+        _capture("10.0.0.2", 443, "old.example2.com", {
+            "status": "NXDOMAIN", "a": [], "aaaa": [],
+            "cname_chain": ["ghostbucket.s3.amazonaws.com"],
+        }),
+        _capture("10.0.0.3", 443, "old.example3.zzz", {
+            "status": "NXDOMAIN", "a": [], "aaaa": [],
+            "cname_chain": ["cdn.fastly.net"],
+        }),
+        _capture("10.0.0.4", 443, "dead.example4.zzz",
+                 {"status": "OK", "a": ["5.6.7.8"], "aaaa": [], "cname_chain": []}),
+        _capture("10.0.0.9", 443, "10.0.0.9",
+                 {"status": "OK", "a": ["10.0.0.9"], "aaaa": [], "cname_chain": []}),
+    ]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/example.com": FakeResponse(404),
+        "https://rdap.example-registry.com/domain/example2.com": FakeResponse(200),
+        "https://ghostbucket.s3.amazonaws.com/":
+            FakeResponse(404, b"<Error>The specified bucket does not exist</Error>"),
+    })
+    verdicts = _run(tmp_path, state_path, captures_path, client)
+
+    assert len(verdicts) == 5
+    for row in verdicts:
+        reason = row["verdict"]["reason"]
+        assert reason, row
+        assert reason in s4_takeover.REASONS, reason
+
+
+def test_every_reason_label_in_the_source_is_documented():
+    """Every `"reason": "..."` literal and `["reason"] = "..."` assignment in
+    the module - including the resolving-lane branches exercised only by
+    test_degate.py/test_tenant_slot.py, not by this file - must name a key
+    that actually exists in REASONS. Catches a typo'd label at review time
+    rather than at whatever grouped dashboard first goes looking for it."""
+    source = inspect.getsource(s4_takeover)
+    used = set(re.findall(r'"reason"\]\s*=\s*"([a-z_]+)"', source))
+    used |= set(re.findall(r'"reason":\s*"([a-z_]+)"', source))
+    assert used, "no reason literals found - did the vocabulary move?"
+    assert used <= set(s4_takeover.REASONS), used - set(s4_takeover.REASONS)

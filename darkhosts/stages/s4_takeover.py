@@ -299,6 +299,51 @@ def _mechanisms(cname_chain, platform):
     return ("claim_custom_domain", "claim_tenant_slot")
 
 
+# Every verdict `_judge` (and `_stub_lookup`) returns carries `reason`: which
+# branch decided it. Two rows sharing a reason are answering the same
+# question; two rows with the same confidence/review pair but different
+# reasons are NOT the same finding - "the platform served its own vacancy
+# page and cannot tell an empty account from a free slot" is nothing like
+# "the fetch never landed" even though both can land on confidence=low,
+# review=True. Kept here, once, next to the judge, so a consumer (a
+# dashboard, T31) can enumerate the vocabulary without re-deriving the
+# branch logic. Grouping by `reason` is a faithful partition of the verdicts:
+# every return site below sets exactly one of these, and no two semantically
+# distinct branches share a label.
+REASONS = {
+    "rdap_unregistered_domain":
+        "the registrable domain is itself unregistered (RDAP 404) - purchasable outright",
+    "resolving_name_occupied":
+        "a resolving name answered coherently (a real app, or an MCP handshake) - no mechanism can claim an occupied slot",
+    "resolving_mechanism_documented_false":
+        "every mechanism that could apply to this resolving name is documented false in platforms.json",
+    "resolving_fingerprint_mismatch":
+        "the confirming GET returned 404 but not the platform's own not-found body - someone else's app, not a vacant slot",
+    "resolving_tenant_slot_body_inconclusive":
+        "the platform's not-found body cannot tell a claimed account from a free one for this platform (e.g. GitHub Pages)",
+    "resolving_mechanism_confirmed":
+        "the platform's own not-found body confirmed this exact name and a mechanism for it is documented true - takeoverable",
+    "resolving_reclaim_undocumented":
+        "the platform's not-found body confirmed this exact name, but nobody has documented whether a freed slot returns to the pool",
+    "resolving_mechanism_unconfirmed":
+        "the mechanism is undocumented (null), or true but unconfirmable from here - no fingerprint, the live GET is off, or the GET never landed",
+    "dark_name_platform_match":
+        "a dark (non-resolving) name's final CNAME target matches a known platform - takeoverable/confidence follow platforms.json's mechanism + confirmation fields",
+    "provider_tenant_slot_unresearched":
+        "the name sits under a provider-owned suffix with no platforms.json row - nobody has researched whether this provider's slots are claimable",
+    "no_platform_match":
+        "a dark name with no RDAP hit, no CNAME/platform match, and no provider suffix - nothing to go on",
+    "dead_a_record_ip_literal":
+        "the target's authority is a bare IP - there is no registrable domain to ask RDAP about",
+    "dead_a_record_domain_registered":
+        "the live-but-refusing-every-connection target's registrable domain is registered - a dead A record on a registered domain is not a takeover",
+    "dead_a_record_contradiction_unregistered":
+        "the target resolves to an A record while its registrable domain reads UNREGISTERED - self-contradictory, flagged rather than published",
+    "dead_a_record_rdap_inconclusive":
+        "the live-but-refusing-every-connection target's registrable domain could not be settled via RDAP (no service for its TLD, or the lookup failed)",
+}
+
+
 async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                  rdap_bootstrap, resolver, throttle, cache, rdap_detail,
                  captured=None):
@@ -371,6 +416,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             "platform": cname_platform["platform"] if cname_platform else None,
             "confidence": "high",
             "review": False,
+            "reason": "rdap_unregistered_domain",
         }, rdap_status
 
     # Only a platform that answers `true` for the mechanism under test is worth
@@ -454,6 +500,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                     "platform": cname_platform["platform"],
                     "confidence": "high",
                     "review": False,
+                    "reason": "resolving_name_occupied",
                 }, rdap_status
             # A resolving name is takeoverable only if the platform, asked about
             # THIS name, says it has no deployment for it. Nothing else in the
@@ -480,6 +527,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                     "platform": cname_platform["platform"],
                     "confidence": "low",
                     "review": False,
+                    "reason": "resolving_mechanism_documented_false",
                 }, rdap_status
             if body is not None and cname_platform["confirmation"] == "body":
                 # The platform answered about this exact name, so the OBSERVATION
@@ -500,6 +548,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                         "platform": cname_platform["platform"],
                         "confidence": "high",
                         "review": False,
+                        "reason": "resolving_fingerprint_mismatch",
                     }, rdap_status
                 # An entry may set body_confirms_tenant_slot false when its
                 # fingerprint proves the RESOURCE is absent without proving the
@@ -517,6 +566,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                         "platform": cname_platform["platform"],
                         "confidence": "high",
                         "review": True,
+                        "reason": "resolving_tenant_slot_body_inconclusive",
                     }, rdap_status
                 if any(mech(m) is True
                        for m in _mechanisms(cname_chain, cname_platform)):
@@ -526,6 +576,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                         "platform": cname_platform["platform"],
                         "confidence": "high",
                         "review": False,
+                        "reason": "resolving_mechanism_confirmed",
                     }, rdap_status
                 # The platform says it has no deployment for this name, but
                 # nobody has established whether its freed slots return to the
@@ -538,6 +589,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                     "platform": cname_platform["platform"],
                     "confidence": "high",
                     "review": True,
+                    "reason": "resolving_reclaim_undocumented",
                 }, rdap_status
             # Everything left is an open question, and all of it goes to review:
             #  - the mechanism is `null`, i.e. nobody has established whether
@@ -554,6 +606,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                 "platform": cname_platform["platform"],
                 "confidence": "low",
                 "review": True,
+                "reason": "resolving_mechanism_unconfirmed",
             }, rdap_status
         nxdomain_confirmed = (
             cname_platform["confirmation"] == "target_nxdomain"
@@ -594,6 +647,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             "confidence": confidence,
             "review": bool(unresolved and not takeoverable
                            and cname_platform["confirmation"] != "not_claimable"),
+            "reason": "dark_name_platform_match",
         }, rdap_status
 
     if slot_suffix:
@@ -608,6 +662,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             "platform": None,
             "confidence": "low",
             "review": True,
+            "reason": "provider_tenant_slot_unresearched",
         }, rdap_status
 
     return {
@@ -616,6 +671,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         "platform": None,
         "confidence": "low",
         "review": False,
+        "reason": "no_platform_match",
     }, rdap_status
 
 
@@ -670,7 +726,9 @@ async def _stub_lookup(target_id, client, contact, bucket, rdap_bootstrap,
     """
     authority = target_id.rsplit(":", 1)[0]
     if is_ip_literal(authority):
-        return rdap.NOT_ASKED, dict(_REVIEW_VERDICT)
+        verdict = dict(_REVIEW_VERDICT)
+        verdict["reason"] = "dead_a_record_ip_literal"
+        return rdap.NOT_ASKED, verdict
 
     domain = _registrable_domain(authority)
     rdap_detail = {}
@@ -686,16 +744,19 @@ async def _stub_lookup(target_id, client, contact, bucket, rdap_bootstrap,
         return rdap_status, {
             "takeoverable": False, "method": "NONE", "platform": None,
             "confidence": "high", "review": False,
+            "reason": "dead_a_record_domain_registered",
             "rdap_lifecycle": rdap.lifecycle(rdap_detail),
         }
 
     verdict = dict(_REVIEW_VERDICT)
     verdict["rdap_lifecycle"] = rdap.lifecycle(rdap_detail)
+    verdict["reason"] = "dead_a_record_rdap_inconclusive"
     if rdap_status == rdap.UNREGISTERED:
         # A name that resolves to an A record while its registrable domain is
         # unregistered is self-contradictory (stale resolver, an
         # NXDOMAIN-hijacking resolver, a TLD wildcard) - review it with the
         # contradiction on record, never publish it as a finding.
+        verdict["reason"] = "dead_a_record_contradiction_unregistered"
         verdict["contradiction"] = "dead_a_record_but_registrable_domain_unregistered"
     return rdap_status, verdict
 

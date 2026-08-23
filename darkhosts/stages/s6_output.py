@@ -39,7 +39,7 @@ CSV_FIELDS = [
     # read by nothing. The CSV is the file a human opens, so a row flagged for
     # review that never appears in it has been recorded, not surfaced - and a
     # domain in redemption is time-limited by definition.
-    "verdict_review", "rdap_status", "rdap_pending_release", "rdap_pending_release_reasons",
+    "verdict_review", "verdict_reason", "rdap_status", "rdap_pending_release", "rdap_pending_release_reasons",
     # Cross-stage guard (see _contradictions): a row here means two stages
     # made claims that cannot both be true. Empty on a healthy run.
     "contradictions",
@@ -262,6 +262,7 @@ def _csv_row(candidate):
         "verdict_platform": verdict.get("platform", ""),
         "verdict_confidence": verdict.get("confidence", ""),
         "verdict_review": verdict.get("review", ""),
+        "verdict_reason": verdict.get("reason", ""),
         "rdap_status": candidate.get("rdap_status") or "",
         "rdap_pending_release": (verdict.get("rdap_lifecycle") or {}).get(
             "pending_release", ""),
