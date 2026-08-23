@@ -916,6 +916,18 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     port_total = probe_target_total(conn, filters, resolved_now)
     orphans_hidden = probe_target_orphans_and_hidden(conn, filters, resolved_now)
 
+    # D109: `expand` was the one query param never validated against
+    # anything - an unknown value rode along into every row's toggle link
+    # (D54's own rule, restated at the persisted-filter comment above: a
+    # rejected value must not survive into a link a reader would re-follow).
+    page_hosts = {row["host"] for row in rows}
+    rejected_expand = sorted(h for h in expanded if h not in page_hosts)
+    expanded &= page_hosts
+    expand_note = (
+        f"expand={','.join(rejected_expand)!r} isn't a host on this page — dropped."
+        if rejected_expand else None
+    )
+
     def _opt_pairs(values):
         return [(v, v) for v in values]
 
@@ -1056,7 +1068,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         page_note, size_note, zone_note, host_note,
         mcp_confidence_note, access_note, last_seen_source_note, takeover_note,
         provenance_note, arm_note, snapshot_note, domain_class_note, kind_note,
-        last_seen_live_note, dark_reach_note,
+        last_seen_live_note, dark_reach_note, expand_note,
     ) if n]
     page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
 

@@ -686,6 +686,34 @@ def test_expanding_a_second_row_does_not_collapse_the_first(conn):
     assert stale_toggle  # found - proves the set carries all three, not just the clicked one
 
 
+# --- D109: `expand` is a link-persisted value too, and must be validated ------
+
+def test_expand_naming_an_unknown_host_is_named_and_dropped_from_every_link(conn):
+    body = targets.render_body(conn, "expand=zzz-not-a-host.invalid", now=NOW)
+    assert "'zzz-not-a-host.invalid' isn't a host on this page" in html.unescape(body)
+    hrefs = re.findall(r'href="\?([^"]*)"', body)
+    assert not any("zzz-not-a-host.invalid" in h for h in hrefs)
+    # dropping it must not just silently vanish either - no expand at all
+    assert body.count('class="sub"') == 0
+
+
+def test_expand_naming_several_unknown_hosts_names_every_one(conn):
+    body = targets.render_body(conn, "expand=nonexistent,alsonone", now=NOW)
+    assert "'alsonone,nonexistent' isn't a host on this page" in html.unescape(body)
+    hrefs = re.findall(r'href="\?([^"]*)"', body)
+    assert not any("nonexistent" in h or "alsonone" in h for h in hrefs)
+
+
+def test_expand_mixing_a_known_and_an_unknown_host_keeps_the_known_one_expanded(conn):
+    body = targets.render_body(conn, "expand=multi.example,zzz-not-a-host.invalid", now=NOW)
+    # the real host still expands - only the unknown token is rejected
+    assert body.count('class="sub"') == 2
+    assert "'zzz-not-a-host.invalid' isn't a host on this page" in html.unescape(body)
+    hrefs = re.findall(r'href="\?([^"]*)"', body)
+    assert not any("zzz-not-a-host.invalid" in h for h in hrefs)
+    assert any("multi.example" in h for h in hrefs)
+
+
 # --- D31: per-port evidence, not a repeated enum -------------------------------
 
 def test_port_rows_carry_protocol_version_and_endpoint_path(conn):
@@ -1468,6 +1496,33 @@ def test_targets_route_rejects_python_only_page_syntax_over_http(tmp_path):
         assert "isn't a number" in html.unescape(body_ps)
     finally:
         srv.shutdown()
+
+
+def test_targets_route_rejects_unknown_expand_values_over_http(tmp_path):
+    # D109 acceptance criterion, verified against rendered bytes over a live
+    # HTTP route: an expand value naming no host on the requested page must
+    # be echoed back in a named note and must appear in ZERO href attributes
+    # (growth-by-propagation, the story's own measured defect, is the thing
+    # this guards against).
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    srv = _running_server(db_path)
+    try:
+        for raw, echoed in (
+            ("zzz-not-a-host.invalid", "zzz-not-a-host.invalid"),
+            ("%25", "%"),
+            ("nonexistent,alsonone", "alsonone,nonexistent"),
+        ):
+            status, body = _get(srv, f"/targets?expand={raw}&page=1&page_size=50")
+            assert status == 200
+            unescaped = html.unescape(body)
+            assert f"'{echoed}' isn't a host on this page" in unescaped
+            hrefs = re.findall(r'href="\?([^"]*)"', body)
+            for token in echoed.split(","):
+                assert not any(token in h for h in hrefs)
+    finally:
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
