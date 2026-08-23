@@ -270,6 +270,40 @@ def test_drilldown_followup_links_carry_their_own_snapshot(conn):
         assert "snapshot=analysis_snapshot_2" in href, href
 
 
+def test_drill_followups_are_real_questions_not_a_top_state_template_over_http(db_path):
+    # D65: analysis/runs.py used to render
+    # "Why does MCP_OPEN dominate <snapshot>?" and "Which sources contributed
+    # the most MCP_OPEN targets in the <arm> arm?" - both a `{top_state}`
+    # substitution, neither the cross-arm comparison nor the source count
+    # mockup.html's own approved follow-ups name. analysis_snapshot_2's top
+    # state is MCP_OPEN (registry arm, 33.3%) with a second loaded arm
+    # (shodan, 100.0%) to contrast against - exactly the case a bare
+    # `{top_state}` template can satisfy without naming either arm or
+    # computing a rate, so this asserts on the RENDERED BYTES over HTTP that
+    # both figures are actually present.
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/drill?snapshot=analysis_snapshot_2")
+        assert status == 200
+        followups_html = re.search(
+            r'<div class="followups">.*?</div></div>', body, re.DOTALL
+        ).group(0)
+        links = re.findall(r"<a[^>]*>(.*?)</a>", followups_html, re.DOTALL)
+        assert len(links) == 2
+
+        arm_question = links[0]
+        assert "registry" in arm_question and "shodan" in arm_question, arm_question
+        assert "open rate" in arm_question, arm_question
+        assert re.search(r"\d+(\.\d+)?%", arm_question), arm_question
+
+        source_question = links[1]
+        assert "analysis_snapshot_2" in source_question, source_question
+        assert re.search(r"\b\d+\b", source_question), source_question
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- server wiring -------------------------------------------------------------
 
 def _running_server(db_path):

@@ -224,6 +224,7 @@
   "Which registries listed the open workers.dev servers?": "a follow-up question's exact wording - renders only when its own triggering data condition holds in the loaded data, which this fixture does not reproduce",
   "which snapshots": "a short state/UI-copy phrase that may render under a different data condition (a different filter, snapshot or watch-dir state) than this fixture reproduces - not verified present at this fixture scale",
   "Which snapshots contributed the 1,479 IP-keyed rows?": "a follow-up question's exact wording - renders only when its own triggering data condition holds in the loaded data, which this fixture does not reproduce",
+  "Which sources contributed the most MCP_OPEN targets in the registry arm?": "quotes D65's own description of the DEFECT it fixes ({top_state} template) - the wording this story exists to stop rendering, not required page copy",
   "Which sources listed the 210 open workers.dev servers?": "a follow-up question's exact wording - renders only when its own triggering data condition holds in the loaded data, which this fixture does not reproduce",
   "Why does MCP_OPEN dominate 2026-08-13-shodan-censys-18085?": "a follow-up question's exact wording - renders only when its own triggering data condition holds in the loaded data, which this fixture does not reproduce",
   "Why does MCP_OPEN dominate 2026-08-17-registry-scrape-9764?": "a follow-up question's exact wording - renders only when its own triggering data condition holds in the loaded data, which this fixture does not reproduce",

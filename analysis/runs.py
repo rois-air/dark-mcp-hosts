@@ -443,6 +443,25 @@ _STATE_FINDING_NOUN = {
     "UNREACHABLE": "targets with no connection at any layer",
 }
 
+# D65: a rate NAME for each state, used by the drill card's cross-arm
+# follow-up question ("registry arm's open rate" is legible; "registry arm's
+# MCP_OPEN rate" is a topic code wearing a sentence). Falls back to the raw
+# state name for any state this dict hasn't been taught yet, same convention
+# as `_STATE_FINDING_NOUN.get(state, ...)` above.
+_STATE_RATE_WORD = {
+    "MCP_OPEN": "open rate",
+    "MCP_OPEN_UNCONFIRMED": "unconfirmed-handshake rate",
+    "MCP_AUTH_PROTECTED": "auth-protected rate",
+    "MCP_PRESENT_DISABLED": "disabled rate",
+    "MCP_ENDPOINT_PROBE_FAILED": "probe-failed rate",
+    "MCP_PRESENT_UNREACHED": "unreached rate",
+    "NOT_MCP_UNVERIFIED": "no-evidence rate",
+    "INDETERMINATE_REDIRECT": "redirect rate",
+    "INDETERMINATE_WAF": "WAF-block rate",
+    "INDETERMINATE_TLS": "TLS-failure rate",
+    "UNREACHABLE": "unreachable rate",
+}
+
 
 def _state_rate_by_arm(conn, state):
     """[(arm, n, total, pct)] for one mcp_state, over the SAME `state`-table
@@ -574,6 +593,44 @@ def _drill_state_card_html(conn, snapshot, run_total):
             f"{top_pct_float}% in this one run."
         )
 
+    # D65: the follow-ups used to be `{top_state}` template substitutions
+    # ("Why does MCP_OPEN dominate <snapshot>?") - not a question a person
+    # would ask, and neither the cross-arm comparison nor the source count
+    # the mockup's own approved follow-ups name. Both are now real,
+    # computed figures: one contrasts THIS arm's rate against whichever
+    # other loaded arm diverges most (the same pair `other_rates`/
+    # `contrast_arm` above already picked for the "For comparison"
+    # sentence), one names how many sources fed this run.
+    rate_word = _STATE_RATE_WORD.get(top_state, f"{top_state} rate")
+    if other_rates:
+        if top_pct_float > contrast_pct:
+            comparator = "higher than"
+        elif top_pct_float < contrast_pct:
+            comparator = "lower than"
+        else:
+            comparator = "the same as"
+        arm_followup = (
+            f"Why is the {arm} arm's {rate_word} ({top_pct_float}%) so much "
+            f"{comparator} the {contrast_arm} arm's ({contrast_pct}%)?"
+        )
+    else:
+        arm_followup = (
+            f"Would the {arm} arm's {rate_word} look different against another "
+            "arm — none else is loaded to compare against yet?"
+        )
+    source_count = conn.execute(
+        "SELECT count(*) FROM provenance WHERE kind='source_count' AND snapshot=?",
+        (snapshot,),
+    ).fetchone()[0]
+    if source_count:
+        source_noun = "source" if source_count == 1 else "sources"
+        source_followup = (
+            f"Which of the {source_count} {source_noun} feeding {snapshot} "
+            f"contributed the most {noun}?"
+        )
+    else:
+        source_followup = f"Which source contributed the most {noun} to {snapshot}?"
+
     # D60: reverses D35's own decision (#5) to omit the tfoot's percentage
     # total outright - the tfoot now prints the arithmetic sum of the body
     # rows' OWN rounded percentages (via PartitionSpec.pct_column below),
@@ -602,10 +659,7 @@ def _drill_state_card_html(conn, snapshot, run_total):
             column="targets", expected_total=run_total, label="Total", pct_column="pct"
         ),
         extra_html=_further_states_details_html(conn, snapshot, DRILL_TOP_N),
-        followups=[
-            f"Why does {top_state} dominate {snapshot}?",
-            f"Which sources contributed the most {top_state} targets in the {arm} arm?",
-        ],
+        followups=[arm_followup, source_followup],
         anchor=f"drill-state-{snapshot}",
         snapshot=snapshot,
     )
@@ -648,6 +702,14 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None):
             re.compile(r"against [\d.]+% in this one run"),
             re.compile(r"% of run"),
             re.compile(r'<td class="n">[\d.]+%</td>'),
+            # D65: the drill card's own cross-arm follow-up question, e.g.
+            # "(33.3%) so much lower than the shodan arm&#x27;s (100.0%)" -
+            # html.escape turns the apostrophe into &#x27; before this text
+            # ever reaches this check.
+            re.compile(
+                r"\([\d.]+%\) so much (?:higher than|lower than|the same as) "
+                r"the [\w+-]+ arm&#x27;s \([\d.]+%\)"
+            ),
         ),
     )
     return (
