@@ -565,6 +565,37 @@ def test_access_and_dark_rungs_state_the_split_differs_on_this_fixture(conn):
     assert "the same deduplicated-union split applies" not in body[dark_start:takeoverable_start]
 
 
+def test_composition_same_wording_no_longer_quantifies_over_every_rung(db_path):
+    # D97: the confidence rung's own true "same" claim used to carry D72's
+    # original universal quantifier ("applies to every rung on this page,
+    # not just its own count"), while three lines below it the access/
+    # live-dark/takeoverable rungs each stated the opposite for themselves -
+    # X and not-X on one render. VERIFY AGAINST THE RENDERED BYTES over HTTP,
+    # with <style> stripped first (it is emitted on every route and would
+    # produce a false substring match against "page").
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        body = re.sub(r"<style>.*?</style>", "", body, flags=re.DOTALL)
+        # The universal quantifier the D97 defect used is gone outright.
+        assert "every rung on this page" not in body
+        # The "same" sentence still exists (this fixture's confidence rung
+        # genuinely shares the strip's split) but now names only itself.
+        assert funnel._COMPOSITION_XREF_SAME in body
+        conf_start = body.index("MCP confidence</div>")
+        access_start = body.index("Access</div>")
+        same_section = body[conf_start:access_start]
+        assert "this rung" in same_section
+        assert "every rung" not in same_section
+        # "same" and "differs" wording coexisting on one page is fine now
+        # that "same" no longer quantifies over the other rungs' rows.
+        assert "is scoped to a subset" in body[access_start:]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_narrow_dark_is_the_headline_wide_is_a_labelled_second_number(conn):
     body = funnel.render_body(conn)
     assert "3 hostnames dark" in body

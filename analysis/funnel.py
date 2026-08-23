@@ -758,10 +758,18 @@ def _composition_strip_html(rows, expected_total):
 # a rung that happens to become non-scoped on a future data shape gets the
 # "same" sentence back automatically, and one that becomes scoped gets
 # "differs" the same way.
+#
+# D97: the "same" sentence still carried D72's original universal quantifier
+# ("applies to every rung ON THIS PAGE, not just its own count") even though
+# _composition_xref only ever calls it for the ONE rung it just measured as
+# matching - so the confidence rung's own true "same" claim sat three lines
+# above three other rungs' "differs" wording, asserting X and not-X on one
+# render. The sentence now quantifies over nothing but the rung it is
+# actually printed under.
 _COMPOSITION_XREF_SAME = (
     '<p class="gloss">Per-run composition: see the <b>Seeded &amp; probed</b> '
-    "rung above — the same deduplicated-union split applies to every rung on "
-    "this page, not just its own count.</p>"
+    "rung above — this rung's own per-run split matches that one (see the "
+    "query below to confirm it for this rung specifically).</p>"
 )
 _COMPOSITION_XREF_DIFFERS = (
     '<p class="gloss">Per-run composition: see the <b>Seeded &amp; probed</b> '
