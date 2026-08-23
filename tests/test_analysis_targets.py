@@ -1318,7 +1318,10 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
         for (key, value), (orphans, hidden) in ground_truth.items():
             status, body = _get(srv, f"/targets?{key}={value}")
             assert status == 200
-            if orphans or hidden:
+            # D99: the "neither contains the other" phrase is a two-sided
+            # claim - it must render only when BOTH counts are nonzero. A
+            # one-sided gap gets a one-sided clause naming just that count.
+            if orphans and hidden:
                 assert "Neither figure contains the other" in body, (key, value, body)
                 assert (
                     f"{orphans:,} of the probe targets belong to a host absent from"
@@ -1326,6 +1329,19 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
                 ), (key, value, body)
                 assert (
                     f"and {hidden:,} ports of those listed hosts are excluded"
+                    in body
+                ), (key, value, body)
+            elif orphans:
+                assert "Neither figure contains the other" not in body, (key, value, body)
+                assert (
+                    f"{orphans:,} of the probe targets belong to a host absent from"
+                    in body
+                ), (key, value, body)
+            elif hidden:
+                assert "Neither figure contains the other" not in body, (key, value, body)
+                assert (
+                    f"{hidden:,} ports of those listed hosts are excluded from the "
+                    "probe-target count"
                     in body
                 ), (key, value, body)
             else:

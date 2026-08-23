@@ -1076,16 +1076,34 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     # from the `total` host rows can still contribute a port row to
     # `port_total` (orphaned), and a host present in `total` can have ports
     # of its own that don't match the filter and so are missing from
-    # `port_total` (hidden). Stated only when one is nonzero, so the
-    # unfiltered render (both zero by construction) stays unchanged.
+    # `port_total` (hidden). Stated only when nonzero, so the unfiltered
+    # render (both zero by construction) stays unchanged.
+    # D99: "neither contains the other" is a claim about BOTH directions -
+    # rendering it when only one of the two counts is nonzero contradicted
+    # the sentence's own second number (e.g. "...and 0 ports ... excluded").
+    # A one-sided gap gets a one-sided clause instead.
+    orphans_n = orphans_hidden["orphans"]
+    hidden_n = orphans_hidden["hidden"]
     grain_gap_note = ""
-    if orphans_hidden["orphans"] or orphans_hidden["hidden"]:
+    if orphans_n and hidden_n:
         grain_gap_note = (
             " Neither figure contains the other: "
-            f'{orphans_hidden["orphans"]:,} of the probe targets belong to a host '
+            f'{orphans_n:,} of the probe targets belong to a host '
             f'absent from the {total:,} host rows above, and '
-            f'{orphans_hidden["hidden"]:,} ports of those listed hosts are excluded '
+            f'{hidden_n:,} ports of those listed hosts are excluded '
             "from the probe-target count."
+        )
+    elif orphans_n:
+        grain_gap_note = (
+            f' {orphans_n:,} of the probe targets belong to a host absent from '
+            f'the {total:,} host rows above; every port of every listed host is '
+            "counted in the probe-target total."
+        )
+    elif hidden_n:
+        grain_gap_note = (
+            f' {hidden_n:,} ports of those listed hosts are excluded from the '
+            "probe-target count; no probe target belongs to a host absent from "
+            f"the {total:,} host rows above."
         )
     form_html = (
         f'<form class="filters" method="get">{filter_html}'
