@@ -237,10 +237,23 @@ one host at a time, and labelled at the point of use.</div>
     rows are answered in one second by reading it and in no seconds by not reading it.
     Raw capture bytes, escaped as text.</p>
 <pre>{"detail":"Not Found"}</pre>
-    <p class="foot" style="margin:0"><code>LEGACY /mcp</code> → 404 · no platform fingerprint to compare
-    against · <b>this is an application's own 404</b>, not a platform vacancy page. The console states
-    the shape it recognises (<code>Cannot GET /</code> → Express, <code>{"detail":"Not Found"}</code> →
-    FastAPI) and stops there — recognising a framework is not a takeover verdict.</p>
+    <p class="foot" style="margin:0 0 8px"><code>LEGACY /mcp</code> → 404 · no platform fingerprint to
+    compare against · <b>this is an application's own 404</b>, not a platform vacancy page. The console
+    states the shape it recognises and stops there — recognising a framework is not a takeover verdict.
+    <code>Cannot GET /</code> proves Express is running; it does not prove the slot is unclaimable, and
+    the distance between those two is where 128 live sites once became findings.</p>
+    <table>
+      <tr><th>body shape</th><th>n</th><th>read</th></tr>
+      <tr><td><code>Cannot GET /</code></td><td>20</td><td>Express</td></tr>
+      <tr><td>a JSON error object</td><td>6</td><td>an application, framework unnamed</td></tr>
+      <tr><td><code>{"detail":"Not Found"}</code></td><td>3</td><td>FastAPI</td></tr>
+      <tr><td>nginx default</td><td>2</td><td>nginx</td></tr>
+      <tr><td>OpenAPI listing</td><td>1</td><td>a custom application</td></tr>
+      <tr><td><b>bare <code>Not Found</code> / <code>not found</code></b></td><td><b>11</b></td>
+        <td><b>the evidence does not decide.</b> No attribution is possible from these bytes. These 11
+        are the rows genuinely left for a human — the card says so in those words, because
+        "unrecognised shape" would read as the card failing when it is in fact the finding.</td></tr>
+    </table>
   </div>
 
   <div class="caveat danger"><b>No contradictions on this row.</b> When
@@ -260,16 +273,40 @@ one host at a time, and labelled at the point of use.</div>
       <tr><td class="k">source-unique</td><td>No — two registries listed it independently</td></tr>
     </table></div></div>
 
+  <div class="caveat"><b>One name, two probe targets.</b> This name was seeded on <code>:443</code>
+  and <code>:80</code>, so stage 2 and stage 3 ran twice and can genuinely diverge — a handshake on one
+  port and silence on the other is real information, and it is the shape the contradiction guard exists
+  to catch. The decision is name-grain; the <b>evidence stays per-port and is never collapsed</b>.
+  Stage 4 is shown once because port never enters the verdict — with the exception below.</div>
+
+  <div class="caveat danger"><b>Ports disagreed on this name — 3 names in the censys arm do.</b>
+  Measured, not projected: 767 names in that arm carry two rows each (1,534 rows), and three pairs are
+  not byte-identical.
+  Two of them (both Vercel, both <code>RESOLVES</code>) read
+  <code>confidence: low, review: true</code> on <code>:443</code> and
+  <code>confidence: high, review: false</code> on <code>:80</code> — one port puts the name <i>in</i>
+  this queue and the other keeps it <i>out</i>. The third reads
+  <code>rdap_status: REGISTERED</code> on one row and <code>INCONCLUSIVE</code> on the other, for one
+  domain. The three names are not written here — they are live third-party targets and this file is
+  committed. Identify them by predicate: group <code>04_verdicts.json</code> by <code>host</code>,
+  keep groups of size &gt; 1, and select those whose rows are not byte-identical outside
+  <code>target_id</code> and <code>checked_at</code>.
+  Port does not enter <code>_build_verdict_for_host</code>, so this is not port-dependence — it is the
+  same name judged twice giving two answers, from a live GET and an RDAP lookup that are not
+  deterministic. A name-grain queue that silently picks one row would make two of these names appear or
+  vanish depending on which row won, so disagreement is surfaced here and the decision bar is disabled:
+  like a contradiction, it is a <b>pipeline defect first</b>.</div>
+
   <div class="stage"><div class="sh"><span class="num">2</span><span class="name">Captures</span>
-    <span class="gist">4 requests · the only evidence layer</span></div>
+    <span class="gist">4 requests across 2 target_ids · the only evidence layer</span></div>
     <div class="sb">
     <p class="foot" style="margin:0 0 8px">Everything below stage 2 is inference from these bytes.
     Bodies are escaped text.</p>
-    <table><tr><th>probe</th><th>host / path</th><th>status</th><th>layer</th><th>seen</th></tr>
-      <tr><td><code>MODERN</code></td><td><code>mcp.example-stand-in.com/mcp</code></td><td><code>—</code></td><td><code>dns</code></td><td>2026-08-17</td></tr>
-      <tr><td><code>MODERN</code></td><td><code>mcp.example-stand-in.com/sse</code></td><td><code>—</code></td><td><code>dns</code></td><td>2026-08-17</td></tr>
-      <tr><td><code>LEGACY</code></td><td><code>mcp.example-stand-in.com/</code></td><td><code>404</code></td><td><code>http</code></td><td>2026-08-13</td></tr>
-      <tr><td><code>LEGACY</code></td><td><code>mcp.example-stand-in.com/mcp</code></td><td><code>200</code></td><td><code>http</code></td><td>2026-08-13</td></tr>
+    <table><tr><th>target_id</th><th>probe</th><th>host / path</th><th>status</th><th>layer</th><th>seen</th></tr>
+      <tr><td><code>:443</code></td><td><code>MODERN</code></td><td><code>mcp.example-stand-in.com/mcp</code></td><td><code>—</code></td><td><code>dns</code></td><td>2026-08-17</td></tr>
+      <tr><td><code>:443</code></td><td><code>MODERN</code></td><td><code>mcp.example-stand-in.com/sse</code></td><td><code>—</code></td><td><code>dns</code></td><td>2026-08-17</td></tr>
+      <tr><td><code>:443</code></td><td><code>LEGACY</code></td><td><code>mcp.example-stand-in.com/mcp</code></td><td><code>200</code></td><td><code>http</code></td><td>2026-08-13</td></tr>
+      <tr><td><code>:80</code></td><td><code>LEGACY</code></td><td><code>mcp.example-stand-in.com/</code></td><td><code>404</code></td><td><code>http</code></td><td>2026-08-13</td></tr>
     </table>
     <details open><summary>capture 4 — <code>LEGACY /mcp</code> → 200 <span class="pill">judge selected this one</span></summary>
       <table>
@@ -303,6 +340,8 @@ date: Thu, 13 Aug 2026 09:12:44 GMT</pre>
         <code>example-app.azurewebsites.net</code> → <b>NXDOMAIN</b></td></tr>
       <tr><td class="k">protocol_version</td><td><code>null</code> · source <code>null</code></td></tr>
       <tr><td class="k">evidence.reason</td><td>cname chain present but final target does not resolve</td></tr>
+      <tr><td class="k">per-port</td><td><code>:443</code> and <code>:80</code> agree on every field
+        here. When they do not, both are shown side by side and neither is chosen for the reviewer.</td></tr>
     </table></div></div>
 
   <div class="stage focus"><div class="sh"><span class="num">4</span><span class="name">Takeover judge</span>
@@ -373,7 +412,8 @@ date: Thu, 13 Aug 2026 09:12:44 GMT</pre>
       <span class="foot">no default, no auto-advance; the next row is a click</span>
     </div>
     <div class="scope">
-      <label><input type="radio" name="scope"> just this host</label>
+      <label><input type="radio" name="scope"> just this name <span class="foot">(both ports — a name
+        is claimable or it isn't; you cannot take over :80 and not :443)</span></label>
       <label><input type="radio" name="scope"> the whole group — <b>Heroku · DANGLING_CNAME (1)</b></label>
       <label><input type="radio" name="scope"> every row on this platform (3)</label>
     </div>
@@ -393,11 +433,14 @@ date: Thu, 13 Aug 2026 09:12:44 GMT</pre>
 </div>
 
 <div class="card">
-  <h2>What the queue becomes on the next stage-4 run</h2>
-  <p class="foot" style="margin:0 0 8px">The group cards above are measured from disk. The pipeline
-  peer's offline re-judge (post-<code>b7eaee0</code>, unsaved) gives the host-grain shape the next real
-  run will land. The console must survive this change without a redesign, so groups are computed, never
-  hardcoded.</p>
+  <h2>Projection — what the queue may become on the next stage-4 run
+    <span class="pill g">PREDICTED, NOT MEASURED</span></h2>
+  <div class="caveat"><b>Nothing in this table exists on disk.</b> It is the shape of an offline
+  re-judge (post-<code>b7eaee0</code>) whose verdicts were never written to <code>runs/</code>. Every
+  other number on this page is measured; these are not, and the console must never render a projection
+  in the same visual register as a measurement — a table that reads as measured when it is predicted is
+  the same defect species this pipeline keeps producing. The group cards above are measured. These are
+  a forecast, and groups are therefore computed at render time, never hardcoded.</div>
   <table>
     <tr><th>group</th><th>n</th><th>the question</th></tr>
     <tr><td>resolving / high</td><td><b>134</b></td><td>Railway 111 · Vercel 11 · GitHub Pages 9 ·
