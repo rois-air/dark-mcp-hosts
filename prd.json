@@ -929,7 +929,7 @@
         "WHEN stage 6 runs, THEN `reason` is present in the JSON output and as a CSV column",
         "WHEN the suite runs, THEN it is green and offline"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T32",
