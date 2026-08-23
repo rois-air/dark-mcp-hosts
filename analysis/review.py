@@ -25,6 +25,7 @@ import html as html_lib
 import json
 import os
 
+from darkhosts.config import BODY_SNIPPET_MAX as _BODY_SNIPPET_MAX
 from darkhosts.platforms import PLATFORMS as _DEFAULT_PLATFORMS
 
 from . import pipeline_reader
@@ -205,10 +206,43 @@ def _render_queue_region(title, rows, groups, question):
     )
 
 
-def render_body(runs_dir):
+def _render_evidence_region(rows, selected):
+    """The mockup's right-hand `Evidence` region: a placeholder until a row
+    is selected, and the six-stage panel (`render_target_panel`) once one
+    is. `selected` is a (target_id, host) pair, read off the query string
+    by the server - `rows` (already tagged with `_run_dir`) is how the
+    region finds which run directory that pair came from without a second
+    directory scan."""
+    if selected is None:
+        return (
+            '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
+            '<span class="c">select a row from a queue</span></div>'
+            '<div class="rb"><p class="null">Pick a row on the left to see its whole pipeline '
+            "history, in order.</p></div></div>"
+        )
+    target_id, host = selected
+    match = next(
+        (r for r in rows if r.get("target_id") == target_id and r.get("host") == host), None,
+    )
+    if match is None:
+        panel_html = (
+            f'<p class="null">No verdict row for <code>{_e(target_id)}</code>'
+            f' / <code>{_e(host)}</code> in this run set.</p>'
+        )
+    else:
+        panel_html = render_target_panel(match["_run_dir"], target_id, host)
+    return (
+        '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
+        f'<span class="c"><code>{_e(target_id)}</code></span></div>'
+        f'<div class="rb">{panel_html}</div></div>'
+    )
+
+
+def render_body(runs_dir, selected=None):
     """The /review page body: the mockup's two-column `.cols` layout - a
-    collapsible queue region on the left, an evidence panel placeholder on
-    the right (R05 fills it in; nothing here re-derives a judge's verdict).
+    collapsible queue region on the left, an evidence panel on the right
+    that renders `render_target_panel` for `selected` (a (target_id, host)
+    pair) once a row is picked, and a placeholder before that.
     """
     rows = load_verdict_rows(runs_dir)
     if not rows:
@@ -258,12 +292,7 @@ def render_body(runs_dir):
         )
     )
 
-    evidence_html = (
-        '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
-        '<span class="c">select a row from a queue</span></div>'
-        '<div class="rb"><p class="null">Pick a row on the left to see its whole pipeline '
-        "history, in order.</p></div></div>"
-    )
+    evidence_html = _render_evidence_region(rows, selected)
 
     return (
         '<div class="cols">'
@@ -353,6 +382,78 @@ def _stage_dict_html(value, empty_message):
     return _kv_table(_flatten(value))
 
 
+def _is_truncated(body):
+    """Whether the pipeline's own BODY_SNIPPET_MAX cap (config.py) is the
+    reason this body ends where it does - the judge in s4_takeover.py only
+    ever saw the snippet, so a reviewer must know when they are looking at
+    the whole response and when they are looking at a slice of one."""
+    return len(body or "") >= _BODY_SNIPPET_MAX
+
+
+def _truncated_pill(body):
+    return ' <span class="pill g">truncated by the pipeline</span>' if _is_truncated(body) else ""
+
+
+def _recognize_body_shape(body):
+    """Names the shape a response body probably came from, and nothing
+    more - recognising Express or FastAPI is not a takeover verdict, it is
+    an application answering. Returns None when the bytes carry no
+    attributable shape at all; the caller renders that as its own finding
+    ("the evidence does not decide"), never as this function failing."""
+    text = (body or "").strip()
+    if not text:
+        return None
+    if text.startswith("Cannot GET") or text.startswith("Cannot POST"):
+        return "Express"
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return "FastAPI" if "detail" in parsed else "an application, framework unnamed"
+    lowered = text.lower()
+    if "nginx" in lowered:
+        return "nginx"
+    if "openapi" in lowered or "swagger" in lowered:
+        return "a custom application"
+    return None
+
+
+_NO_ATTRIBUTION_TEXT = (
+    "The evidence does not decide. No attribution is possible from these bytes - this is "
+    "one of the rows genuinely left for a human."
+)
+
+
+def _discriminating_body_html(selected_capture):
+    """R06: for a target the platforms.json fingerprint never decided, the
+    body of the capture the console selected above is the only evidence
+    left, so it is shown here - first, above stage 1, never behind a
+    disclosure. Names the shape it recognises and then stops: recognising
+    a framework is not a takeover verdict, and the card must never read as
+    one."""
+    body = (selected_capture or {}).get("body_snippet") or ""
+    if not body:
+        return ""
+    shape = _recognize_body_shape(body)
+    if shape:
+        read_html = (
+            f'<p class="foot">The console recognises this shape as {_e(shape)} and stops '
+            "there - recognising a framework is not a takeover verdict, and it does not "
+            "prove the slot is unclaimable.</p>"
+        )
+    else:
+        read_html = f'<p class="foot">{_e(_NO_ATTRIBUTION_TEXT)}</p>'
+    return (
+        '<div class="card discriminating">'
+        '<h3>Discriminating evidence - the answer is in these bytes</h3>'
+        f'<h4>body_snippet{_truncated_pill(body)}</h4>'
+        f'<pre>{_e(body)}</pre>'
+        f"{read_html}"
+        "</div>"
+    )
+
+
 def _render_captures_stage(captures):
     if captures is UNKNOWN:
         return '<p class="null">UNKNOWN - no 02_captures.jsonl for this run.</p>'
@@ -375,6 +476,7 @@ def _render_captures_stage(captures):
         f'<code>{_e(c.get("probe_mode"))} {_e(c.get("path"))}</code> to '
         f'<code>{_e(c.get("http_status"))}</code></summary>'
         f'<pre>{_e(json.dumps(c.get("headers") or {}, sort_keys=True))}</pre>'
+        f'<h4>body_snippet{_truncated_pill(c.get("body_snippet") or "")}</h4>'
         f'<pre>{_e(c.get("body_snippet") or "")}</pre>'
         "</details>"
         for c in captures
@@ -545,6 +647,14 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
 
     captures_for_stage4 = [] if captures is UNKNOWN else captures
 
+    platform_name = (
+        (verdict_row.get("verdict") or {}).get("platform") if isinstance(verdict_row, dict) else None
+    )
+    entry = _platform_row(platform_name, platforms_db)
+    discriminating_html = (
+        _discriminating_body_html(_select_capture(captures_for_stage4)) if entry is None else ""
+    )
+
     stages = (
         _stage_details(1, "Seed", _seed_gist(seed),
                         _stage_dict_html(seed, "This target has no seed row in this run.")),
@@ -560,4 +670,4 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
         _stage_details(6, "Output row", _candidate_gist(candidate),
                         _stage_dict_html(candidate, "This target never became an output row.")),
     )
-    return '<div class="panel">' + "".join(stages) + "</div>"
+    return '<div class="panel">' + discriminating_html + "".join(stages) + "</div>"

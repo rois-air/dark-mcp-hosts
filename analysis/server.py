@@ -490,7 +490,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif tab == "runs":
             body = runs.render_runs_body(conn)
         elif tab == "review":
-            body = review.render_body(self.server.runs_dir)
+            params = dict(parse_qsl(split.query))
+            selected = (params["target"], params.get("host")) if params.get("target") else None
+            body = review.render_body(self.server.runs_dir, selected=selected)
         else:
             params = dict(parse_qsl(split.query))
             snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
