@@ -57,11 +57,11 @@ def _setup(tmp_path, state_records, captures):
     return state_path, captures_path
 
 
-def _run(tmp_path, state_path, captures_path, client):
+def _run(tmp_path, state_path, captures_path, client, bootstrap=None):
     output_path = tmp_path / "04_verdicts.json"
     s4_takeover.run(input_path=str(state_path), captures_path=str(captures_path),
                      output_path=str(output_path), contact=CONTACT, client=client,
-                     rdap_bootstrap=BOOTSTRAP)
+                     rdap_bootstrap=bootstrap if bootstrap is not None else BOOTSTRAP)
     return read_stage(str(output_path))
 
 
@@ -124,6 +124,10 @@ def test_not_claimable_cname_match_is_never_takeoverable(tmp_path):
 
 
 def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
+    # dead.example4.zzz: .zzz has no RDAP service in BOOTSTRAP and no resolver
+    # is injected, so the T28 registry lookup this stub row now performs
+    # settles INCONCLUSIVE with zero HTTP calls - the fake-RDAP-inconclusive
+    # acceptance case.
     state = [_state("dead.example4.zzz", 443, "DEAD_A_RECORD")]
     captures = [_capture("10.0.0.4", 443, "dead.example4.zzz",
                           {"status": "OK", "a": ["5.6.7.8"], "aaaa": [], "cname_chain": []})]
@@ -135,10 +139,84 @@ def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
     row = next(r for r in verdicts if r["target_id"] == "dead.example4.zzz:443")
     assert row["verdict"] == {"takeoverable": False, "method": "NONE", "platform": None,
                  "confidence": "low", "review": True, "rdap_lifecycle": None}
-    # No dark host to judge on this target, so no registry was asked - the row
-    # must say NOT_ASKED, never INCONCLUSIVE (which means asked and unclear).
-    assert row["rdap_status"] == rdap.NOT_ASKED
+    # A lookup WAS performed (the name is right there in target_id), so the
+    # row must say INCONCLUSIVE, never NOT_ASKED (T27's "nobody asked").
+    assert row["rdap_status"] == rdap.INCONCLUSIVE
     assert client.calls == []
+
+
+def test_dead_a_record_ip_literal_target_stays_not_asked(tmp_path):
+    # No name in target_id at all - there is genuinely nothing to ask, so T27's
+    # NOT_ASKED still applies and no lookup is attempted.
+    state = [_state("10.0.0.9", 443, "DEAD_A_RECORD")]
+    captures = [_capture("10.0.0.9", 443, "10.0.0.9",
+                          {"status": "OK", "a": ["10.0.0.9"], "aaaa": [], "cname_chain": []})]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({})
+    verdicts = _run(tmp_path, state_path, captures_path, client)
+
+    row = next(r for r in verdicts if r["target_id"] == "10.0.0.9:443")
+    assert row["rdap_status"] == rdap.NOT_ASKED
+    assert row["verdict"] == {"takeoverable": False, "method": "NONE", "platform": None,
+                 "confidence": "low", "review": True, "rdap_lifecycle": None}
+    assert client.calls == []
+
+
+def test_dead_a_record_registered_domain_settles_as_clean_negative(tmp_path):
+    state = [_state("dead.example5.com", 443, "DEAD_A_RECORD")]
+    captures = [_capture("10.0.0.5", 443, "dead.example5.com",
+                          {"status": "OK", "a": ["5.6.7.9"], "aaaa": [], "cname_chain": []})]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/example5.com": FakeResponse(200, b"{}"),
+    })
+    verdicts = _run(tmp_path, state_path, captures_path, client)
+
+    row = next(r for r in verdicts if r["target_id"] == "dead.example5.com:443")
+    assert row["rdap_status"] == rdap.REGISTERED
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is False
+    assert "contradiction" not in row["verdict"]
+
+
+def test_dead_a_record_unregistered_domain_is_a_contradiction_not_a_finding(tmp_path):
+    state = [_state("dead.example6.com", 443, "DEAD_A_RECORD")]
+    captures = [_capture("10.0.0.6", 443, "dead.example6.com",
+                          {"status": "OK", "a": ["5.6.7.10"], "aaaa": [], "cname_chain": []})]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/example6.com": FakeResponse(404),
+    })
+    verdicts = _run(tmp_path, state_path, captures_path, client)
+
+    row = next(r for r in verdicts if r["target_id"] == "dead.example6.com:443")
+    assert row["rdap_status"] == rdap.UNREGISTERED
+    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["review"] is True
+    assert row["verdict"]["contradiction"] == (
+        "dead_a_record_but_registrable_domain_unregistered")
+
+
+def test_dead_a_record_multi_label_sld_asks_the_right_domain(tmp_path):
+    # RDAP's bootstrap indexes by the bare TLD ("br"), never the multi-label
+    # SLD - only the /domain/ path carries the full registrable domain.
+    br_bootstrap = {"services": [[["br"], ["https://rdap.example-registry.com"]]]}
+    state = [_state("dead.foo.example7.com.br", 443, "DEAD_A_RECORD")]
+    captures = [_capture("10.0.0.7", 443, "dead.foo.example7.com.br",
+                          {"status": "OK", "a": ["5.6.7.11"], "aaaa": [], "cname_chain": []})]
+    state_path, captures_path = _setup(tmp_path, state, captures)
+
+    client = FakeClient({
+        "https://rdap.example-registry.com/domain/example7.com.br": FakeResponse(200, b"{}"),
+    })
+    verdicts = _run(tmp_path, state_path, captures_path, client, bootstrap=br_bootstrap)
+
+    row = next(r for r in verdicts if r["target_id"] == "dead.foo.example7.com.br:443")
+    assert row["rdap_status"] == rdap.REGISTERED
+    assert client.calls == ["https://rdap.example-registry.com/domain/example7.com.br"]
 
 
 def test_alive_and_inconclusive_targets_are_excluded_and_no_extra_gets(tmp_path):

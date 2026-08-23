@@ -659,6 +659,47 @@ _REVIEW_VERDICT = {
 }
 
 
+async def _stub_lookup(target_id, client, contact, bucket, rdap_bootstrap,
+                       resolver, throttle, cache):
+    """T28: the DEAD_A_RECORD stub row has no dark host to judge, but the name
+    is sitting right there in target_id, so the registration question is
+    answerable without asking anyone. Returns (rdap_status, verdict).
+
+    An IP-literal authority has no registrable domain, so NOT_ASKED (T27)
+    still applies - there is nothing to ask, not just nobody asking it.
+    """
+    authority = target_id.rsplit(":", 1)[0]
+    if is_ip_literal(authority):
+        return rdap.NOT_ASKED, dict(_REVIEW_VERDICT)
+
+    domain = _registrable_domain(authority)
+    rdap_detail = {}
+    # max_age_days=0: same dark-name policy _judge uses - never answer the
+    # actionable population from a previous run's cache.
+    rdap_status = await rdap.lookup(
+        domain, client, contact, bootstrap=rdap_bootstrap, bucket=bucket,
+        resolver=resolver, throttle=throttle, cache=cache, max_age_days=0,
+        details=rdap_detail)
+
+    if rdap_status == rdap.REGISTERED:
+        # Somebody owns the domain; a dead A record on it is not a takeover.
+        return rdap_status, {
+            "takeoverable": False, "method": "NONE", "platform": None,
+            "confidence": "high", "review": False,
+            "rdap_lifecycle": rdap.lifecycle(rdap_detail),
+        }
+
+    verdict = dict(_REVIEW_VERDICT)
+    verdict["rdap_lifecycle"] = rdap.lifecycle(rdap_detail)
+    if rdap_status == rdap.UNREGISTERED:
+        # A name that resolves to an A record while its registrable domain is
+        # unregistered is self-contradictory (stale resolver, an
+        # NXDOMAIN-hijacking resolver, a TLD wildcard) - review it with the
+        # contradiction on record, never publish it as a finding.
+        verdict["contradiction"] = "dead_a_record_but_registrable_domain_unregistered"
+    return rdap_status, verdict
+
+
 def _provenance(seed_path):
     """host -> how we came to know the name. A takeoverable=true count is not a
     count of anything actionable without this: coppertruth.net has been
@@ -772,15 +813,19 @@ def run(input_path=None, captures_path=None, output_path=None, contact=None,
                 # carries no dark name to buy — keep flagging it for manual review
                 # rather than dropping it silently.
                 if not dark and status_by_target.get(target_id) == "DEAD_A_RECORD":
+                    # T28: the name is sitting in target_id, so ask the
+                    # registry about it instead of flagging NOT_ASKED
+                    # unconditionally (T27 covers the IP-literal case, where
+                    # there is genuinely nothing to ask).
+                    rdap_status, verdict = await _stub_lookup(
+                        target_id, client, contact, bucket, rdap_bootstrap,
+                        resolver, throttle, cache)
                     verdicts.append({
                         "target_id": target_id, "host": None,
                         "resolution_status": "DEAD_A_RECORD",
-                        # No dark name to judge, so no registry was asked -
-                        # NOT_ASKED, never INCONCLUSIVE (that means asked and
-                        # unclear). See T27/rdap.NOT_ASKED.
-                        "rdap_status": rdap.NOT_ASKED,
+                        "rdap_status": rdap_status,
                         "judged_host": None, "provenance": None,
-                        "checked_at": _now(), "verdict": dict(_REVIEW_VERDICT)})
+                        "checked_at": _now(), "verdict": verdict})
         finally:
             if owns_client:
                 await client.aclose()

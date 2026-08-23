@@ -3122,3 +3122,97 @@ confirms "NOT_ASKED" survives verbatim into both JSON and CSV. Ran
 green; grepped for register/claim/purchase/provision verbs across the diff —
 none introduced. git status clean, working tree matches the implementer's
 commit (1e6d88f). Set passes:true for T27 in prd.json.
+
+## T28 - Stage 4 - actually ask the registry for the 533 targets whose name is sitting in target_id
+
+### What was implemented
+- `darkhosts/stages/s4_takeover.py` — added `_stub_lookup(target_id, client,
+  contact, bucket, rdap_bootstrap, resolver, throttle, cache)`. Called only
+  from the existing DEAD_A_RECORD stub-row branch in `run()`'s `_main()`
+  (the `if not dark and status_by_target.get(target_id) == "DEAD_A_RECORD"`
+  branch T27 introduced). It derives the authority from `target_id`
+  (`target_id.rsplit(":", 1)[0]`); if that authority is an IP literal there
+  is genuinely no name to ask about and `rdap.NOT_ASKED` (T27) still applies,
+  with zero lookup. Otherwise it runs `_registrable_domain(authority)` (the
+  existing multi-label-SLD-aware helper — not reimplemented) through the
+  same `rdap.lookup()` path the rest of stage 4 uses: same bucket, throttle,
+  cache, bootstrap, resolver, and `max_age_days=0` (the same "never answer a
+  dark name from a previous run's cache" policy `_judge` already applies to
+  DANGLING_CNAME/NO_DNS names).
+- Verdict shape returned by `_stub_lookup`:
+  - REGISTERED settles the row as a clean negative: `takeoverable: False,
+    method: "NONE", platform: None, confidence: "high", review: False`, plus
+    `rdap_lifecycle` from the parsed domain object (same
+    `rdap.lifecycle(rdap_detail)` idiom `_build_verdict_for_host` already
+    uses) — a REGISTERED-but-pending-release domain on a dead A record is
+    still worth surfacing, and this costs no extra request to capture.
+  - UNREGISTERED never becomes a finding: base verdict is `_REVIEW_VERDICT`
+    (`takeoverable: False, review: True`) with a new
+    `verdict["contradiction"] = "dead_a_record_but_registrable_domain_unregistered"`
+    key — a name resolving to a live A record while its registrable domain
+    is unregistered is self-contradictory per the story's explicit policy
+    (stale resolver / NXDOMAIN-hijacking resolver / TLD wildcard), so it is
+    recorded, not published.
+  - INCONCLUSIVE keeps `_REVIEW_VERDICT` as-is (review stays True), matching
+    T27's existing behaviour for the unclear case.
+  - `run()`'s stub-row branch now calls `_stub_lookup` and records whatever
+    `rdap_status`/`verdict` it returns, instead of hardcoding
+    `rdap.NOT_ASKED` / `dict(_REVIEW_VERDICT)` unconditionally.
+- No new outbound request type: this is the same `rdap.lookup()` call every
+  other dark name already makes, just invoked one more time for a
+  previously-skipped population. No GET, no re-resolve, no re-probe added.
+- Tests (`tests/test_s4_takeover.py`):
+  - `test_dead_a_record_with_no_fingerprint_is_flagged_for_review` (existing,
+    from T27) updated: a lookup is now actually performed for
+    `dead.example4.zzz`, and since `.zzz` has no RDAP service in the fixture
+    bootstrap and no resolver is injected, it settles INCONCLUSIVE with zero
+    HTTP calls — asserts `rdap_status == rdap.INCONCLUSIVE` (was
+    `rdap.NOT_ASKED`) and `client.calls == []` unchanged.
+  - `test_dead_a_record_ip_literal_target_stays_not_asked` (new): a target
+    keyed on a bare IP (no name in target_id at all) still records
+    `rdap.NOT_ASKED` with no lookup attempted — the case T27 covers and T28
+    must not touch.
+  - `test_dead_a_record_registered_domain_settles_as_clean_negative` (new):
+    fake RDAP 200 for the derived domain → `rdap_status == REGISTERED`,
+    `takeoverable is False`, `review is False`, no `contradiction` key.
+  - `test_dead_a_record_unregistered_domain_is_a_contradiction_not_a_finding`
+    (new): fake RDAP 404 → `rdap_status == UNREGISTERED`, `takeoverable is
+    False`, `review is True`, `verdict["contradiction"] ==
+    "dead_a_record_but_registrable_domain_unregistered"`.
+  - `test_dead_a_record_multi_label_sld_asks_the_right_domain` (new): target
+    `dead.foo.example7.com.br` → asserts the RDAP request goes to
+    `.../domain/example7.com.br`, never `.../domain/com.br` — with a bootstrap
+    fixture indexed by the bare TLD (`br`), since RDAP's bootstrap registry
+    indexes by TLD, not by the multi-label SLD.
+
+### Files changed
+Modified: darkhosts/stages/s4_takeover.py (added `_stub_lookup`, wired into
+`run()`'s DEAD_A_RECORD stub-row branch), tests/test_s4_takeover.py (updated
+one T27 test, added four new T28 tests, `_run` helper gained an optional
+`bootstrap` override for the multi-label-SLD test).
+
+### Learnings
+- The RDAP bootstrap registry indexes by the bare TLD, never by a
+  multi-label SLD: `rdap.lookup()` computes `tld =
+  registrable_domain.rsplit(".", 1)[-1]` internally, so a `com.br` domain is
+  looked up under bootstrap key `"br"`, not `"com.br"` — only the actual
+  `/domain/<name>` request path carries the full registrable domain. Missed
+  this on the first pass (used the shared `BOOTSTRAP` fixture, which only
+  maps `"com"`, and got a spurious INCONCLUSIVE instead of the intended
+  REGISTERED); fixed by giving that one test its own bootstrap fixture keyed
+  on `"br"`.
+- `_build_verdict_for_host` always fills `rdap_lifecycle` from whatever
+  `rdap.lookup(details=...)` parsed, regardless of takeover method — so the
+  stub-row path filling it too (rather than leaving it hardcoded None on
+  REGISTERED) is the schema-consistent choice, not scope creep: it costs no
+  extra request, since the parse already happened as a side effect of the
+  lookup this story adds.
+- `python -m pytest -q -W error::RuntimeWarning`: 471 passed, 4 skipped,
+  11.02s, fully offline. Confirmed `tests/test_no_network_at_import.py`
+  fails identically in isolation on a clean `git stash` of this change too —
+  a pre-existing environment quirk (dnspython's `_inbound_xfr` type
+  annotation vs. this Python's socket/ssl union-type evaluation order when
+  imported standalone), not something this story introduced; it passes
+  inside the full suite run.
+
+READY_FOR_VERIFICATION: T28
