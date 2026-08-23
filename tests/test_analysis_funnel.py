@@ -1841,3 +1841,69 @@ def test_dark_disagreement_caveat_impossible_count_is_a_true_subset_over_http(tm
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D114: the impossible row's probe_targets cell must count every RECORD --
+# --- the predicate satisfies, not just the ones whose host also survives  --
+# --- the hostnames containment filter -------------------------------------
+
+def test_impossible_row_probe_targets_cell_is_a_different_derivation_over_http(tmp_path):
+    # shadowed-impossible.example:443 satisfies the impossible predicate on
+    # its own row but its host AGREES at the host grain (its :8443 port is
+    # dark under both fields) - so it must count toward probe_targets (every
+    # record satisfying the predicate) while staying OUT of hostnames (the
+    # contained, host-grain count D98 fixed). Re-derived two DIFFERENT ways
+    # against the live db so one number cannot vacuously satisfy both cells.
+    db_path = str(tmp_path / "d114_http.sqlite")
+    load.load_snapshot(FIXTURE_D98, db_path)
+
+    conn = sqlite3.connect(db_path)
+    try:
+        # derivation 1: host-grain, contained (same as the hostnames cell).
+        disagreeing, impossible_hosts = _dark_caveat_host_sets_over_http(db_path)
+        # derivation 2: raw row count, no containment at all (independent of
+        # the host_agg containment machinery entirely).
+        raw_impossible_records = conn.execute(
+            "SELECT count(*) FROM inventory WHERE liveness = 'HTTP_OK' "
+            "AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED') "
+            "AND resolution_status NOT IN ('NO_DNS', 'DANGLING_CNAME') "
+            "AND EXISTS (SELECT 1 FROM json_each(dark_hosts) je WHERE "
+            "json_valid(je.value) AND json_extract(je.value, '$.host') = inventory.host "
+            "AND json_extract(je.value, '$.reason') IN ('NO_DNS', 'DANGLING_CNAME'))"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+    assert len(impossible_hosts) == 1
+    assert raw_impossible_records == 2
+    assert len(impossible_hosts) != raw_impossible_records  # different populations
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        stripped = re.sub(r"<style>.*?</style>", "", body, flags=re.DOTALL)
+
+        impossible_match = re.search(r"of those, <b>(\d+) are impossible</b>", stripped)
+        assert impossible_match
+        assert int(impossible_match.group(1)) == len(impossible_hosts) == 1
+
+        records_match = re.search(
+            r"probe-target grain the same predicate is satisfied by "
+            r"<b>(\d+) records</b>, (\d+) more than the impossible hostname "
+            r"count above",
+            stripped,
+        )
+        assert records_match, "D114 probe-target note not found in rendered /funnel"
+        records_n, extra_n = int(records_match.group(1)), int(records_match.group(2))
+        assert records_n == raw_impossible_records == 2
+        assert extra_n == records_n - len(impossible_hosts) == 1
+
+        # this must fail against the pre-D114 defect (where probe_targets
+        # was ALSO contained, so the row rendered (1, 1) and this note never
+        # appeared at all) and against a regression that uncontains
+        # hostnames too (which would make the two numbers equal again).
+        assert records_n != len(impossible_hosts)
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -587,11 +587,25 @@ def dark_field_disagreement(conn):
     multi-port host with one impossible port and a SECOND port agreeing dark
     (host_agg: status_any == field_any == 1, both true) is host-grain
     AGREEING - excluded from `disagreement` - yet still counted here off its
-    one impossible row. Filtered to `host IN (host_agg WHERE status_any !=
-    field_any)` so the bucket can only ever contain hosts `disagreement`
-    already contains - a future one-sided grain change breaks this
-    containment loudly instead of silently reintroducing the gap (see
-    `tests/fixtures/analysis_snapshot_d98_impossible_not_subset`)."""
+    one impossible row. The `hostnames` cell is filtered to `host IN
+    (host_agg WHERE status_any != field_any)` so it can only ever contain
+    hosts `disagreement` already contains - a future one-sided grain change
+    breaks this containment loudly instead of silently reintroducing the gap
+    (see `tests/fixtures/analysis_snapshot_d98_impossible_not_subset`).
+
+    D114: that containment filter must not also apply to `probe_targets` -
+    doing so silently dropped the exact record the containment fix was meant
+    to surface. `impossible_rows` is the base predicate at the raw
+    (host,port) grain, counted twice at two different scopes: `hostnames`
+    stays host-grain and contained (D98, unchanged); `probe_targets` is
+    EVERY record satisfying the predicate, uncontained, because a record can
+    be exactly this impossible on its own port while its host's OTHER port
+    agrees dark on both fields - keeping the host out of the (contained)
+    hostname count without making the record itself any less impossible.
+    The two cells are therefore two different derivations over the same
+    predicate, not one number rendered twice, and they can legitimately
+    differ (see `tests/fixtures/analysis_snapshot_d98_impossible_not_subset`'s
+    shadowed-impossible.example)."""
     query = """
 WITH per_host AS (
     SELECT
@@ -609,6 +623,11 @@ WITH per_host AS (
 host_agg AS (
     SELECT host, max(by_resolution_status) AS status_any, max(by_host_dark_reason) AS field_any
     FROM per_host GROUP BY host
+),
+impossible_rows AS (
+    SELECT host FROM per_host
+    WHERE by_host_dark_reason AND NOT by_resolution_status
+      AND liveness = 'HTTP_OK' AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED')
 )
 SELECT 'resolution_status' AS field, count(DISTINCT host) AS hostnames, count(*) AS probe_targets
 FROM per_host WHERE by_resolution_status
@@ -620,11 +639,10 @@ SELECT 'disagreement', count(*),
     (SELECT count(*) FROM per_host WHERE host IN (SELECT host FROM host_agg WHERE status_any != field_any))
 FROM host_agg WHERE status_any != field_any
 UNION ALL
-SELECT 'impossible_handshake_marked_dark', count(DISTINCT host), count(*)
-FROM per_host
-WHERE by_host_dark_reason AND NOT by_resolution_status
-  AND liveness = 'HTTP_OK' AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED')
-  AND host IN (SELECT host FROM host_agg WHERE status_any != field_any)
+SELECT 'impossible_handshake_marked_dark',
+    (SELECT count(DISTINCT host) FROM impossible_rows
+        WHERE host IN (SELECT host FROM host_agg WHERE status_any != field_any)),
+    (SELECT count(*) FROM impossible_rows)
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)

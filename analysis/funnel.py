@@ -584,7 +584,16 @@ _DARK_FIELD_DISAGREEMENT_CAVEAT = (
     '<code>MCP_AUTH_PROTECTED</code>) while <code>dark_hosts</code> claims '
     'the name has no DNS record at all - a name cannot both resolve for a '
     'TLS handshake and have none. This layer reports the contradiction; it '
-    'does not adjudicate which upstream field is right.'
+    'does not adjudicate which upstream field is right.{impossible_targets_note}'
+)
+
+_IMPOSSIBLE_TARGETS_NOTE = (
+    ' At the probe-target grain the same predicate is satisfied by '
+    '<b>{impossible_targets} records</b>, {extra} more than the impossible '
+    'hostname count above: a multi-port host can carry one such record on '
+    'one port while its OTHER port agrees dark on both fields, keeping the '
+    'host itself out of the (host-grain, contained) count above even though '
+    'this record is exactly as impossible.'
 )
 
 _TARGETS_GLOSS = (
@@ -933,6 +942,14 @@ def render_body(conn, watch_dir=None, provenance=None):
     disagreement_field = disagreement.get("host_dark_reason", _empty_band)
     disagreement_gap = disagreement.get("disagreement", _empty_band)
     disagreement_impossible = disagreement.get("impossible_handshake_marked_dark", _empty_band)
+    impossible_extra = disagreement_impossible["probe_targets"] - disagreement_impossible["hostnames"]
+    impossible_targets_note = (
+        _IMPOSSIBLE_TARGETS_NOTE.format(
+            impossible_targets=_n(disagreement_impossible["probe_targets"]),
+            extra=_n(impossible_extra),
+        )
+        if impossible_extra > 0 else ""
+    )
 
     strip_rows = composition(conn)
     composition_html = _composition_strip_html(strip_rows, probe_targets)
@@ -999,7 +1016,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         f'{_n(narrow["probe_targets"])} probe targets</small></div>'
         f'{_composition_xref(strip_rows, dark_narrow_composition(conn))}'
         f'<p class="gloss">{_DARK_WIDE_GLOSS.format(no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames), wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier)}</p>'
-        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]))}</div>'
+        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]), impossible_targets_note=impossible_targets_note)}</div>'
     )
 
     query_details = (

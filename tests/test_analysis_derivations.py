@@ -506,6 +506,49 @@ def test_impossible_bucket_is_a_subset_of_disagreement(d98_conn):
     assert disagreeing == {"status-only-dark.example", "impossible-handshake.example"}
 
 
+# --- D114: probe_targets must count EVERY record the predicate satisfies, --
+# --- not just the ones whose host also survives the hostnames containment -
+
+def test_impossible_row_probe_targets_counts_every_record_not_just_contained_hosts(d98_conn, d98_db_path):
+    # Two DIFFERENT derivations, independent of the card's own query:
+    #  - hostnames: distinct hosts, CONTAINED to the disagreement set (D98,
+    #    unchanged) - shadowed-impossible.example's host_agg agrees, so it's
+    #    excluded here.
+    #  - probe_targets: raw row count over the SAME predicate, with NO
+    #    containment filter at all - shadowed-impossible.example:443 is
+    #    exactly as impossible as impossible-handshake.example:443 even
+    #    though its host disagrees with nothing.
+    disagreeing, impossible_hosts = _dark_field_disagreement_host_sets(d98_conn)
+    raw_impossible_rows = d98_conn.execute(
+        "SELECT count(*) FROM inventory WHERE liveness = 'HTTP_OK' "
+        "AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED') "
+        "AND EXISTS (SELECT 1 FROM json_each(dark_hosts) je WHERE "
+        "json_valid(je.value) AND json_extract(je.value, '$.host') = inventory.host "
+        "AND json_extract(je.value, '$.reason') IN ('NO_DNS', 'DANGLING_CNAME')) "
+        "AND resolution_status NOT IN ('NO_DNS', 'DANGLING_CNAME')"
+    ).fetchone()[0]
+
+    card = derivations.dark_field_disagreement(d98_conn)
+    by_field = {row[0]: (row[1], row[2]) for row in card.rows}
+    hostnames, probe_targets = by_field["impossible_handshake_marked_dark"]
+
+    # the two cells must come from two DIFFERENT populations - a single
+    # number cannot honestly satisfy both.
+    assert hostnames != probe_targets
+    assert hostnames == len(impossible_hosts) == 1
+    assert probe_targets == raw_impossible_rows == 2
+
+    # regression guard: hostnames must stay CONTAINED (D98) even though
+    # probe_targets is now uncontained - restoring the pre-D98 uncontained
+    # reading to the hostnames cell must not silently pass this test.
+    assert hostnames <= len(disagreeing)
+
+    # the card's own query, re-executed, reproduces both cells exactly.
+    result = sql.run_sql(card.sql, db_path=d98_db_path)
+    by_field_reexec = {row[0]: (row[1], row[2]) for row in result.rows}
+    assert by_field_reexec["impossible_handshake_marked_dark"] == (hostnames, probe_targets)
+
+
 # --- rdap_coverage_from_verdicts (D47: host-grain rollup undercounted) ---------
 
 FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
