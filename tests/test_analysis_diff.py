@@ -1,12 +1,14 @@
 """D12: the comparability-gated cross-run diff (mockup.html #runs, second
 card). Fully offline: every fixture is committed under tests/fixtures/.
 """
+import html
 import os
+import re
 import sqlite3
 
 import pytest
 
-from analysis import diff, load, runs
+from analysis import diff, load, runs, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d12_a")
@@ -118,6 +120,44 @@ def test_heading_never_asserts_that_all_state_differing_targets_changed(conn):
 def test_render_diff_card_names_absent_commit_when_missing(conn):
     html = diff.render_diff_card_html(conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b")
     assert "ABSENT" in html
+
+
+# --- D104: the "show the query" block must be runnable and reproduce the numbers ---
+
+def test_diff_card_query_has_no_bind_placeholder(conn, db_path):
+    html_out = diff.render_diff_card_html(
+        conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b", "aaa", "bbb"
+    )
+    q = html.unescape(re.search(r"<pre>(.*?)</pre>", html_out, re.S).group(1))
+    assert "?" not in q
+    sql.run_sql(q, db_path=db_path)  # must not raise
+
+
+def test_diff_card_query_reproduces_its_own_bucket_counts(conn, db_path):
+    html_out = diff.render_diff_card_html(
+        conn, "analysis_snapshot_d12_a", "analysis_snapshot_d12_b", "aaa", "bbb"
+    )
+    q = html.unescape(re.search(r"<pre>(.*?)</pre>", html_out, re.S).group(1))
+    result = sql.run_sql(q, db_path=db_path)
+    counts = dict(result.rows)
+    assert counts == {"CHANGED_COMPARABLE": 1, "PROBE_DID_NOT_LAND": 1, "NO_SHARED_PATH": 1}
+
+
+def test_two_diff_cards_with_different_numbers_render_different_queries(conn, db_path):
+    # A pair-agnostic query block could not possibly satisfy both cards at
+    # once - guard against ever going back to one shared constant.
+    q_ab = diff._diff_bucket_sql_for("analysis_snapshot_d12_a", "analysis_snapshot_d12_b")
+    q_ba = diff._diff_bucket_sql_for("analysis_snapshot_d12_b", "analysis_snapshot_d12_a")
+    assert q_ab != q_ba
+
+
+def test_zero_diff_card_query_also_has_no_bind_placeholder_and_runs(db_path):
+    # FIXTURE_DISJOINT ("analysis_snapshot_2") shares nothing with the D12
+    # pair, but the zero-card query must still be self-contained and runnable.
+    html_out = diff._zero_diff_card_html("analysis_snapshot_d12_a", "analysis_snapshot_2")
+    q = html.unescape(re.search(r"<pre>(.*?)</pre>", html_out, re.S).group(1))
+    assert "?" not in q
+    sql.run_sql(q, db_path=db_path)  # must not raise, even though the pair shares nothing
 
 
 def test_render_diff_cards_html_skips_pairs_with_no_shared_targets(conn):

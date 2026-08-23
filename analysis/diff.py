@@ -29,7 +29,7 @@ network.
 """
 import html as html_lib
 
-from . import cards, load
+from . import cards, derivations, load
 
 PROBE_DID_NOT_LAND = "PROBE_DID_NOT_LAND"
 NO_SHARED_PATH = "NO_SHARED_PATH"
@@ -70,6 +70,42 @@ HTTP_PATHS_SQL = (
     "WHERE snapshot = ? AND layer_reached = 'http' AND path IS NOT NULL "
     "AND target_id IN ({placeholders})"
 )
+
+
+def _diff_targets_sql_for(snap_a, snap_b):
+    """`DIFF_TARGETS_SQL` with `snap_a`/`snap_b` embedded as literals (D104)
+    - `sql.run_sql` takes no bind parameters at all, so the byte-identical
+    `?`-bearing constant rendered under every card's "show the query" was
+    never runnable as shown, and named no pair when copied out of six
+    different cards. Self-contained text a reader can copy and run as-is."""
+    return (
+        "SELECT a.target_id, a.host, a.port, a.mcp_state, b.mcp_state, "
+        "a.liveness, b.liveness FROM state a JOIN state b ON a.target_id = b.target_id "
+        f"WHERE a.snapshot = {derivations._sql_literal(snap_a)} "
+        f"AND b.snapshot = {derivations._sql_literal(snap_b)} AND a.mcp_state <> b.mcp_state"
+    )
+
+
+def _diff_bucket_sql_for(snap_a, snap_b):
+    """The query the non-zero diff card actually shows: grouped by the same
+    three-way classification `state_diff` computes in Python (comparable /
+    PROBE_DID_NOT_LAND / NO_SHARED_PATH), so the rendered rows reproduce the
+    card's own bucket counts - not just the total `_diff_targets_sql_for`
+    reproduces on the zero card, where there is no bucket table to match."""
+    lit_a, lit_b = derivations._sql_literal(snap_a), derivations._sql_literal(snap_b)
+    return (
+        "SELECT CASE "
+        "WHEN a.liveness <> 'HTTP_OK' OR b.liveness <> 'HTTP_OK' THEN 'PROBE_DID_NOT_LAND' "
+        "WHEN NOT EXISTS (SELECT 1 FROM captures pa JOIN captures pb ON pa.path = pb.path "
+        f"WHERE pa.target_id = a.target_id AND pa.snapshot = {lit_a} "
+        "AND pa.layer_reached = 'http' AND pa.path IS NOT NULL "
+        f"AND pb.target_id = b.target_id AND pb.snapshot = {lit_b} "
+        "AND pb.layer_reached = 'http' AND pb.path IS NOT NULL) THEN 'NO_SHARED_PATH' "
+        "ELSE 'CHANGED_COMPARABLE' END AS bucket, count(*) AS targets "
+        "FROM state a JOIN state b ON a.target_id = b.target_id "
+        f"WHERE a.snapshot = {lit_a} AND b.snapshot = {lit_b} AND a.mcp_state <> b.mcp_state "
+        "GROUP BY bucket"
+    )
 
 
 def _http_paths_for_targets(conn, snapshot, target_ids, cache):
@@ -189,7 +225,7 @@ def _zero_diff_card_html(snap_a, snap_b):
         "zero — a missing row here would read as \"never compared\", not "
         f'"compared, found unchanged."</p><div class="caveat">{reason}</div>'
         "<details><summary>show the query</summary><pre>"
-        f"{_e(DIFF_TARGETS_SQL)}</pre></details>"
+        f"{_e(_diff_targets_sql_for(snap_a, snap_b))}</pre></details>"
     )
 
 
@@ -239,7 +275,7 @@ def render_diff_card_html(conn, snap_a, snap_b, commit_a=None, commit_b=None, pa
         "<em>lands</em> at all), or the world — this layer cannot tell which. Ungated, "
         "this table would publish measurement artefacts as findings.</div>"
         "<details><summary>show the query</summary><pre>"
-        f"{_e(DIFF_TARGETS_SQL)}</pre></details>"
+        f"{_e(_diff_bucket_sql_for(snap_a, snap_b))}</pre></details>"
     )
 
 
