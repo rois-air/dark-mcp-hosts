@@ -46,6 +46,39 @@ class NoThrottle:
         return False
 
 
+class SlowClient:
+    """Like FakeClient, but yields to the event loop before answering - so two
+    lookups racing for the same domain actually interleave instead of one
+    running start-to-finish before the other is scheduled at all."""
+
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = []
+
+    async def get(self, url, headers=None):
+        self.calls.append(url)
+        await asyncio.sleep(0)
+        return self._responses.pop(0)
+
+
+class GatedClient:
+    """get() for `gated_url` blocks on an asyncio.Event until released, so a
+    test can prove a concurrent request for a DIFFERENT domain was issued
+    while the gated one is still waiting."""
+
+    def __init__(self, gated_url, gate, responses):
+        self.gated_url = gated_url
+        self.gate = gate
+        self._responses = dict(responses)
+        self.calls = []
+
+    async def get(self, url, headers=None):
+        self.calls.append(url)
+        if url == self.gated_url:
+            await self.gate.wait()
+        return self._responses[url]
+
+
 def _lookup(domain, responses, bootstrap=BOOTSTRAP):
     client = FakeClient(responses)
 
@@ -473,3 +506,101 @@ def test_a_previous_runs_cached_status_carries_no_lifecycle():
 
     assert asyncio.run(_run()) == rdap.REGISTERED
     assert rdap.lifecycle(details) is None
+
+
+# ---------------------------------------------------------------------------
+# T29: two concurrent lookups for the same domain must not race to the
+# registry and record two different answers. cache.get()/cache.put() straddle
+# an await, so a naive check-then-act lets both coroutines see a miss.
+# ---------------------------------------------------------------------------
+
+def test_concurrent_lookups_for_the_same_domain_share_one_request():
+    from darkhosts.rdap_cache import RdapCache
+
+    cache = RdapCache(path="/nonexistent/never-written.json")
+    client = SlowClient([FakeResponse(404)])  # only ONE answer available
+
+    async def _run():
+        return await asyncio.gather(
+            rdap.lookup("race.com", client, CONTACT, bootstrap=BOOTSTRAP,
+                       bucket=NoThrottle(), cache=cache),
+            rdap.lookup("race.com", client, CONTACT, bootstrap=BOOTSTRAP,
+                       bucket=NoThrottle(), cache=cache),
+        )
+
+    first, second = asyncio.run(_run())
+
+    assert first == second == rdap.UNREGISTERED
+    assert len(client.calls) == 1
+
+
+def test_concurrent_lookups_for_different_domains_do_not_block_each_other():
+    from darkhosts.rdap_cache import RdapCache
+
+    cache = RdapCache(path="/nonexistent/never-written.json")
+    a_url = "https://rdap.example-registry.test/domain/a.com"
+    b_url = "https://rdap.example-registry.test/domain/b.com"
+    gate = asyncio.Event()
+    client = GatedClient(a_url, gate, {
+        a_url: FakeResponse(404),
+        b_url: FakeResponse(200, {"handle": "B"}),
+    })
+
+    async def _run():
+        task_a = asyncio.ensure_future(rdap.lookup(
+            "a.com", client, CONTACT, bootstrap=BOOTSTRAP, bucket=NoThrottle(),
+            cache=cache))
+        await asyncio.sleep(0)  # let a.com's request start and block on the gate
+        assert client.calls == [a_url]
+
+        result_b = await rdap.lookup(
+            "b.com", client, CONTACT, bootstrap=BOOTSTRAP, bucket=NoThrottle(),
+            cache=cache)
+        assert client.calls == [a_url, b_url]  # b.com was never held up by a.com
+
+        gate.set()
+        result_a = await task_a
+        return result_a, result_b
+
+    result_a, result_b = asyncio.run(_run())
+
+    assert result_a == rdap.UNREGISTERED
+    assert result_b == rdap.REGISTERED
+
+
+def test_an_in_flight_lookup_that_raises_does_not_poison_the_domain():
+    from darkhosts.rdap_cache import RdapCache
+
+    cache = RdapCache(path="/nonexistent/never-written.json")
+
+    async def _run():
+        with pytest.raises(ValueError):
+            # An invalid contact raises INSIDE the locked section (headers are
+            # built there), which must not leave the domain's lock held.
+            await rdap.lookup("example.com", FakeClient([]), "not-an-email",
+                              bootstrap=BOOTSTRAP, bucket=NoThrottle(), cache=cache)
+        return await rdap.lookup(
+            "example.com", FakeClient([FakeResponse(404)]), CONTACT,
+            bootstrap=BOOTSTRAP, bucket=NoThrottle(), cache=cache)
+
+    assert asyncio.run(_run()) == rdap.UNREGISTERED
+
+
+def test_dark_name_max_age_zero_still_ignores_a_previous_runs_cache_entry_under_the_lock():
+    """The concurrency fix must not reopen the max_age_days=0 hole it sits next
+    to: a stale REGISTERED entry from a previous run must still be re-asked for
+    a DNS-dark name, lock or no lock."""
+    from darkhosts.rdap_cache import RdapCache
+
+    cache = RdapCache(path="/nonexistent/never-written.json")
+    cache.entries["stale.com"] = {
+        "status": rdap.REGISTERED,
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+    client = FakeClient([FakeResponse(404)])
+
+    async def _run():
+        return await rdap.lookup("stale.com", client, CONTACT, bootstrap=BOOTSTRAP,
+                                 bucket=NoThrottle(), cache=cache, max_age_days=0)
+
+    assert asyncio.run(_run()) == rdap.UNREGISTERED
+    assert client.calls == ["https://rdap.example-registry.test/domain/stale.com"]

@@ -256,7 +256,32 @@ async def lookup(registrable_domain, client, contact, bootstrap=None, bucket=Non
                 # Only this process's lookups carry detail - see RdapCache.details.
                 details.update(cache.details_for(registrable_domain))
             return hit
+        # A cache miss is a promise to go ask, and asking crosses an await
+        # point - so two coroutines can both see this miss before either one
+        # has recorded an answer. Serialise on a per-domain lock (unrelated
+        # domains are unaffected) and re-check the cache once inside it: the
+        # coroutine that loses the race for the lock finds the winner's
+        # answer already there and never touches the network.
+        async with cache.lock_for(registrable_domain):
+            hit = cache.get(registrable_domain, max_age_days)
+            if hit is not None:
+                if details is not None:
+                    details.update(cache.details_for(registrable_domain))
+                return hit
+            return await _ask_registry(registrable_domain, client, contact,
+                                       bootstrap, bucket, resolver, throttle,
+                                       cache, details)
 
+    return await _ask_registry(registrable_domain, client, contact, bootstrap,
+                               bucket, resolver, throttle, cache, details)
+
+
+async def _ask_registry(registrable_domain, client, contact, bootstrap, bucket,
+                        resolver, throttle, cache, details):
+    """The actual RDAP/DNS round-trip for `lookup()`, run under the caller's
+    per-domain lock when a cache is in play. Split out so that lock scope is
+    obvious at the lookup() call site rather than buried mid-function.
+    """
     bucket = bucket or TokenBucket(config.HTTP_RATE_LIMIT)
     headers = {"User-Agent": config.user_agent_for(contact)}
 

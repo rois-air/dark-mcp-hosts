@@ -21,6 +21,7 @@ more than the request saves.
 ponytail: one json file, rewritten whole on save. 22k entries is ~2 MB. Move
 to sqlite if it ever stops fitting in memory comfortably.
 """
+import asyncio
 import datetime
 import json
 import os
@@ -56,6 +57,14 @@ class RdapCache:
         self.details = {}
         self.hits = 0
         self.misses = 0
+        # domain -> asyncio.Lock, created lazily. get()/put() are a
+        # check-then-act pair straddling a network round-trip, so two
+        # coroutines asking about the same domain concurrently can both see a
+        # cache miss and both go to the registry. Serialising onto a
+        # per-domain lock fixes that without touching unrelated domains -
+        # dict access here has no await point, so no race can create two
+        # locks for one domain.
+        self._locks = {}
         if os.path.exists(self.path):
             try:
                 self.entries = json.load(open(self.path))
@@ -99,6 +108,20 @@ class RdapCache:
         (a test fixture, a migration) still reads as a previous run's answer.
         """
         self.fresh.add(domain)
+
+    def lock_for(self, domain):
+        """An asyncio.Lock scoped to `domain`, reused for the life of this
+        cache instance. A second lookup() for the same domain awaits this
+        instead of racing to the registry; a lookup() for a different domain
+        gets its own lock and is never held up by this one. Released
+        automatically (via `async with`) even if the caller raises, so a
+        failed lookup never leaves the domain permanently blocked.
+        """
+        lock = self._locks.get(domain)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[domain] = lock
+        return lock
 
     def checked_at(self, domain):
         e = self.entries.get(domain)

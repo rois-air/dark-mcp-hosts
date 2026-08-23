@@ -3250,3 +3250,66 @@ test_detection_only.py's outbound-primitive confinement still holds:
 _stub_lookup calls only rdap.lookup, no new client.get/httpx construction.
 No forbidden resource-acquiring verb, no scratchpad/tmp file copied into the
 repo. prd.json T28 passes set to true.
+
+## T29 - RDAP: two concurrent lookups for the same domain race and record two different answers
+
+### What was implemented
+`RdapCache.get()`/`put()` straddle an `await` (the actual registry round-trip),
+so two coroutines asking about the same registrable domain concurrently could
+both observe a cache miss before either recorded an answer, each issue its own
+request, and each keep its own status - the exact shape measured in production
+(`mail.coriafrican.com` REGISTERED on one row, INCONCLUSIVE on another, same
+run). Fixed with an in-flight guard, not a bigger cache:
+
+- `RdapCache.lock_for(domain)` (`darkhosts/rdap_cache.py`): returns an
+  `asyncio.Lock` scoped to `domain`, created lazily and cached in a new
+  `self._locks` dict for the life of the `RdapCache` instance. Dict
+  `get`/lazy-`Lock()`/store happens with no `await` in between, so no race can
+  create two locks for the same domain even though asyncio is
+  single-threaded-cooperative, not single-instruction-atomic in general.
+- `rdap.lookup()` (`darkhosts/rdap.py`): after the initial cache-miss check,
+  acquires `cache.lock_for(registrable_domain)` and re-checks the cache ONCE
+  more inside the lock before doing any network work. The coroutine that loses
+  the race for the lock finds the winner's answer already written and returns
+  it without touching the network. The actual RDAP/DNS round-trip (bootstrap
+  fetch, TLD lookup, DNS fallback, the `/domain/<name>` GET, `_done()`) was
+  extracted unchanged into a new `_ask_registry()` helper so the lock scope
+  reads clearly at the `lookup()` call site instead of being buried mid-
+  function. When `cache is None` the lock is skipped entirely (no behaviour
+  change for callers that don't use the cache).
+- `asyncio.Lock`'s `async with` releases on exception as well as normal return,
+  so a lookup that raises (e.g. `config.user_agent_for` rejecting a bad
+  contact) never leaves the domain permanently blocked - the next caller for
+  that domain proceeds normally. No new poison-entry bookkeeping was needed;
+  this fell out of using a context manager instead of manual acquire/release.
+- The pre-existing `max_age_days=0` dark-name rule and the `fresh`/`details`
+  in-process dedupe were not touched - they sit entirely inside `cache.get()`,
+  which the lock wraps around, not inside.
+
+### Files changed
+Modified: darkhosts/rdap_cache.py (added `_locks` dict + `lock_for()`),
+darkhosts/rdap.py (`lookup()` gained the lock-and-recheck section, network
+logic extracted to `_ask_registry()`), tests/test_rdap.py (added `SlowClient`
+and `GatedClient` fakes that yield/gate on real `await` points so concurrent
+coroutines actually interleave, plus four new tests).
+
+### Learnings
+- `FakeClient`/`FakeResponse` from the existing test suite never actually
+  suspend the event loop (no real `await` inside `get()`), so `asyncio.gather`
+  over two lookups using them runs one to completion before the other starts -
+  useless for reproducing a check-then-act race. Needed `SlowClient`
+  (`await asyncio.sleep(0)` before answering, a same-tick yield, not a real
+  delay) to force two coroutines racing for the same domain to actually
+  interleave, and `GatedClient` (blocks on an `asyncio.Event` for one URL only)
+  to prove a concurrent lookup for a DIFFERENT domain is never held up.
+- Verified the new tests actually catch the bug, not just exercise the fix: ran
+  `test_concurrent_lookups_for_the_same_domain_share_one_request` against a
+  `RdapCache` subclass whose `lock_for()` returns a no-op context manager
+  (simulating the pre-fix code). Result: `['UNREGISTERED', 'INCONCLUSIVE']` for
+  the SAME domain in the SAME run and 2 client calls instead of 1 - exactly the
+  measured production symptom - confirming the test would have failed before
+  this fix and does not pass by coincidence.
+- `python -m pytest -q -W error::RuntimeWarning`: 475 passed (was 471), 4
+  skipped, ~10.4s, fully offline. No new skips or warnings introduced.
+
+READY_FOR_VERIFICATION: T29
