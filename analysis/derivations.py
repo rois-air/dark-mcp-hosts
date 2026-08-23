@@ -192,27 +192,22 @@ def residue_path_count_distribution(conn):
     says the prober's lane width CAN change between code commits. This
     query measures it fresh from `captures` every render instead.
 
-    `high_targets` is re-derived here (not passed in) via the same
-    raw_evidence/classified shape `evidence_tier_by_target` uses, so this
-    function is independently queryable via D05/`sql.py` on its own - one
-    row per target_id, joined to `target_path_probe_counts` (inventory.py's own
+    D84: `high_targets` used to be re-derived here via its own
+    `inventory i, json_each(i.sources)` fan-out over all NOT_MCP_UNVERIFIED
+    targets - a second, near-identical pass over the exact rows
+    `evidence_tier_per_target` (derive.py's materialised winning-tier-per-target
+    table, built once at load time) already covers, measured at ~0.6s on top
+    of `evidence_tier_by_target`'s own ~1.2s read of the same underlying fan-out
+    the table replaced. Reading `tier_rank = 3` off that table instead keeps
+    this function independently queryable via D05/`sql.py` on its own - one row
+    per target_id, joined to `target_path_probe_counts` (inventory.py's own
     materialised per-target distinct-path count, built once at load time)
     by that target's OWN winning (target_id, snapshot) pair from
     `inventory` - never `captures` itself, which D18/D34's guard forbids
     any funnel.py render-path statement from scanning directly."""
-    query = f"""
-WITH raw_evidence AS (
-    SELECT i.target_id AS target_id,
-           json_extract(s.value,'$.evidence') AS evidence
-    FROM inventory i, json_each(i.sources) s
-    WHERE i.mcp_state = 'NOT_MCP_UNVERIFIED'
-),
-classified AS (
-    SELECT target_id, {_TIER_RANK_CASE_SQL} AS tier_rank
-    FROM raw_evidence
-),
-high_targets AS (
-    SELECT target_id FROM classified GROUP BY target_id HAVING max(tier_rank) = 3
+    query = """
+WITH high_targets AS (
+    SELECT target_id FROM evidence_tier_per_target WHERE tier_rank = 3
 ),
 path_counts AS (
     SELECT h.target_id AS target_id,
