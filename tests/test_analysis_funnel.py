@@ -26,6 +26,7 @@ FIXTURE_D22 = os.path.join(HERE, "fixtures", "analysis_snapshot_d22_extra")
 FIXTURE_RUN1 = os.path.join(HERE, "fixtures", "analysis_snapshot_3")
 FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 FIXTURE_D76_OPEN_DEFINITION = os.path.join(HERE, "fixtures", "analysis_snapshot_d76_open_definition")
+FIXTURE_D106_PAAS_SOURCES = os.path.join(HERE, "fixtures", "analysis_snapshot_d106_paas_sources")
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
 
 
@@ -855,20 +856,63 @@ def test_findings_cards_sql_reproduces_their_rendered_rows_via_d05(conn, db_path
 
 
 def test_paas_zone_which_sources_followup_is_seeded_with_a_query_that_names_them(conn, db_path):
-    # D82 audit: the paas-zone card's "Which {sources/registries/the X arm}
-    # listed ..." followup shares `card.sql` (paas_zone_by_watchlist), which
-    # already carries `seen_by` - the column that names whichever arm(s)
-    # actually saw the top zone. Unlike the two D82 defects found on the
-    # runs screen (a card sharing its OWN sql that had no matching column at
-    # all), this one already answers itself; this test pins that down as a
-    # passing case rather than a silent assumption.
+    # D82 audit, corrected by D106: the paas-zone card's "Which
+    # {sources/registries/the X arm} listed ..." followup used to share
+    # `card.sql` (paas_zone_by_watchlist), which only carries `seen_by` - one
+    # composed ARM label per zone (e.g. "registry + censys_web" on this
+    # fixture's own top zone), never an individual source. D82 pinned that
+    # down as a passing case because `seen_by` is A column with "source" in
+    # its name, not because it actually answers a question about individual
+    # sources - D106 found the real bug that pattern was hiding. Now seeded
+    # with `_paas_zone_open_source_breakdown_sql`, which fans out each open
+    # host's own `sources` list instead.
     body = funnel.render_body(conn)
     match = re.search(r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which [^<]* listed', body)
     assert match, "the paas-zone 'which ... listed' followup link is missing"
     from urllib.parse import unquote_plus
     seeded_sql = unquote_plus(match.group(1))
     result = sql.run_sql(seeded_sql, db_path=db_path)
-    assert "seen_by" in result.columns
+    assert "source" in result.columns
+    assert "seen_by" not in result.columns
+
+
+def test_paas_zone_source_followup_names_the_actual_registries_not_one_arm_label(tmp_path):
+    # D106: on the real census, workers.dev's 211 open hosts are seeded by
+    # SIX distinct registry:* sources, but `seen_by` collapses all of them
+    # into the single label "registry only" - the followup asked "Which
+    # registries listed the 211 open workers.dev servers?" and was seeded
+    # with a query whose only source-shaped column could return exactly one
+    # value, no matter how many registries actually contributed. This
+    # fixture reproduces the shape at minimum scale: one watchlist zone, two
+    # open hosts, two distinct registry sources sharing the one arm label the
+    # old SQL was stuck reporting. VERIFY AGAINST THE RENDERED BYTES: curl
+    # the live /funnel route and execute the followup's own seeded SQL
+    # through the real read-only path (D05), never render_body() in-process.
+    db_path = str(tmp_path / "d106.sqlite")
+    load.load_snapshot(FIXTURE_D106_PAAS_SOURCES, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    match = re.search(
+        r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which (registries|sources) listed the '
+        r"(\d+) open ([\w.]+) servers\?",
+        body,
+    )
+    assert match, "the paas-zone 'which registries/sources listed' followup link is missing"
+    from urllib.parse import unquote_plus
+    seeded_sql = unquote_plus(match.group(1))
+    top_open = int(match.group(3))
+    assert top_open == 2
+
+    result = sql.run_sql(seeded_sql, db_path=db_path)
+    assert "seen_by" not in result.columns
+    assert len(result.rows) == top_open == 2
+    assert {row[0] for row in result.rows} == {"registry:official", "registry:pulsemcp"}
 
 
 def test_paas_zone_headline_query_is_also_in_the_card_details_and_reproduces_via_d05(conn, db_path):

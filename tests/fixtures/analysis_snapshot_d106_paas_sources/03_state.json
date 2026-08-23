@@ -1,0 +1,44 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D106 fixture row"
+    },
+    "framework": null,
+    "host": "d106a.workers.dev",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "d106a.workers.dev:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "D106 fixture row"
+    },
+    "framework": null,
+    "host": "d106b.workers.dev",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "d106b.workers.dev:443"
+  }
+]

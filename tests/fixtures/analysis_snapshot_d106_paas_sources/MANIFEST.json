@@ -1,0 +1,24 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D106 paas-zone multi-source snapshot",
+  "seed": {
+    "source_counts": {
+      "registry:official": 1,
+      "registry:pulsemcp": 1
+    },
+    "sources": [
+      "registry:official",
+      "registry:pulsemcp"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_d106_paas_sources",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-23",
+  "why": "D106 regression fixture - one PaaS watchlist zone whose open hosts came from two distinct registry sources sharing one arm label, so the 'which registries listed the open servers' followup can be checked against a real multi-source answer."
+}

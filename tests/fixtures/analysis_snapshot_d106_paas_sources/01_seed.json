@@ -1,0 +1,40 @@
+[
+  {
+    "aliases": [],
+    "authority": "d106a.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: official",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:official"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d106a.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "d106b.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry survey: pulsemcp",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:pulsemcp"
+      }
+    ],
+    "ssl": null,
+    "target_id": "d106b.workers.dev:443"
+  }
+]

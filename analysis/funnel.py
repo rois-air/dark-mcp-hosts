@@ -1210,6 +1210,30 @@ def _paas_followup_source_phrase(seen_by):
     return "sources"
 
 
+def _paas_zone_open_source_breakdown_sql(zone):
+    """D106: the paas-zone card's "Which registries/sources listed the N open
+    {zone} servers?" followup used to share `card.sql`
+    (`derivations.paas_zone_by_watchlist`), whose only source-shaped column is
+    `seen_by` - one composed arm label per zone (e.g. "registry only"), not
+    the individual registries the question names. On the real census
+    workers.dev's `seen_by` is 'registry only' while the registry arm alone
+    fans out to six distinct `registry:*` sources.
+
+    Scoped to the SAME population `top_open` counts (`access='OPEN'` hosts in
+    this one watchlist zone, over `inventory_derived` - D76/D96), fanned out
+    over each host's own `sources` list exactly like D105's per-run source
+    breakdown, so re-running this SQL answers the question it's seeded onto
+    instead of restating the arm-level label the card already prints."""
+    lit_zone = derivations._sql_literal(zone)
+    return (
+        "SELECT json_extract(s.value,'$.source') AS source, "
+        "count(DISTINCT i.host) AS hosts "
+        "FROM inventory_derived i, json_each(i.sources) s "
+        f"WHERE i.paas_zone = {lit_zone} AND i.access = 'OPEN' "
+        "GROUP BY source ORDER BY hosts DESC"
+    )
+
+
 def _paas_zone_card_html(conn):
     card = derivations.paas_zone_by_watchlist(conn)
     watchlist_total = derivations.paas_zone_watchlist_mcp_present_total(conn)
@@ -1274,7 +1298,17 @@ def _paas_zone_card_html(conn):
     followups = []
     if top_zone and top_open:
         source_phrase = _paas_followup_source_phrase(top_seen_by)
-        followups.append(f"Which {source_phrase} listed the {top_open:,} open {top_zone} servers?")
+        question = f"Which {source_phrase} listed the {top_open:,} open {top_zone} servers?"
+        if source_phrase in ("registries", "sources"):
+            # D106: `source_phrase` names PLURAL INDIVIDUALS here (a real
+            # registry, or an unnamed one of several arms) - `seen_by` on
+            # `card.sql` (the default followup seed) is one composed arm
+            # label, never an individual, so it cannot answer this question
+            # even in principle. The single-arm case ("the web arm") names
+            # one arm outright and needs no per-source fan-out.
+            followups.append((question, _paas_zone_open_source_breakdown_sql(top_zone)))
+        else:
+            followups.append(question)
     else:
         followups.append(f"Which zones account for most of the {open_total:,} open servers seen here?")
     zero_zone = next((row[0] for row in card.rows if row[1] == 0), None)
