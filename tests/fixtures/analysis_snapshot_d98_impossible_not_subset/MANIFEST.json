@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: D98 impossible-not-subset synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "shodan": 4
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 4
+  },
+  "snapshot": "analysis_snapshot_d98_impossible_not_subset",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-23",
+  "why": "Synthetic fixture for D98 - impossible_handshake_marked_dark must be a host-grain SUBSET of disagreement; a multi-port host whose second port agrees dark on both fields must not leak into the impossible bucket off its first port alone."
+}

@@ -401,6 +401,111 @@ def test_dark_field_disagreement_only_reads_a_hosts_own_entry(d22_conn):
     assert row[0] == '[{"host": "field-only-dark.example", "reason": "DANGLING_CNAME"}]'
 
 
+# --- D98: impossible_handshake_marked_dark must be a SUBSET of disagreement ----
+
+FIXTURE_D98 = os.path.join(HERE, "fixtures", "analysis_snapshot_d98_impossible_not_subset")
+
+
+@pytest.fixture
+def d98_db_path(tmp_path):
+    path = str(tmp_path / "d98.sqlite")
+    load.load_snapshot(FIXTURE_D98, path)
+    conn = sqlite3.connect(path)
+    try:
+        inventory.ensure_views(conn)
+        derive.ensure_view(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    return path
+
+
+@pytest.fixture
+def d98_conn(d98_db_path):
+    c = sqlite3.connect(d98_db_path)
+    yield c
+    c.close()
+
+
+def _dark_field_disagreement_host_sets(conn):
+    """Host sets, not counts - so containment is checked as a SET RELATION
+    against the live DB rather than comparing two totals (a future one-sided
+    grain change could shift both totals by the same amount and still pass
+    an equality check)."""
+    per_host = """
+WITH per_host AS (
+    SELECT
+        host, liveness, mcp_state,
+        resolution_status IN ('NO_DNS', 'DANGLING_CNAME') AS by_resolution_status,
+        EXISTS (
+            SELECT 1 FROM json_each(dark_hosts) je
+            WHERE CASE WHEN json_valid(je.value) THEN
+                json_extract(je.value, '$.host') = inventory.host
+                AND json_extract(je.value, '$.reason') IN ('NO_DNS', 'DANGLING_CNAME')
+                ELSE 0 END
+        ) AS by_host_dark_reason
+    FROM inventory
+),
+host_agg AS (
+    SELECT host, max(by_resolution_status) AS status_any, max(by_host_dark_reason) AS field_any
+    FROM per_host GROUP BY host
+)
+"""
+    disagreeing = {
+        row[0]
+        for row in conn.execute(
+            per_host + "SELECT host FROM host_agg WHERE status_any != field_any"
+        )
+    }
+    impossible = {
+        row[0]
+        for row in conn.execute(
+            per_host
+            + "SELECT DISTINCT host FROM per_host WHERE by_host_dark_reason AND "
+            "NOT by_resolution_status AND liveness = 'HTTP_OK' AND "
+            "mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED') AND "
+            "host IN (SELECT host FROM host_agg WHERE status_any != field_any)"
+        )
+    }
+    return disagreeing, impossible
+
+
+def test_impossible_bucket_reproduces_the_defect_on_the_raw_row_grain(d98_conn):
+    # AC precondition: on the RAW row-grain predicate (pre-D98), the fixture
+    # must actually put a host outside the host-grain disagreement set into
+    # the impossible bucket - else this fixture would pass vacuously.
+    disagreeing, _ = _dark_field_disagreement_host_sets(d98_conn)
+    raw_impossible_hosts = {
+        row[0]
+        for row in d98_conn.execute(
+            "SELECT DISTINCT host FROM inventory WHERE liveness = 'HTTP_OK' "
+            "AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED')"
+        )
+    }
+    assert "shadowed-impossible.example" in raw_impossible_hosts
+    assert "shadowed-impossible.example" not in disagreeing, (
+        "fixture's shadowed host must agree at the host grain (dark on both "
+        "fields via its second port), or the gap this test guards cannot "
+        "reproduce"
+    )
+
+
+def test_impossible_bucket_is_a_subset_of_disagreement(d98_conn):
+    card = derivations.dark_field_disagreement(d98_conn)
+    by_field = {row[0]: row[1] for row in card.rows}
+    # shadowed-impossible.example is impossible on its :443 row alone but
+    # AGREES at the host grain (its :8443 row is dark under both fields) -
+    # it must be excluded from the impossible bucket, not just undercounted.
+    assert by_field["disagreement"] == 2
+    assert by_field["impossible_handshake_marked_dark"] == 1
+
+    disagreeing, impossible = _dark_field_disagreement_host_sets(d98_conn)
+    assert "shadowed-impossible.example" not in impossible
+    assert impossible <= disagreeing
+    assert impossible == {"impossible-handshake.example"}
+    assert disagreeing == {"status-only-dark.example", "impossible-handshake.example"}
+
+
 # --- rdap_coverage_from_verdicts (D47: host-grain rollup undercounted) ---------
 
 FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")

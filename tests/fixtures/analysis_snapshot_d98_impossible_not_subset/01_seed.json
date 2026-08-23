@@ -1,0 +1,78 @@
+[
+  {
+    "aliases": [],
+    "authority": "status-only-dark.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "status-only-dark.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "impossible-handshake.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "impossible-handshake.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "shadowed-impossible.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "shadowed-impossible.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "shadowed-impossible.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 8443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "shadowed-impossible.example:8443"
+  }
+]

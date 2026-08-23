@@ -1697,3 +1697,103 @@ def test_paas_zone_caveat_scopes_never_looked_to_probed_zero_rows_over_http(tmp_
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- D98: "of those [disagreeing], N are impossible" must be a true subset --
+
+FIXTURE_D98 = os.path.join(HERE, "fixtures", "analysis_snapshot_d98_impossible_not_subset")
+
+
+def _dark_caveat_host_sets_over_http(db_path):
+    """Same host-set query the derivation runs, executed independently
+    against the LIVE db behind the running server - so containment is
+    checked against the database the server is actually reading, not
+    against a hardcoded pair of literals."""
+    conn = sqlite3.connect(db_path)
+    try:
+        per_host = """
+WITH per_host AS (
+    SELECT
+        host, liveness, mcp_state,
+        resolution_status IN ('NO_DNS', 'DANGLING_CNAME') AS by_resolution_status,
+        EXISTS (
+            SELECT 1 FROM json_each(dark_hosts) je
+            WHERE CASE WHEN json_valid(je.value) THEN
+                json_extract(je.value, '$.host') = inventory.host
+                AND json_extract(je.value, '$.reason') IN ('NO_DNS', 'DANGLING_CNAME')
+                ELSE 0 END
+        ) AS by_host_dark_reason
+    FROM inventory
+),
+host_agg AS (
+    SELECT host, max(by_resolution_status) AS status_any, max(by_host_dark_reason) AS field_any
+    FROM per_host GROUP BY host
+)
+"""
+        disagreeing = {
+            row[0]
+            for row in conn.execute(per_host + "SELECT host FROM host_agg WHERE status_any != field_any")
+        }
+        impossible = {
+            row[0]
+            for row in conn.execute(
+                per_host + "SELECT DISTINCT host FROM per_host WHERE by_host_dark_reason AND "
+                "NOT by_resolution_status AND liveness = 'HTTP_OK' AND "
+                "mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED') AND "
+                "host IN (SELECT host FROM host_agg WHERE status_any != field_any)"
+            )
+        }
+        return disagreeing, impossible
+    finally:
+        conn.close()
+
+
+def test_dark_disagreement_caveat_impossible_count_is_a_true_subset_over_http(tmp_path):
+    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route, pull the
+    # two numbers the caveat prints ("disagree on N hostnames, and of those, M
+    # are impossible"), and check M<=N is backed by an ACTUAL SET CONTAINMENT
+    # against the live db - not just two totals that happen to satisfy <=.
+    # shadowed-impossible.example is impossible on its :443 row alone but
+    # agrees at the host grain via its :8443 row - it must not inflate M past
+    # what N's own host set actually contains.
+    db_path = str(tmp_path / "d98_http.sqlite")
+    load.load_snapshot(FIXTURE_D98, db_path)
+
+    disagreeing, impossible = _dark_caveat_host_sets_over_http(db_path)
+    # AC precondition: the fixture must express the exact gap D98 fixes -
+    # fail loudly here rather than passing vacuously on a fixture that never
+    # separated the two buckets.
+    assert "shadowed-impossible.example" in {
+        row[0]
+        for row in sqlite3.connect(db_path).execute(
+            "SELECT DISTINCT host FROM inventory WHERE liveness = 'HTTP_OK' "
+            "AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED')"
+        )
+    }
+    assert "shadowed-impossible.example" not in disagreeing
+    assert impossible <= disagreeing
+    assert impossible == {"impossible-handshake.example"}
+    assert disagreeing == {"status-only-dark.example", "impossible-handshake.example"}
+
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+        stripped = re.sub(r"<style>.*?</style>", "", body, flags=re.DOTALL)
+
+        match = re.search(
+            r"disagree on <b>(\d+) hostnames</b>, and of those, <b>(\d+) are "
+            r"impossible</b>",
+            stripped,
+        )
+        assert match, "disagreement caveat sentence not found in rendered /funnel"
+        disagree_n, impossible_n = int(match.group(1)), int(match.group(2))
+
+        # the rendered numbers must equal the containment check's own set sizes -
+        # this is what makes M<=N a fact about THIS page's own db, not a
+        # coincidence of two independently-computed totals.
+        assert (disagree_n, impossible_n) == (len(disagreeing), len(impossible))
+        assert impossible_n <= disagree_n
+    finally:
+        srv.shutdown()
+        srv.server_close()

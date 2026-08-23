@@ -578,7 +578,20 @@ def dark_field_disagreement(conn):
     boolean per host FIRST, and disagreement compares those - the same grain
     the two totals above it use, so the three counts can be added at all
     (see `tests/fixtures/analysis_snapshot_d52_grain`, where a row-grain
-    comparison overcounts disagreement by exactly the one multi-port host)."""
+    comparison overcounts disagreement by exactly the one multi-port host).
+
+    D98: the caveat this feeds says "of those [the disagreement set], N are
+    impossible", asserting `impossible_handshake_marked_dark` is a SUBSET of
+    `disagreement`. It wasn't: this bucket stayed on the raw per-(host,port)
+    predicate while `disagreement` moved to the host_agg grain, so a
+    multi-port host with one impossible port and a SECOND port agreeing dark
+    (host_agg: status_any == field_any == 1, both true) is host-grain
+    AGREEING - excluded from `disagreement` - yet still counted here off its
+    one impossible row. Filtered to `host IN (host_agg WHERE status_any !=
+    field_any)` so the bucket can only ever contain hosts `disagreement`
+    already contains - a future one-sided grain change breaks this
+    containment loudly instead of silently reintroducing the gap (see
+    `tests/fixtures/analysis_snapshot_d98_impossible_not_subset`)."""
     query = """
 WITH per_host AS (
     SELECT
@@ -611,6 +624,7 @@ SELECT 'impossible_handshake_marked_dark', count(DISTINCT host), count(*)
 FROM per_host
 WHERE by_host_dark_reason AND NOT by_resolution_status
   AND liveness = 'HTTP_OK' AND mcp_state IN ('MCP_OPEN', 'MCP_AUTH_PROTECTED')
+  AND host IN (SELECT host FROM host_agg WHERE status_any != field_any)
 """.strip()
     columns, rows = _run(conn, query)
     return Card(columns, rows, query)
