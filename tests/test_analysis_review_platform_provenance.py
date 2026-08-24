@@ -122,6 +122,27 @@ def test_platform_row_reads_the_run_associated_database_not_the_package_copy(tmp
     assert os.path.join(run_dir, "platforms.json") in block
 
 
+def test_platform_row_body_fingerprint_not_matched_when_absent_from_body(tmp_path):
+    # F17 AC1: the test above only ever exercises a body that DOES contain
+    # the fingerprint, so an inverted match/no-match verdict would stay
+    # green. This is the distinguishable negative case.
+    run_fingerprint = "RUN-ASSOCIATED-FINGERPRINT-MARKER"
+    run_dir = _build_run(
+        tmp_path,
+        captures=[_capture("/mcp", body_snippet="...completely unrelated body...")],
+        verdicts=[_verdict_row()],
+        run_platforms_db=[{"platform": _PLATFORM, "zone": "azurewebsites.net",
+                            "body_fingerprint": run_fingerprint,
+                            "confirmation": "body_fingerprint"}],
+    )
+
+    body = review.render_target_panel(run_dir, _TARGET, _HOST)
+    block = _extract_stage_block(body, "Takeover judge")
+
+    assert f"{run_fingerprint} - not matched" in block
+    assert f"{run_fingerprint} - matched" not in block
+
+
 def test_platform_row_provenance_states_path_and_hash(tmp_path):
     run_dir = _build_run(
         tmp_path,

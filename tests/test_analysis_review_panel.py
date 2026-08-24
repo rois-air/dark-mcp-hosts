@@ -193,6 +193,30 @@ def test_platform_fields_come_from_the_injected_platforms_db(tmp_path):
     assert "host_shape_exception" in block
 
 
+def test_platform_fields_body_fingerprint_not_matched_when_absent_from_body(tmp_path):
+    # F17 AC1: the "matched" assertion above only ever exercises a body that
+    # DOES contain the fingerprint, so an inverted match/no-match verdict
+    # would stay green. This is the distinguishable negative case: a body
+    # that does NOT contain the fingerprint must render "not matched".
+    fixture_platform = {
+        "platform": "Azure App Service",
+        "zone": "azurewebsites.net",
+        "confirmation": "body_fingerprint",
+        "body_fingerprint": "Error 404 - Web app not found",
+    }
+    run_dir = _build_run(
+        tmp_path,
+        captures=[_capture("/mcp", body_snippet="...completely unrelated body...")],
+        verdicts=[_verdict_row(platform="Azure App Service")],
+    )
+
+    body = review.render_target_panel(run_dir, _TARGET, _HOST, platforms_db=[fixture_platform])
+    block = _extract_stage_block(body, "Takeover judge")
+
+    assert "Error 404 - Web app not found - not matched" in block
+    assert "Error 404 - Web app not found - matched" not in block
+
+
 def test_platform_row_absent_when_no_entry_in_the_injected_db_matches(tmp_path):
     run_dir = _build_run(tmp_path, verdicts=[_verdict_row(platform="Nonexistent Platform")])
     body = review.render_target_panel(run_dir, _TARGET, _HOST, platforms_db=[])
