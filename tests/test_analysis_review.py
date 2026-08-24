@@ -135,9 +135,11 @@ def test_review_route_over_http_shows_both_queue_totals_with_grain(tmp_path):
         srv.server_close()
 
     body = _strip_style(body)
-    # Both totals appear, each accompanied by the word naming its grain (rows).
-    assert re.search(r'<span class="n">2</span>\s*verify rows', body)
-    assert re.search(r'<span class="n">3</span>\s*resolve rows', body)
+    # Both totals appear, each accompanied by a word naming its grain (R20:
+    # "rows" alone does not distinguish host-grain from target-grain).
+    assert re.search(r'<span class="n">2</span>\s*host-grain verify rows', body)
+    assert re.search(r'<span class="n">3</span>\s*host-grain resolve rows', body)
+    assert re.search(r'<span class="n">0</span>\s*target-grain resolve rows', body)
 
 
 # --- AC2: smallest group first, read by document position ---
@@ -306,8 +308,10 @@ def test_host_null_rows_counted_once_and_absent_from_other_groups(tmp_path):
     assert netlify_block.count("<li>") == 4
     assert "dead" not in netlify_block
 
-    # 7 host-null + 4 Netlify, neither dropped nor double-counted.
-    assert re.search(r'<span class="n">11</span>\s*resolve rows', body)
+    # 7 host-null (target-grain) + 4 Netlify (host-grain), neither dropped
+    # nor double-counted, and never summed into one combined total (R20).
+    assert re.search(r'<span class="n">4</span>\s*host-grain resolve rows', body)
+    assert re.search(r'<span class="n">7</span>\s*target-grain resolve rows', body)
 
 
 def test_host_null_group_detected_from_absent_host_not_from_rdap_status(tmp_path):

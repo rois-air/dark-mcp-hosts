@@ -659,14 +659,24 @@ def render_body(runs_dir, selected=None, decisions_db_path=None, recheck_outcome
     resolve_groups = build_groups(resolve_rows)
     known, unknown, total_targets = contradictions_stats(rows)
 
+    # R20: stage 4 writes a host-grain row for every dark name it judged and a
+    # target-grain row (host=None) only for a DEAD_A_RECORD target with no
+    # dark name to judge. verify_queue's rows are always host-grain - a
+    # host-None row's verdict is always _REVIEW_VERDICT, never takeoverable -
+    # but resolve_queue mixes both, so it is reported as two counts, never
+    # summed into one that hides which grain each part came from.
+    resolve_host_rows = [r for r in resolve_rows if r.get("host") is not None]
+    resolve_target_rows = [r for r in resolve_rows if r.get("host") is None]
+
     totals_html = (
         '<div class="qtabs">'
-        f'<div class="qtab"><span class="n">{len(verify_rows)}</span> verify rows'
+        f'<div class="qtab"><span class="n">{len(verify_rows)}</span> host-grain verify rows'
         '<div class="foot">called takeoverable — nothing publishes until a human signs it off</div></div>'
-        f'<div class="qtab"><span class="n">{len(resolve_rows)}</span> resolve rows'
+        f'<div class="qtab"><span class="n">{len(resolve_host_rows)}</span> host-grain resolve rows'
+        f' &middot; <span class="n">{len(resolve_target_rows)}</span> target-grain resolve rows'
         '<div class="foot">flagged <code>review: true</code></div></div>'
-        f'<div class="qtab"><span class="n">{known}</span> contradiction targets'
-        f'<div class="foot">of {total_targets} targets this run set carries a candidates.json for'
+        f'<div class="qtab"><span class="n">{known}</span> target-grain contradiction targets'
+        f'<div class="foot">of {total_targets} targets carrying a stage-4 verdict'
         f' ({unknown} unknown — no candidates.json or no contradictions column, never counted as zero)</div></div>'
         "</div>"
     )
