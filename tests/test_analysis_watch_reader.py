@@ -125,10 +125,42 @@ def test_overstatement_and_precedence_caveats_collapse_beside_the_count():
     assert "Coverage first" in before_summary
 
 
-def test_no_extra_details_rendered_when_neither_caveat_applies():
+def test_extra_details_still_rendered_for_the_scanner_label_open_risk():
+    # RV22: `provenance`'s SCANNER_PTR_LABEL branch never fires (DASHBOARD.md's
+    # RV22 section), so the open risk it was supposed to cover is now always
+    # stated on a rung with at least one takeoverable finding, even when
+    # neither the overstatement nor the precedence caveat applies.
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
     body = watch_reader.render_takeoverable_stage(run, total_names=1000)
+    assert '<details class="caveat">' in body
+    assert "scanner-attached label" in body
+
+
+def test_no_extra_details_rendered_when_there_is_no_takeoverable_row():
+    run = {"date": "2026-01-01", "names_watched": 10, "dark": 1,
+           "takeoverable": [], "dark_not_takeoverable": [
+               {"host": "judged-not.example", "resolution_status": "NO_DNS",
+                "rdap_status": "REGISTERED",
+                "verdict": {"takeoverable": False, "method": "NONE",
+                            "platform": None, "confidence": "low", "review": False}}]}
+    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
     assert '<details class="caveat">' not in body
+    assert "scanner-attached label" not in body
+
+
+def test_scanner_label_caveat_names_the_flagged_takeoverable_host():
+    run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
+    body = watch_reader.render_takeoverable_stage(
+        run, total_names=1000, scanner_label_hosts={"old-gone.example"})
+    assert "<code>old-gone.example</code> specifically does carry that signal here" in body
+
+
+def test_scanner_label_caveat_stays_generic_when_nothing_is_flagged():
+    run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
+    body = watch_reader.render_takeoverable_stage(
+        run, total_names=1000, scanner_label_hosts={"some-other-host.example"})
+    assert "specifically" not in body
+    assert "scanner-attached label" in body
 
 
 def test_takeoverable_count_links_to_the_filtered_targets_view():

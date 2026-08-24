@@ -456,6 +456,7 @@ Neither blocks this branch; both improve it when they land.
 | running pipeline | `provenance` field + takeoverable count split by it | agreed |
 | running pipeline | stage 4 de-gated (`host_dark_reason` excludes the classic subdomain takeover — 243 body-confirmable names skipped against 2 evaluated) | decided upstream |
 | running pipeline | `platforms.json` refresh — 10 of 24 uncovered zones landed as `confirmation='manual'`; `icontainer.run` deliberately left uncovered rather than misattributed | partly landed (`a210969`) |
+| running pipeline | `s4_takeover._provenance`: remove the dead `kind=='ip'` SCANNER_PTR_LABEL branch (0/5 frozen snapshots ever reach it) and correct its docstring's motivating example (coppertruth.net/mcp.bovo.com.tr both land in UNKNOWN today, not SCANNER_PTR_LABEL); consider adopting the cert-CN/`shodan_ptr` signal this branch (RV22, `derivations.scanner_ptr_label_candidates`) measured as a working replacement | requested (RV22) |
 
 ---
 
@@ -593,6 +594,78 @@ tracks that no loaded snapshot ever seeded renders `unknown — not in this cens
 never a blank cell or a measured zero. RV22 owns whatever comes next for that question
 (distinguishing a scanner-attached name from a published one); this story only removes
 the axis that was never able to answer it.
+
+---
+
+## RV22 — a narrow, source-independent signal for the question provenance couldn't answer
+
+RV20 retired `provenance` as a lossy relabeling of `sources`. But the one thing
+`provenance` was ever added FOR — telling a scanner-attached name apart from a published
+one, so a `takeoverable=true` count isn't overstated — was still open: `_provenance`'s
+`SCANNER_PTR_LABEL` branch requires `kind == 'ip'` **and** a non-IP alias on that same
+target, and across all five frozen snapshots that combination occurs **zero** times (302
++ 1,608 = 1,910 IP-keyed targets exist; none carries a non-IP alias). The branch is dead
+code on every input this census has ever produced, and it fails in the worst direction: a
+reviewer filtering for it to find non-actionable names gets an empty result and reads it
+as "there are none."
+
+**The motivating example itself doesn't reach the branch.** `coppertruth.net` and
+`mcp.bovo.com.tr` are both seeded as `kind='name'` targets (mutual aliases, both carrying
+`connect_ips: ["193.38.34.174"]`) — neither is `kind='ip'`, so `_provenance` classifies
+**both** `UNKNOWN` today, not one `SCANNER_PTR_LABEL` and one `CERT_OR_WEB_PROPERTY`/
+`PUBLISHED_LISTING` as its own docstring implies. Division of labor forbids this story
+from editing `s4_takeover.py` to fix the docstring directly (see "Division of labor"
+above) — filed upstream instead (see "Upstream dependencies"); this section is the
+correction until it lands.
+
+**The candidate signal, found by re-deriving rather than by relabeling `sources`
+(`derivations.scanner_ptr_label_candidates`).** One seed record already carries two
+independent facts: Shodan's own `_shodan.ptr` flag (`meta.shodan_ptr`) — whether that
+record's *entire* `hostnames` list came from a reverse-DNS lookup — and that same
+record's own TLS certificate subject CN — what the server operator actually configured it
+to answer as. A name is flagged only when **all three** hold on its own record: `ptr` is
+true, its authority differs from the cert CN, and an alias on that *same* record equals
+the cert CN (the record must supply its own more-credible alternative; a bare mismatch is
+not enough — two independently-published names sharing a load balancer's default cert
+produce the identical mismatch shape with none of the `ptr` evidence behind it). On
+`coppertruth.net`/`mcp.bovo.com.tr` this correctly flags `coppertruth.net` alone.
+
+**Measured on the real census (five frozen snapshots, name-kind targets only):**
+
+| | |
+|---|---|
+| name-kind targets | 67,488 |
+| carry `shodan_ptr = true` | 2,378 |
+| …and authority ≠ own cert CN | 808 |
+| …and an alias on the same record = own cert CN (**flagged**) | **514** |
+
+**Coverage is narrow by design — 514 of 67,488 (0.76%).** This is deliberate, not a
+shortfall: the vast majority of records carry no `ptr` flag at all (censys/registry
+sources never set it) or no TLS certificate, and this function is silent about them
+rather than guessing `PUBLISHED` for what it cannot see. Absence from the flagged set is
+**not** evidence a name was published — only evidence-backed presence is asserted.
+
+**False-positive risk, stated explicitly (the AC3 bar: "would I stake a suppressed
+disclosure on this," not "is it usually right").** A self-signed certificate's CN is not
+CA-validated — it is server-operator *intent*, not a verified identity, so this signal is
+evidence, never proof. The `ptr` + confirming-alias gate exists specifically to keep the
+false-positive rate low (it rejects `censys-mismatch.example`-shaped rows — a cert
+mismatch with no `ptr` evidence, the shape two real, independently-published names behind
+one load balancer produce identically), but it is not a certainty. **Because of this, the
+signal is wired in only as an added caveat, never as a filter or a silent exclusion**:
+`funnel.py`'s `_takeoverable_stage_html` computes it (`derivations.
+scanner_ptr_label_candidates`, scoped to the watcher's own dark-row hosts) and passes it
+to `watch_reader.render_takeoverable_stage`, which now states the open risk on **every**
+takeoverable finding — not just the ones the signal happens to flag — and additionally
+names any flagged host by name. No UI filter or column offers this value for selection;
+a reviewer reads the caveat, never a dropdown.
+
+**Outcome recorded where the takeoverable population is consumed on this branch**
+(`watch_reader.render_takeoverable_stage` — this repo has no `TAKEOVERABLE.md` generator;
+that lives upstream with `watch.py`). The upstream half — removing `_provenance`'s dead
+branch and correcting its docstring, and deciding whether to adopt this signal inside
+`s4_takeover.py` itself — is filed in "Upstream dependencies" above, per the division of
+labor: this branch measures and reports, it does not edit `s4_takeover.py`.
 
 ---
 

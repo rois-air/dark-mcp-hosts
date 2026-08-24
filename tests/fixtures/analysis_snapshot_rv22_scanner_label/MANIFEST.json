@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: RV22 scanner-ptr-label candidate signal",
+  "seed": {
+    "source_counts": {
+      "shodan": 6
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 6
+  },
+  "snapshot": "analysis_snapshot_rv22_scanner_label",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-24",
+  "why": "Synthetic fixture for RV22's scanner-attached-name-vs-published signal - reproduces the coppertruth.net/mcp.bovo.com.tr worked example plus four controls pinning down the signal's gating."
+}

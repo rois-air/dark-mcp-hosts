@@ -137,8 +137,39 @@ def _sources_cell(sources_by_host, host):
     return ", ".join(families) if families else "unknown — not in this census load"
 
 
+def _scanner_label_caveat_html(takeoverable_rows, scanner_label_hosts):
+    """RV22: the open risk `provenance` was supposed to cover and never
+    could (its SCANNER_PTR_LABEL branch is unreachable on every frozen
+    snapshot - DASHBOARD.md's RV22 section). `scanner_label_hosts`
+    (derivations.scanner_ptr_label_candidates) is a narrow, source-
+    independent signal computed from each name's own seed record; it is
+    evidence, not a settled classification. Stated on every takeoverable
+    finding (empty when there is none to state it on), and additionally
+    names any of those rows the signal actually flagged."""
+    if not takeoverable_rows:
+        return ""
+    base = (
+        " A name here can still be a scanner-attached label rather than "
+        "anything anyone published, and the Sources column above cannot "
+        "rule that out on its own - see DASHBOARD.md's RV22 measurement "
+        "for the signal this dashboard can check and its false-positive risk."
+    )
+    flagged = sorted({
+        r["host"] for r in takeoverable_rows
+        if r.get("host") in (scanner_label_hosts or ())
+    })
+    if not flagged:
+        return base
+    named = ", ".join(f"<code>{_e(h)}</code>" for h in flagged[:-1])
+    named = f"{named} and <code>{_e(flagged[-1])}</code>" if named else f"<code>{_e(flagged[-1])}</code>"
+    verb = "does" if len(flagged) == 1 else "do"
+    return (
+        f"{base} {named} specifically {verb} carry that signal here."
+    )
+
+
 def render_takeoverable_stage(run, total_names, sources_by_host=None, composition_html="",
-                               verdicts_fallback=None):
+                               verdicts_fallback=None, scanner_label_hosts=None):
     """The mockup's #funnel 'Takeoverable' stage, plus a drilldown table of
     every dark record (both takeoverable and judged-not).
 
@@ -159,6 +190,12 @@ def render_takeoverable_stage(run, total_names, sources_by_host=None, compositio
     alongside the watcher's own figure so a reader sees that this deployment
     has TWO sources for the coverage question and which one this rung is
     showing: the watcher's run always takes precedence when one exists.
+
+    `scanner_label_hosts` (RV22) is funnel.py's own
+    `derivations.scanner_ptr_label_candidates` - the open risk that
+    `provenance`'s SCANNER_PTR_LABEL branch was meant to answer and cannot
+    (it is unreachable on every frozen snapshot measured so far). Always
+    stated on this rung, never folded into the headline count.
     """
     takeoverable = run.get("takeoverable", [])
     dark_rows = all_dark_rows(run)
@@ -187,7 +224,10 @@ def render_takeoverable_stage(run, total_names, sources_by_host=None, compositio
     # still reads as one continuous statement. Same treatment funnel.py's own
     # fallback branch (`_fallback_coverage_stage_html`) gives this identical
     # prose when no watcher run exists.
-    extra_caveat_html = f'{_overstatement_caveat_html(dark_rows)}{precedence_note}'
+    scanner_label_note = _scanner_label_caveat_html(takeoverable, scanner_label_hosts)
+    extra_caveat_html = (
+        f'{_overstatement_caveat_html(dark_rows)}{precedence_note}{scanner_label_note}'
+    )
     collapsed_extra = (
         _collapsed_caveat_html(
             f"What the {len(takeoverable):,} figure above doesn't show",

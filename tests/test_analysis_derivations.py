@@ -815,6 +815,91 @@ def test_seed_row_count_sums_raw_seed_rows_across_snapshots(tmp_path):
         c.close()
 
 
+# --- scanner_ptr_label_candidates (RV22) --------------------------------------
+
+FIXTURE_RV22 = os.path.join(HERE, "fixtures", "analysis_snapshot_rv22_scanner_label")
+
+
+@pytest.fixture
+def rv22_conn(tmp_path):
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_RV22, path)
+    c = sqlite3.connect(path)
+    yield c
+    c.close()
+
+
+def test_scanner_ptr_label_flags_the_coppertruth_worked_example(rv22_conn):
+    # DASHBOARD.md's own RV20/RV22 worked example: coppertruth.net reached
+    # this census only as a Shodan PTR-derived hostname on 193.38.34.174,
+    # whose TLS cert was actually issued for mcp.bovo.com.tr - the name the
+    # server was really configured to answer as.
+    assert derivations.scanner_ptr_label_candidates(rv22_conn) == {"coppertruth.net"}
+
+
+def test_scanner_ptr_label_does_not_flag_the_real_served_name(rv22_conn):
+    # mcp.bovo.com.tr IS the cert's own subject - it must never be flagged,
+    # even though it shares a connect_ip and an alias list with the label
+    # that IS flagged.
+    flagged = derivations.scanner_ptr_label_candidates(rv22_conn)
+    assert "mcp.bovo.com.tr" not in flagged
+
+
+def test_scanner_ptr_label_requires_ptr_evidence_not_just_a_cert_mismatch(rv22_conn):
+    # censys-mismatch.example: authority != cert CN, exactly the shape a
+    # naive "shares a cert with someone else" rule would flag - but it
+    # carries no shodan_ptr evidence at all, so it must stay unflagged.
+    flagged = derivations.scanner_ptr_label_candidates(rv22_conn)
+    assert "censys-mismatch.example" not in flagged
+
+
+def test_scanner_ptr_label_requires_a_confirming_alias_not_just_a_mismatch(rv22_conn):
+    # weak-mismatch.example: ptr=true and a mismatch, but no alias on that
+    # same record equals the cert CN - a bare mismatch is not enough
+    # evidence on its own, so this must stay unflagged too.
+    flagged = derivations.scanner_ptr_label_candidates(rv22_conn)
+    assert "weak-mismatch.example" not in flagged
+
+
+def test_scanner_ptr_label_does_not_flag_a_ptr_hostname_that_already_matches_its_cert(rv22_conn):
+    flagged = derivations.scanner_ptr_label_candidates(rv22_conn)
+    assert "ptr-but-matches.example" not in flagged
+
+
+def test_scanner_ptr_label_can_be_scoped_to_a_host_list(rv22_conn):
+    assert derivations.scanner_ptr_label_candidates(
+        rv22_conn, hosts=["mcp.bovo.com.tr", "weak-mismatch.example"]
+    ) == set()
+    assert derivations.scanner_ptr_label_candidates(
+        rv22_conn, hosts=["coppertruth.net", "mcp.bovo.com.tr"]
+    ) == {"coppertruth.net"}
+
+
+def test_scanner_ptr_label_empty_host_list_returns_empty_without_querying(rv22_conn):
+    assert derivations.scanner_ptr_label_candidates(rv22_conn, hosts=[]) == set()
+
+
+def test_provenance_scanner_ptr_label_branch_is_unreachable_on_this_seed_shape():
+    # RV22's own finding, pinned as a regression: `s4_takeover._provenance`
+    # (upstream-owned - DASHBOARD.md's division of labor forbids any story
+    # on this branch from editing s4_takeover.py, so this test only ever
+    # imports and calls the existing function) requires kind=='ip' AND a
+    # non-IP alias to ever produce SCANNER_PTR_LABEL. No frozen snapshot has
+    # ever produced one (0 IP-keyed targets with a non-IP alias across all
+    # five), and this fixture's own kind='ip' target (no alias at all)
+    # reproduces that exact shape.
+    from darkhosts.stages.s4_takeover import _provenance
+
+    seed_path = os.path.join(FIXTURE_RV22, "01_seed.json")
+    prov = _provenance(seed_path)
+    assert "SCANNER_PTR_LABEL" not in prov.values()
+    # And the worked example this branch was supposedly written to catch in
+    # fact lands in UNKNOWN today, for both paired names - exactly the
+    # "docstring vs. reality" gap RV22 measured.
+    assert prov.get("coppertruth.net") == "UNKNOWN"
+    assert prov.get("mcp.bovo.com.tr") == "UNKNOWN"
+
+
 # --- source-level guard --------------------------------------------------------
 
 def test_derivations_opens_no_path_and_no_network():

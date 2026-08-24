@@ -1,0 +1,170 @@
+[
+  {
+    "aliases": [
+      "mcp.bovo.com.tr"
+    ],
+    "authority": "coppertruth.net",
+    "connect_ips": [
+      "193.38.34.174"
+    ],
+    "kind": "name",
+    "meta": {
+      "shodan_ptr": true
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-02T12:43:11.000000",
+        "query": null,
+        "source": "shodan"
+      }
+    ],
+    "ssl": {
+      "cert": {
+        "subject": {
+          "CN": "mcp.bovo.com.tr"
+        }
+      }
+    },
+    "target_id": "coppertruth.net:443"
+  },
+  {
+    "aliases": [
+      "coppertruth.net"
+    ],
+    "authority": "mcp.bovo.com.tr",
+    "connect_ips": [
+      "193.38.34.174"
+    ],
+    "kind": "name",
+    "meta": {
+      "shodan_ptr": true
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-02T12:43:11.000000",
+        "query": null,
+        "source": "shodan"
+      }
+    ],
+    "ssl": {
+      "cert": {
+        "subject": {
+          "CN": "mcp.bovo.com.tr"
+        }
+      }
+    },
+    "target_id": "mcp.bovo.com.tr:443"
+  },
+  {
+    "aliases": [],
+    "authority": "ptr-but-matches.example",
+    "connect_ips": [
+      "198.51.100.9"
+    ],
+    "kind": "name",
+    "meta": {
+      "shodan_ptr": true
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-02T12:43:11.000000",
+        "query": null,
+        "source": "shodan"
+      }
+    ],
+    "ssl": {
+      "cert": {
+        "subject": {
+          "CN": "ptr-but-matches.example"
+        }
+      }
+    },
+    "target_id": "ptr-but-matches.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "censys-mismatch.example",
+    "connect_ips": [
+      "198.51.100.10"
+    ],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-02T12:43:11.000000",
+        "query": null,
+        "source": "shodan"
+      }
+    ],
+    "ssl": {
+      "cert": {
+        "subject": {
+          "CN": "unrelated-default-cert.example"
+        }
+      }
+    },
+    "target_id": "censys-mismatch.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "weak-mismatch.example",
+    "connect_ips": [
+      "198.51.100.11"
+    ],
+    "kind": "name",
+    "meta": {
+      "shodan_ptr": true
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-02T12:43:11.000000",
+        "query": null,
+        "source": "shodan"
+      }
+    ],
+    "ssl": {
+      "cert": {
+        "subject": {
+          "CN": "totally-different.example"
+        }
+      }
+    },
+    "target_id": "weak-mismatch.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "198.51.100.12",
+    "connect_ips": [],
+    "kind": "ip",
+    "meta": {
+      "shodan_ptr": true
+    },
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-02T12:43:11.000000",
+        "query": null,
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "198.51.100.12:443"
+  }
+]

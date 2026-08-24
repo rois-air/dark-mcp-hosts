@@ -1053,9 +1053,15 @@ def _takeoverable_stage_html(conn, watch_dir, strip_rows):
     # per-family source set (RV19) for every host this rung's table renders,
     # so a takeoverable row's actionability is reachable directly from it.
     sources_by_host = derivations.source_families_by_host(conn, hosts)
+    # RV22: a narrow, source-independent signal for "this name looks like a
+    # scanner's reverse-DNS label, never anything anyone published" - see
+    # derivations.scanner_ptr_label_candidates and DASHBOARD.md's RV22
+    # section for the measured false-positive discussion. Absence from this
+    # set is not evidence of the opposite; it only ever adds a caveat.
+    scanner_label_hosts = derivations.scanner_ptr_label_candidates(conn, hosts)
     return watch_reader.render_takeoverable_stage(
         run, total_names, sources_by_host=sources_by_host, composition_html=composition_html,
-        verdicts_fallback=fallback,
+        verdicts_fallback=fallback, scanner_label_hosts=scanner_label_hosts,
     )
 
 

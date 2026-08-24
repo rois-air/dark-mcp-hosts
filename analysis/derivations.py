@@ -527,6 +527,52 @@ ORDER BY i.host, family
     return result
 
 
+def scanner_ptr_label_candidates(conn, hosts=None):
+    """RV22: a candidate signal for "this name reached us only as a
+    scanner's reverse-DNS label, never as anything a server operator
+    published" - independent of which source collected it (`sources_by_host`
+    already answers that question and RV20 retired the field that used to
+    conflate the two). `s4_takeover._provenance`'s own SCANNER_PTR_LABEL
+    branch requires `kind == 'ip'`, which is unreachable on every frozen
+    snapshot measured so far (0 IP-keyed targets carry a non-IP alias) - see
+    DASHBOARD.md's RV22 section. This looks for the same fact a different
+    way, from evidence a NAME-keyed target already carries on its own seed
+    record: Shodan's own `_shodan.ptr` flag (`meta.shodan_ptr`) says that
+    record's whole `hostnames` list was reverse-DNS-derived, and the SAME
+    record's TLS certificate subject CN is what the server operator actually
+    configured it to answer as - independent of the scanner's guess. A host
+    is flagged only when its own record has ptr=true, its authority differs
+    from that record's cert CN, AND an alias on that SAME record IS the cert
+    CN - the record must supply its own more-credible alternative, or this
+    stays silent rather than guessing. Deliberately narrow (514 of 67,488
+    name-kind targets across the five frozen snapshots, RV22 measurement):
+    most rows carry no evidence either way, and a mismatch alone is not
+    enough - two real, independently-published names sharing one IP behind a
+    load balancer produces the same mismatch shape with none of the ptr
+    evidence backing it up."""
+    where_hosts = ""
+    params = []
+    if hosts is not None:
+        if not hosts:
+            return set()
+        where_hosts = f"AND s.authority IN ({', '.join('?' for _ in hosts)})"
+        params = list(hosts)
+    query = f"""
+SELECT DISTINCT s.authority
+FROM seed s
+WHERE s.kind = 'name'
+  AND json_extract(s.meta, '$.shodan_ptr') = 1
+  AND json_extract(s.ssl, '$.cert.subject.CN') IS NOT NULL
+  AND lower(json_extract(s.ssl, '$.cert.subject.CN')) != lower(s.authority)
+  AND EXISTS (
+      SELECT 1 FROM json_each(s.aliases) a
+      WHERE lower(a.value) = lower(json_extract(s.ssl, '$.cert.subject.CN'))
+  )
+  {where_hosts}
+""".strip()
+    return {row[0] for row in conn.execute(query, params).fetchall()}
+
+
 def _state_meaning_case_sql(state_col):
     """CASE mapping a raw mcp_state to derive.STATE_GLOSS's own text, for
     the drilldown's 4th 'Meaning' column (mockup.html #drill) - a lazy
