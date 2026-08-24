@@ -4430,3 +4430,27 @@ passes:true set for T40.
   word boundary between `_` and `c`, same as `_claim_vercel_slot` before it).
 
 READY_FOR_VERIFICATION: T41
+
+VERIFIED_PASS: T41 — All 6 acceptance criteria checked against actual code
+(acquire.py) and a fresh `pytest -q` run (560 passed, 4 skipped, offline,
+~7.8s): a Railway custom-domain row hits the MECHANISM_UNSUPPORTED branch
+unconditionally (before any dry-run/client check) and never touches the
+client; the tenant-slot claim follows create -> exact-match -> deploy ->
+live-check with any-step failure deleting the service and logging
+CLAIM_FAILED (verified via wrong-domain, live-check-failure, and success
+cases in test_railway_claim.py); the generated nginx config proxies to
+ACQUIRE_SINKHOLE_URL and sets X-Original-Host; --dry-run never constructs a
+RailwayClient/httpx.Client and creates/claims nothing. Re-derived the
+platforms.json name-shape correction (255 unique *.up.railway.app: 251
+hyphenated, 3 bare, 1 opaque 6-char code) against ACQUIRE.md's frozen
+measurement table — exact match, correctly ported rather than invented.
+claim_tenant_slot honestly stays UNKNOWN with a dated note that no live
+claim has run yet (no RAILWAY_TOKEN/network in this offline worktree) —
+the only non-fabricated way to satisfy "reflects what the claim attempts
+actually showed" without violating the no-live-network/no-fabrication hard
+rules. test_detection_only.py (29 tests) confirms create_service/
+create_domain/deploy_placeholder/delete_service/_claim_railway_slot stay
+out of darkhosts/ and don't trip the action-verb regex; RailwayClient lives
+only in acquire.py. test_acquire.py's platform/heroku fixture swap is a
+legitimate repair (Railway now has a real claim path) not a weakened test.
+Set passes:true in prd.json for T41.

@@ -1197,7 +1197,7 @@
         "platforms.json's Railway entry carries the corrected, measured name-shape finding with its date, and claim_tenant_slot's evidence reflects what the claim attempts actually showed.",
         "--dry-run creates nothing."
       ],
-      "passes": false
+      "passes": true
     }
   ]
 }
