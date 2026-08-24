@@ -4102,3 +4102,5 @@ VERIFIED_PASS: T37 — All 7 acceptance criteria hold against actual code (acqui
   story's changes too.
 
 READY_FOR_VERIFICATION: T38
+
+VERIFIED_PASS: T38 — all 5 acceptance criteria checked against actual code (acquire.py _sinkhole_records/_process_domain_row/main) and re-run tests, not implementer claims. pytest: 527 passed, 4 skipped, offline. test_purchase_points_apex_and_every_observed_subdomain_in_one_call asserts exact single setHosts call payload (apex + sub, different-apex name excluded); test_dry_run_never_issues_a_set_hosts_call confirms zero calls in --dry-run. Confirmed the lone test_no_network_at_import.py isolation failure is pre-existing (reproduces identically on prior commit 304efd0, before T38). darkhosts/ untouched; set_hosts lives only in acquire.py.

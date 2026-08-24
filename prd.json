@@ -1114,7 +1114,7 @@
         "Every record targets ACQUIRE_SINKHOLE_IP.",
         "--dry-run issues no setHosts call."
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T39",
