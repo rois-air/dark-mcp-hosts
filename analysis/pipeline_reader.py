@@ -81,17 +81,14 @@ def read_state(run_dir, target_id):
     return _load_row_list(run_dir, STATE_FILE, target_id)
 
 
-def read_verdict(run_dir, target_id):
-    return _load_row_list(run_dir, VERDICTS_FILE, target_id)
-
-
 def read_verdicts(run_dir, target_id):
     """UNKNOWN if 04_verdicts.json doesn't exist; else every row matching
-    target_id, in file order. Unlike read_verdict (first match only), a
-    target can carry more than one 04_verdicts.json row - one per dark host
-    it owns, or a single host=None row for a DEAD_A_RECORD target with no
-    dark name to judge - and R05's target panel needs the row for one
-    specific (target_id, host) pair, not whichever happened to be first."""
+    target_id, in file order. A target can carry more than one
+    04_verdicts.json row - one per dark host it owns, or a single
+    host=None row for a DEAD_A_RECORD target with no dark name to judge -
+    and both R05's target panel and R28's read_target need every row, not
+    whichever happened to be first (R28: read_target used to call a
+    first-match-only read_verdict; that function is gone)."""
     path = os.path.join(run_dir, VERDICTS_FILE)
     if not os.path.exists(path):
         return UNKNOWN
@@ -176,12 +173,19 @@ def read_candidate(run_dir, target_id):
 
 
 def read_target(run_dir, target_id):
-    """Every stage's output for one target, in pipeline order."""
+    """Every stage's output for one target, in pipeline order.
+
+    R28: `verdicts` carries every 04_verdicts.json row for this target_id
+    (read_verdicts, not read_verdict) - a target can own more than one dark
+    host and therefore more than one verdict row, and this one-call entry
+    point must not silently drop all but the first. A caller that wants one
+    row (e.g. the panel, scoped to the host under review) selects it
+    explicitly from the list."""
     return {
         "seed": read_seed(run_dir, target_id),
         "captures": read_captures(run_dir, target_id),
         "state": read_state(run_dir, target_id),
-        "verdict": read_verdict(run_dir, target_id),
+        "verdicts": read_verdicts(run_dir, target_id),
         "llm": read_llm(run_dir, target_id),
         "candidates": read_candidate(run_dir, target_id),
     }

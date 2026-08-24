@@ -1077,12 +1077,27 @@ def _render_platform_fields(entry, selected_capture):
     return pairs
 
 
+def _other_verdict_hosts_html(other_hosts):
+    """R28: this target owns more than one 04_verdicts.json row - the panel
+    picks one by the host under review, but the existence of the rest must
+    stay visible rather than being silently dropped."""
+    if not other_hosts:
+        return ""
+    hosts_desc = ", ".join(f"<code>{_e(h)}</code>" for h in other_hosts)
+    return (
+        '<p class="foot">This target also owns a separate verdict row for '
+        f"other host(s): {hosts_desc} - not shown in this stage, select that "
+        "host to view it.</p>"
+    )
+
+
 def _stage4_html(verdict_row, captures, platforms_db, platforms_db_path=None,
-                  platforms_db_digest=None, show_provenance=False):
+                  platforms_db_digest=None, show_provenance=False, other_hosts=()):
+    other_hosts_html = _other_verdict_hosts_html(other_hosts)
     if verdict_row is UNKNOWN:
-        return '<p class="null">UNKNOWN - no 04_verdicts.json for this run.</p>'
+        return other_hosts_html + '<p class="null">UNKNOWN - no 04_verdicts.json for this run.</p>'
     if verdict_row is None:
-        return '<p class="null">Stage 4 never judged this (target, host) pair.</p>'
+        return other_hosts_html + '<p class="null">Stage 4 never judged this (target, host) pair.</p>'
 
     facts_html = _kv_table(_flatten(verdict_row))
 
@@ -1132,7 +1147,7 @@ def _stage4_html(verdict_row, captures, platforms_db, platforms_db_path=None,
                 f'({_e(platform_name) if platform_name else "no platform"}).</p>'
             )
 
-    return facts_html + inputs_html + platform_html
+    return other_hosts_html + facts_html + inputs_html + platform_html
 
 
 _NARRATION_CAVEAT_OPEN = (
@@ -1253,8 +1268,15 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
 
     if verdict_rows is UNKNOWN:
         verdict_row = UNKNOWN
+        other_verdict_hosts = ()
     else:
         verdict_row = next((r for r in verdict_rows if r.get("host") == host), None)
+        # R28: a target can own more than one verdict row (one per dark host
+        # it owns) - surface the hosts of the rows NOT selected here rather
+        # than dropping them silently.
+        other_verdict_hosts = sorted({
+            r.get("host") for r in verdict_rows if r is not verdict_row
+        }, key=lambda h: (h is None, h))
 
     # R16: a per-host flag/selection must be computed on THIS host's captures
     # alone - a target can carry more than one vhost, and reading the whole
@@ -1294,7 +1316,8 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
                         _render_classify_stage(state, captures)),
         _stage_details(4, "Takeover judge", _verdict_gist(verdict_row),
                         _stage4_html(verdict_row, captures_for_stage4, platforms_db,
-                                     platforms_db_path, platforms_db_digest, show_provenance),
+                                     platforms_db_path, platforms_db_digest, show_provenance,
+                                     other_verdict_hosts),
                         open_stage=True),
         _stage_details(5, "LLM narration",
                         "absent for this run" if llm_row is UNKNOWN or llm_row is None else "present",

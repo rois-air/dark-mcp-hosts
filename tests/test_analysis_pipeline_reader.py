@@ -209,7 +209,8 @@ def test_read_target_assembles_all_stages(tmp_path):
     assert out["seed"]["authority"] == "target-a.example"
     assert len(out["captures"]) == 1
     assert out["state"]["resolution_status"] == "ALIVE_MCP"
-    assert out["verdict"]["verdict"]["takeoverable"] is False
+    assert len(out["verdicts"]) == 1
+    assert out["verdicts"][0]["verdict"]["takeoverable"] is False
     assert out["llm"] == pr.UNKNOWN  # no 05_llm.json in this fixture
     assert out["candidates"]["contradictions"] == pr.UNKNOWN
     assert out["candidates"]["llm"] is None
