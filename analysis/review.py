@@ -955,6 +955,13 @@ def _host_dns_pairs(captures):
     return pairs
 
 
+def _capture_label(capture):
+    """R23: what was actually sent, whichever of the two split fields the
+    capture carries - a real HTTP verb, or the probe ladder's own sentinel.
+    Never both are populated on one capture."""
+    return capture.get("http_method") or capture.get("probe_mode") or ""
+
+
 def _dns_blocks_html(captures):
     pairs = _host_dns_pairs(captures)
     if not pairs:
@@ -979,7 +986,8 @@ def _render_captures_stage(captures):
         return '<p class="null">No captures recorded for this host.</p>'
     dns_html = _dns_blocks_html(captures)
     summary_rows = "".join(
-        f'<tr><td><code>{_e(c.get("probe_mode"))}</code></td>'
+        f'<tr><td><code>{_e(c.get("http_method"))}</code></td>'
+        f'<td><code>{_e(c.get("probe_mode"))}</code></td>'
         f'<td><code>{_e(c.get("host"))}{_e(c.get("path"))}</code></td>'
         f'<td><code>{_e(c.get("http_status"))}</code></td>'
         f'<td><code>{_e(c.get("layer_reached"))}</code></td>'
@@ -987,12 +995,12 @@ def _render_captures_stage(captures):
         for c in captures
     )
     table = (
-        "<table><tr><th>probe</th><th>host/path</th><th>status</th>"
+        "<table><tr><th>verb</th><th>ladder mode</th><th>host/path</th><th>status</th>"
         f"<th>layer</th><th>observed</th></tr>{summary_rows}</table>"
     )
     detail_blocks = "".join(
         "<details><summary>capture - "
-        f'<code>{_e(c.get("probe_mode"))} {_e(c.get("path"))}</code> to '
+        f'<code>{_e(_capture_label(c))} {_e(c.get("path"))}</code> to '
         f'<code>{_e(c.get("http_status"))}</code></summary>'
         f'<pre>{_e(json.dumps(c.get("headers") or {}, sort_keys=True))}</pre>'
         f'<h4>body_snippet{_truncated_pill(c.get("body_snippet") or "")}</h4>'
@@ -1114,11 +1122,11 @@ def _stage4_html(verdict_row, captures, platforms_db, platforms_db_path=None,
     selected, rank, runner_up = _select_capture(captures)
     seen = _mcp_seen(captures)
     selected_desc = (
-        f'<code>{_e(selected.get("probe_mode"))} {_e(selected.get("path"))}</code> '
+        f'<code>{_e(_capture_label(selected))} {_e(selected.get("path"))}</code> '
         f'-&gt; <code>{_e(selected.get("http_status"))}</code>'
     ) if selected else "no capture reached far enough to select one"
     runner_up_desc = (
-        f'<code>{_e(runner_up.get("probe_mode"))} {_e(runner_up.get("path"))}</code> '
+        f'<code>{_e(_capture_label(runner_up))} {_e(runner_up.get("path"))}</code> '
         f'-&gt; <code>{_e(runner_up.get("http_status"))}</code>'
     ) if runner_up else "none - no other capture for this host to rank against"
 

@@ -24,13 +24,16 @@ _UNUSABLE_STATUSES = frozenset((405, 501, 502, 503, 504))
 def _capture_rank(capture):
     """usable status, then GET, then root path - highest-priority first.
 
-    `method` reads `probe_mode` as a fallback: stage 4's own
+    `method` falls back to `http_method` then `probe_mode`: stage 4's own
     02_captures.jsonl carries `method` (POST/GET/MODERN), but
-    analysis.pipeline_reader renames that key to `probe_mode` before a
-    reader outside stage 4 ever sees it (R02 - the field was judged to
-    read as an HTTP verb otherwise), so the identical value arrives under
-    either name depending on which reader touched the capture first."""
-    method = capture.get("method", capture.get("probe_mode"))
+    analysis.pipeline_reader splits that key before a reader outside stage 4
+    ever sees it (R02/R23 - the field mixes real HTTP verbs with the probe
+    ladder's own sentinel, and reporting a verb as `method` or `probe_mode`
+    would misname it), landing a verb under `http_method` and the ladder
+    sentinel under `probe_mode` instead. Only one of the three is ever
+    present on a given capture, so the identical value arrives under
+    whichever name the reader that touched it first used."""
+    method = capture.get("method") or capture.get("http_method") or capture.get("probe_mode")
     return (
         capture.get("http_status") not in _UNUSABLE_STATUSES,
         method == "GET",

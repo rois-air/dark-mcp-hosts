@@ -31,12 +31,22 @@ Two "we don't know" sentinels, never collapsed into a real answer:
   for that key alone, never [] - R08 will teach the pipeline to compute
   cross-port disagreement; until it does, silence must not read as clean.
 
-The one field renamed rather than passed through verbatim: capture rows'
-`method` is the PROBE LADDER's mode (MODERN/LEGACY, s2_probe.py's
-_MODERN_METHOD), not an HTTP verb, and reporting it as `method` would read
-as one. Every other field, in every stage, keeps the name the pipeline wrote
-it under - a reviewer re-deriving a verdict needs to find `judged_host` or
-`resolution_status` under the name they already know from reading the
+The one field split rather than passed through verbatim: capture rows'
+`method` mixes two different things in the real data - s2_probe.py's own
+`_MODERN_METHOD` sentinel ("MODERN", the probe ladder's mode) AND real HTTP
+verbs ("GET"/"POST", the legacy ladder's own step names). It is NOT true
+that this field is never an HTTP verb - counted over the first 3000 capture
+lines of two loaded arms, most values ARE verbs (1181 POST + 559 GET against
+1260 MODERN on the registry arm; 1990 POST + 1009 GET and not one MODERN on
+the 2026-08-10 arm). So `method` is split into two honestly-named fields:
+`http_method`, populated only when the raw value is a real verb, and
+`probe_mode`, populated only when it is the ladder's own sentinel. A raw
+value that is neither (e.g. "REDIRECT", a synthetic capture emitted for a
+dangling redirect target that never sent a request at all) gets neither
+field - it is not guessed into either name. Every other field, in every
+stage, keeps the name the pipeline wrote it under - a reviewer re-deriving a
+verdict needs to find `judged_host` or `resolution_status` under the name
+they already know from reading the
 stage's own source.
 
 stdlib only: json, os.
@@ -45,6 +55,12 @@ import json
 import os
 
 UNKNOWN = "UNKNOWN"
+
+# The only probe-ladder-mode sentinel s2_probe.py actually emits. There is
+# no "LEGACY" sentinel in the real data - the legacy ladder's steps are
+# identified by their own real HTTP verb instead (see the module docstring).
+_LADDER_MODE_VALUE = "MODERN"
+_HTTP_VERBS = frozenset({"GET", "POST"})
 
 SEED_FILE = "01_seed.json"
 CAPTURES_FILE = "02_captures.jsonl"
@@ -103,7 +119,9 @@ def read_llm(run_dir, target_id):
 
 def read_captures(run_dir, target_id):
     """UNKNOWN if 02_captures.jsonl doesn't exist; else every matching row,
-    in file order, `method` renamed to `probe_mode`."""
+    in file order, `method` split into `http_method` (a real verb) or
+    `probe_mode` (the ladder's own sentinel) - never both, and never a
+    guess when the raw value is neither."""
     path = os.path.join(run_dir, CAPTURES_FILE)
     if not os.path.exists(path):
         return UNKNOWN
@@ -117,7 +135,11 @@ def read_captures(run_dir, target_id):
                 continue
             if "method" in row:
                 row = dict(row)
-                row["probe_mode"] = row.pop("method")
+                value = row.pop("method")
+                if value in _HTTP_VERBS:
+                    row["http_method"] = value
+                elif value == _LADDER_MODE_VALUE:
+                    row["probe_mode"] = value
             rows.append(row)
     return rows
 
