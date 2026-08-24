@@ -755,7 +755,7 @@
         "WHEN the full suite runs, THEN test_no_network_at_import and test_detection_only stay green and no committed fixture contains an address outside 203.0.113.0/24 or a name outside .example",
         "WHEN an endpoint has endpoint_type == \"MCP\" but no `http` sub-object (or a null status_code and empty body), THEN it still yields a target and its MCP classification is carried onto the seed record - it must not KeyError and must not be silently dropped"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T25",
