@@ -145,9 +145,13 @@ def test_composition_raises_named_error_on_injected_mismatch(conn):
 
 
 def test_composition_note_states_the_grain_and_disclaims_repartition(conn):
+    # RV06: this methodology note moved from a <p class="gloss"> under the
+    # strip into the how-to-read card at the top of the page (merged with
+    # every other page-wide grain explanation) - the content survives, only
+    # its wording and position changed.
     body = funnel.render_body(conn)
     assert "deduplicated union" in body
-    assert "Not a re-partition of this stage" in body
+    assert "Not a re-partition of any other rung" in body
     assert "/runs" in body
 
 
@@ -1023,6 +1027,93 @@ def test_render_has_no_external_http_reference(conn):
     body = funnel.render_body(conn, watch_dir=WATCH_DIR)
     assert "http://" not in body
     assert "https://" not in body
+
+
+# --- RV06: caveat classification pass - misleading-number caveats collapse
+# beside their number, methodology merges into one how-to-read card --------
+
+def _stage_card_html(body):
+    """The render_body scope RV06 actually restructures - up to the findings
+    section, which uses cards.py's own established (already-collapsed-SQL,
+    always-visible-caveat) convention and is out of this story's scope."""
+    return body.split('id="funnel-findings"')[0]
+
+
+def test_how_to_read_card_renders_exactly_once_before_the_first_stage(conn):
+    # AC1/req3: a single merged block, ahead of the stage list it explains.
+    body = funnel.render_body(conn)
+    assert body.count("How to read this page") == 1
+    assert body.index("How to read this page") < body.index('<div class="stage">')
+
+
+def test_how_to_read_card_states_each_required_grain_exactly_once(conn):
+    # AC3: host rows, probe targets, and names-vs-IP-keyed-hosts each get
+    # exactly one merged statement - never zero (deleted), never more than
+    # one (still duplicated across rungs).
+    body = funnel.render_body(conn)
+    assert body.count("<b>Host rows</b>") == 1
+    assert body.count("<b>Probe targets</b>") == 1
+    assert body.count("<b>Names vs IP-keyed hosts</b>") == 1
+    assert body.count("<b>Per-run composition</b>") == 1
+
+
+def test_stage_card_has_no_bare_visible_caveat_left_uncollapsed(conn):
+    # AC1: every caveat in the stage-card scope is now either collapsed
+    # (<details class="caveat...">) or the EXEMPT population-naming ones
+    # (RV05's per-tier gloss, the takeoverable coverage-first sentence, both
+    # inside the takeoverable rung's own <div class="caveat danger">) - never
+    # a bare, always-open <div class="caveat"> (no "danger") sitting as open
+    # prose the way _DARK_WIDE_GLOSS/_DARK_FIELD_DISAGREEMENT_CAVEAT used to.
+    stage_card = _stage_card_html(funnel.render_body(conn, watch_dir=WATCH_DIR))
+    assert '<div class="caveat">' not in stage_card
+    assert stage_card.count('<div class="caveat danger">') == 1
+    assert stage_card.count('<details class="caveat">') >= 2  # the two dark-rung caveats
+
+
+def test_collapsed_caveat_summaries_name_the_figure_not_a_bare_label(conn):
+    # req2: a collapsed caveat's own summary must name what it qualifies,
+    # never the bare word "note" or "caveat". watch_dir=None so the
+    # takeoverable rung takes its fallback branch, which carries its own
+    # collapsed caveat too (the watcher-present path is watch_reader's own
+    # module, out of this story's scope).
+    stage_card = _stage_card_html(funnel.render_body(conn, watch_dir=None))
+    summaries = re.findall(r"<summary>(.*?)</summary>", stage_card)
+    caveat_summaries = [s for s in summaries if "show the query" not in s]
+    assert len(caveat_summaries) >= 3  # 2 dark-rung + 1 takeoverable
+    for summary in caveat_summaries:
+        assert summary.strip().lower() not in ("note", "caveat")
+        assert re.search(r"\d", html.unescape(summary)) or "dark" in summary.lower()
+
+
+def test_every_number_that_carried_a_caveat_before_this_story_still_has_one(conn):
+    # AC2, reproduced directly rather than by trusting the refactor: pull the
+    # dark rung's own two collapsed caveats and confirm the SAME evidence
+    # they used to carry in the open is still there, just collapsed.
+    body = funnel.render_body(conn)
+    dark_start = body.index("Live / dark</div>")
+    takeoverable_start = body.index("Takeoverable</div>")
+    dark_section = body[dark_start:takeoverable_start]
+    assert "wider" in dark_section and "DEAD_A_RECORD" in dark_section
+    assert "<code>resolution_status</code>" in dark_section
+    assert "<code>host_dark_reason</code>" in dark_section
+
+
+def test_confidence_tier_gloss_and_coverage_first_sentence_stay_uncollapsed(conn):
+    # req5 exemption: population-naming caveats are never wrapped in a
+    # <details> - a reader must not have to open anything to learn what the
+    # pane in front of them counts.
+    body = funnel.render_body(conn, watch_dir=None)
+    conf_start = body.index("MCP confidence</div>")
+    dark_start = body.index("Live / dark</div>")
+    conf_section = body[conf_start:dark_start]
+    # every tier's own gloss sentence renders as a plain <p>, not inside a
+    # <details> - proven directly against the confidence pane's own markup.
+    band_divs = re.findall(r'<div class="band">.*?</div></div>', conf_section, re.DOTALL)
+    for div in band_divs:
+        assert "<details" not in div
+    takeoverable_start = body.index("Takeoverable</div>")
+    caveat = body[takeoverable_start:].split('<div class="caveat danger">')[1].split("<details")[0]
+    assert "Coverage first" in caveat
 
 
 # --- D21: "What this census found" - wired from D06's own derivations ----------

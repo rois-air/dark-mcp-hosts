@@ -1558,8 +1558,12 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
             # partition over the watchlist's MCP-present-name count, so a
             # future scope change fails loudly instead of silently) -
             # "tfoot" goes from 1 (evidence-tier card only) to 2.
-            "h2": 2, "h3": 2, "table": 2, "tfoot": 2, "followups": 2,
-            "followup_links": 3, "strips": 1, "chips": 2, "cards": 3,
+            # RV06: the funnel page gained one new card - the "how to read
+            # this page" methodology block, rendered ahead of the stage
+            # list via cards.render_raw_card - so "h3" and "cards" each go
+            # up by exactly one (2->3, 3->4).
+            "h2": 2, "h3": 3, "table": 2, "tfoot": 2, "followups": 2,
+            "followup_links": 3, "strips": 1, "chips": 2, "cards": 4,
         }
         # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
         assert _get(srv, "/")[1] == funnel_body

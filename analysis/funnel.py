@@ -587,15 +587,112 @@ def _assert_no_pooled_percentage(stage_html, loaded_arms=None, extra_allowed_pat
 
 # --- rendering ---------------------------------------------------------------
 
-_TOP_CAVEAT = (
+# RV06: every caveat previously scattered across this module's stage cards is
+# classified below as MISLEADING-NUMBER (stays adjacent to the number it
+# qualifies, now collapsed into a <details> so it no longer reads as wall-
+# to-wall prose), METHODOLOGY (merged into the ONE "how to read this page"
+# card at the top - overlapping explanations of the same grain become one
+# statement, req 3), or NEITHER (deleted outright). Two EXEMPTIONS from
+# collapsing, both per req 5 ("a caveat that names the pane's own population
+# belongs in the pane HEADER, not a collapsed details"): RV05's
+# `_CONFIDENCE_TIER_GLOSS` (each sentence names what evidence puts a row in
+# THAT tier - the pane's own scope, already short, already visible by
+# design) and `_VERDICTS_FALLBACK_CAVEAT`'s coverage-first sentence (D51:
+# "coverage is the honest headline, not a candidate count" - it names how
+# much of the census the takeoverable rung actually covers). Everything
+# classified MISLEADING-NUMBER below is marked at its own definition;
+# METHODOLOGY constants are grouped here since they all live in one place
+# now regardless of which rung they used to sit under.
+
+# METHODOLOGY: how to read a rate on this page at all - merges the former
+# top-of-page caveat's lead sentence with its own worked example (D35).
+# Page-wide advice, not about any one number, so it belongs in the
+# how-to-read card rather than pinned over a single stage.
+_RATES_METHODOLOGY = (
     "<b>Read as counts, never as rates.</b> These runs are near-disjoint "
     "populations selected by different rules, not repeated measurements of "
     "one population — a pooled percentage would be a weighted average of "
-    "the selection rules that moves every time the next arm freezes.{example} "
-    "And a probe target is not a server: some arms are IP-keyed while others "
-    "are hostname-keyed, so one physical machine can be counted under two "
-    "target ids."
+    "the selection rules that moves every time the next arm freezes.{example}"
 )
+
+# METHODOLOGY: the "probe targets" grain - one of the three AC3 requires the
+# how-to-read card to state exactly once. Merges the former top-of-page
+# caveat's "a probe target is not a server" sentence with the former
+# per-rung _TARGETS_GLOSS (same claim, said twice in two places) into one
+# statement, per req 3 ("merged, not concatenated").
+_PROBE_TARGETS_METHODOLOGY = (
+    "<b>Probe targets</b> (port grain): a probe-target count is not a count "
+    "of distinct servers — some arms are IP-keyed, others hostname-keyed, so "
+    "one physical machine can be counted under two target ids. Counted here "
+    "over <code>inventory</code> (the deduplicated union, host+port grain) — "
+    "every (host,port) with a matching seed row. <code>/runs</code> counts a "
+    "wider grain: every (host,port) any loaded run actually probed, "
+    "{state_distinct} in total — {gap} more than here, all seed-less rows "
+    "this figure excludes by construction (see /runs for the breakdown)."
+)
+
+# METHODOLOGY: the "host rows" grain - AC3's second required grain. Previously
+# stated nowhere as prose, only as a terse <small> tag repeated on every
+# confidence band (see _band_html) with no explanation behind it; written out
+# in full, once, here.
+_HOST_ROWS_METHODOLOGY = (
+    "<b>Host rows</b> (the mcp_confidence bands below): one row per host — "
+    "names and IP-keyed hosts together — showing that host's single "
+    "strongest port only. A multi-port host whose ports land in different "
+    "bands still counts as exactly one host row, in whichever band its best "
+    "port reaches; a band separately notes when a host has any port there "
+    "even though its strongest port sits in a different band."
+)
+
+# METHODOLOGY: "names vs IP-keyed hosts" - AC3's third required grain. Merges
+# the former per-rung _IP_EXCLUSION_GLOSS into a number-free statement of the
+# RULE; the actual counts stay on the seed rung's own header line, which
+# already labels them (D24), so no number loses this caveat by the move.
+_NAME_VS_IP_METHODOLOGY = (
+    "<b>Names vs IP-keyed hosts</b>: the true hostname count is the names "
+    "figure alone. IP-keyed hosts are counted alongside it, never inside it "
+    "— {reason}."
+)
+
+# METHODOLOGY: how the per-run composition strip attributes a target shared
+# by more than one loaded run. Every other rung's own xref sentence
+# ("Per-run composition: see ... above") points back at this explanation, so
+# it belongs in the one place every pointer sends a reader to, not repeated
+# under the strip it describes.
+_COMPOSITION_METHODOLOGY = (
+    "<b>Per-run composition</b>: the strip on the first rung below splits "
+    "the {total} deduplicated probe targets by which run's observation the "
+    "dedup kept for each one. Not a re-partition of any other rung's own "
+    "(differently-scoped) total, and not always the figure <code>/runs</code> "
+    "prints as a run's OWN raw count either — a target seen by more than one "
+    "loaded run is counted here under whichever run won the dedup, and under "
+    "every run that saw it there. <code>/runs</code> prints both numbers for "
+    "each run, so the two screens never disagree on a number without also "
+    "showing why."
+)
+
+
+def _how_to_read_html(conn, targets_gloss_state, composition_total):
+    """The one "how to read this page" card (req 3) - every METHODOLOGY
+    caveat above, in order. `cards.render_raw_card` is the only way this
+    module may emit the card wrapper markup at all - see
+    test_every_route_module_imports_cards_and_never_hand_rolls_class_card."""
+    inner = (
+        "<h3>How to read this page</h3>"
+        f'<p class="gloss">{_RATES_METHODOLOGY.format(example=_mcp_open_rate_example_html(conn))}</p>'
+        f'<p class="gloss">{_PROBE_TARGETS_METHODOLOGY.format(**targets_gloss_state)}</p>'
+        f'<p class="gloss">{_HOST_ROWS_METHODOLOGY}</p>'
+        f'<p class="gloss">{_NAME_VS_IP_METHODOLOGY.format(reason=inventory.IP_EXCLUSION_REASON)}</p>'
+        f'<p class="gloss">{_COMPOSITION_METHODOLOGY.format(total=_n(composition_total))}</p>'
+    )
+    return cards.render_raw_card(inner)
+
+
+def _collapsed_caveat_html(summary, body_html, variant=""):
+    """A MISLEADING-NUMBER caveat, collapsed next to the number it qualifies
+    (req 2) - `summary` must name that figure, never the bare word 'note' or
+    'caveat' (req 2's own wording)."""
+    return f'<details class="caveat{variant}"><summary>{summary}</summary>{body_html}</details>'
 
 # RV05: one sentence per mcp_confidence tier, grounded in s3_classify.py's own
 # branches (dashboard-review.md, 2026-08-24) - replacing the long-form
@@ -607,6 +704,9 @@ _TOP_CAVEAT = (
 # _CONFIDENCE_TIER_GLOSS name is scanned by
 # test_no_hardcoded_counts_in_caveat_or_gloss_strings the same as every other
 # GLOSS-suffixed constant in this module.
+# RV06 EXEMPT (req 5): each sentence names what evidence puts a row in THAT
+# tier - the pane's own scope, not a warning about a number that could be
+# misread - so it stays visible rather than collapsing into a <details>.
 _CONFIDENCE_TIER_GLOSS = {
     "CONFIRMED": (
         "We spoke MCP to it: a completed handshake or <code>server/discover</code> "
@@ -658,11 +758,9 @@ def _tier_sentence_html(tier, states):
         )
     return f'<p class="gloss">{sentence}</p>'
 
-_IP_EXCLUSION_GLOSS = (
-    '<b>{names} names</b> is the true hostname count. <b>{ip_hosts} IP-keyed '
-    'hosts</b> are counted alongside it, never inside it: {reason}.'
-)
-
+# RV06 MISLEADING-NUMBER: qualifies the dark rung's own headline count (one
+# word, "dark", carries two meanings) - collapsed into a <details> beside it
+# by `_collapsed_caveat_html` in render_body.
 _DARK_WIDE_GLOSS = (
     'Dark = the name itself is gone (<code>NO_DNS</code> {no_dns_hostnames}, '
     '<code>DANGLING_CNAME</code> {dangling_hostnames}) — someone could acquire '
@@ -673,6 +771,8 @@ _DARK_WIDE_GLOSS = (
     'gap between them travels unnoticed.'
 )
 
+# RV06 MISLEADING-NUMBER: qualifies the same dark-rung headline (which field's
+# count to trust) - collapsed into its own <details> beside it.
 _DARK_FIELD_DISAGREEMENT_CAVEAT = (
     '<b>Two fields disagree on which names are dark, and this rung reports '
     'that rather than pick a winner.</b> <code>resolution_status</code> '
@@ -691,6 +791,9 @@ _DARK_FIELD_DISAGREEMENT_CAVEAT = (
     'does not adjudicate which upstream field is right.{impossible_targets_note}'
 )
 
+# RV06 MISLEADING-NUMBER: a sub-clause of _DARK_FIELD_DISAGREEMENT_CAVEAT
+# above (spliced into its {impossible_targets_note} placeholder) - collapses
+# together with its parent, not separately.
 _IMPOSSIBLE_TARGETS_NOTE = (
     ' At the probe-target grain the same predicate is satisfied by '
     '<b>{impossible_targets} records</b>, {extra} more than the impossible '
@@ -700,18 +803,10 @@ _IMPOSSIBLE_TARGETS_NOTE = (
     'this record is exactly as impossible.'
 )
 
-_TARGETS_GLOSS = (
-    "A probe-target count is not a count of distinct servers: IP-keyed arms "
-    "and hostname-keyed arms use different grains, so one physical machine "
-    "can appear under two target ids. Counted here over <code>inventory</code> "
-    "(deduplicated union, host+port grain) — every (host,port) with a "
-    "matching <code>seed</code> row. <code>/runs</code> counts a wider grain: "
-    "every (host,port) any loaded run actually probed, {state_distinct} in "
-    "total — {gap} more than here, all of them seed-less rows this figure "
-    "excludes by construction (see /runs for the breakdown and cause)."
-)
-
-
+# RV06 EXEMPT (req 5): names the takeoverable rung's own population - how
+# much of the census RDAP has actually checked - rather than warning about a
+# number that could be misread. Stays visible in the rung's own
+# `<div class="caveat danger">`, per D51's "coverage is the honest headline".
 _VERDICTS_FALLBACK_CAVEAT = (
     "<b>Coverage first: RDAP has run on {checked} of {total} names — {pct}%.</b> "
     "A name counts here if <b>any of its ports</b> carries a verdict, never just "
@@ -724,7 +819,13 @@ _VERDICTS_FALLBACK_CAVEAT = (
 
 
 def _provenance_handoff_caveat(conn):
-    """D64: mockup.html:229-230 ends this coverage caveat with 'Filter by
+    """RV06 MISLEADING-NUMBER: clarifies that the takeoverable count doesn't
+    distinguish published names from scanner artefacts - collapsed with
+    `_overstatement_caveat_html` beside the count in render_body, since the
+    coverage sentence above it (EXEMPT, see `_VERDICTS_FALLBACK_CAVEAT`)
+    already names the rung's own population and needs no collapsing itself.
+
+    D64: mockup.html:229-230 ends this coverage caveat with 'Filter by
     provenance below...'. Restoring that verbatim would send a reader to
     /targets' own provenance filter even on a load where it offers nothing
     to narrow (D46: every row NULL, so only 'any' and 'ABSENT' are
@@ -747,7 +848,12 @@ def _provenance_handoff_caveat(conn):
 
 
 def _overstatement_caveat_html(hosts):
-    """D51/D14: the takeoverable count's own most severe caveat, DERIVED from
+    """RV06 MISLEADING-NUMBER: qualifies specific named hosts within the
+    takeoverable count, not the count's own population - collapsed alongside
+    `_provenance_handoff_caveat` in render_body, never the exempt coverage
+    sentence above it.
+
+    D51/D14: the takeoverable count's own most severe caveat, DERIVED from
     `derivations.overstatement_candidates` rather than naming a fixed host -
     a census with no qualifying row renders nothing rather than a stale
     example (coppertruth.net just happens to be the real one, today)."""
@@ -816,20 +922,6 @@ def _confidence_breakdown_html(states):
 _STRIP_COLORS = ("b1", "b2", "b3", "b4")
 
 
-_COMPOSITION_NOTE = (
-    'Per-run counts of the <b>deduplicated union</b> — the same '
-    '{total} probe targets the header above counts, split by which run\'s '
-    'observation the dedup kept for each one. <b>Not a re-partition of this '
-    'stage\'s own (differently-scoped) total</b>, and not always the figure '
-    'the <code>runs</code> screen prints as that run\'s OWN raw count either: '
-    'a target seen by more than one loaded run is counted here under '
-    'whichever run won the dedup, and under every run that saw it there. '
-    '<code>/runs</code> prints both numbers for each run — its own raw '
-    'count and this same deduplicated-union figure — so the two screens '
-    'never disagree on a number without also showing why.'
-)
-
-
 def _composition_strip_html(rows, expected_total):
     """The mockup's `.strip` colour bars + `.legend` swatches (mockup.html
     lines 166-175), keyed to the per-run composition of the deduplicated
@@ -839,13 +931,14 @@ def _composition_strip_html(rows, expected_total):
     rung's own, differently-scoped number, which reads as a decomposition of
     a figure it does not partition (a 797-target rung under a 65,659-wide
     bar). Every other rung now gets `_composition_xref`'s one-line pointer
-    back to this one. D38: the legend is followed by an explicit sentence
-    naming the grain and stating outright that this is not a re-partition of
-    the stage it sits under (and not always what /runs prints for the same
-    run, when a target is shared across runs), and the printed total is
-    checked against `expected_total` (the header's own `probe_targets`) so a
-    stale/hand-edited total can never render silently - `FunnelPartitionError`
-    names the gap instead."""
+    back to this one. The printed total is checked against `expected_total`
+    (the header's own `probe_targets`) so a stale/hand-edited total can
+    never render silently - `FunnelPartitionError` names the gap instead.
+
+    RV06: the grain/re-partition explanation that used to follow the bars as
+    its own `<p class="gloss">` (METHODOLOGY - every other rung's xref
+    pointed back at it anyway) now lives once in `_COMPOSITION_METHODOLOGY`,
+    in the how-to-read card at the top of the page."""
     if not rows:
         return ""
     total = sum(r["targets"] for r in rows)
@@ -864,11 +957,7 @@ def _composition_strip_html(rows, expected_total):
         )
         for i, r in enumerate(rows)
     )
-    note = _COMPOSITION_NOTE.format(total=_n(total))
-    return (
-        f'<div class="strip">{bars}</div><div class="legend">{legend}</div>'
-        f'<p class="gloss">{note}</p>'
-    )
+    return f'<div class="strip">{bars}</div><div class="legend">{legend}</div>'
 
 
 # D53: mockup.html's #funnel has exactly ONE `<div class="strip">`, on the
@@ -899,6 +988,12 @@ def _composition_strip_html(rows, expected_total):
 # above three other rungs' "differs" wording, asserting X and not-X on one
 # render. The sentence now quantifies over nothing but the rung it is
 # actually printed under.
+# RV06: NOT itself classified misleading-number/methodology/neither - this
+# is the pointer THROUGH which req 2 ("no number loses its caveat") holds
+# for the composition strip's own methodology once `_COMPOSITION_METHODOLOGY`
+# moved out from directly beneath it. Each non-seed rung keeps one of these
+# short, unconcatenated - merging them into the how-to-read block too would
+# lose which specific comparison ("same" vs "differs") applies to THIS rung.
 _COMPOSITION_XREF_SAME = (
     '<p class="gloss">Per-run composition: see the <b>Seeded &amp; probed</b> '
     "rung above — this rung's own per-run split matches that one (see the "
@@ -1024,10 +1119,22 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provena
         registered=_n(fallback["registered"]), unregistered=_n(fallback["unregistered"]),
         inconclusive=_n(fallback["inconclusive"]), reason=reason,
     )
-    caveat += _overstatement_caveat_html(derivations.overstatement_candidates(conn))
-    caveat += _provenance_handoff_caveat(conn)
-
+    # RV06: the coverage sentence above is EXEMPT (names this rung's own
+    # population, D51) and stays visible; the overstatement/provenance
+    # MISLEADING-NUMBER caveats collapse into one <details> naming the
+    # takeoverable count they qualify, nested inside the same
+    # `<div class="caveat danger">` so `_VERDICTS_FALLBACK_CAVEAT` still
+    # reads as one continuous statement about the rung's coverage.
     takeover = derivations.takeoverable_from_verdicts(conn)
+    extra_caveat_html = (
+        _overstatement_caveat_html(derivations.overstatement_candidates(conn))
+        + _provenance_handoff_caveat(conn)
+    )
+    caveat += _collapsed_caveat_html(
+        f'What the {_n(takeover["takeoverable"])} figure above doesn\'t show',
+        extra_caveat_html,
+    )
+
     # D72: this rung's own population is every host stage 4 ever judged
     # (derivations.judged_takeoverable_hosts) - a proper subset of the whole
     # union the strip splits, so its own per-run shares are compared against
@@ -1100,14 +1207,16 @@ def render_body(conn, watch_dir=None, provenance=None):
     # reconciliation, itself never scanning `state` directly - see there).
     seedless_gap = derivations.seedless_state_reconciliation(conn)["distinct_count"]
     state_distinct = probe_targets + seedless_gap
-    targets_gloss = _TARGETS_GLOSS.format(state_distinct=_n(state_distinct), gap=_n(seedless_gap))
 
+    # RV06: the two grain glosses that used to sit under the seed rung's own
+    # number (IP-exclusion, probe-target-vs-server) are METHODOLOGY - merged
+    # into the how-to-read card below instead, so this "big" line is the
+    # figure's only home now (D24's own header labels still say what each
+    # number is).
     seed_val = (
         f'<div class="big">{_n(names)} names <small>&middot; {_n(ip_hosts)} IP-keyed hosts '
         f'&middot; {_n(probe_targets)} probe targets</small></div>'
         f'{composition_html}'
-        f'<p class="gloss">{_IP_EXCLUSION_GLOSS.format(names=_n(names), ip_hosts=_n(ip_hosts), reason=inventory.IP_EXCLUSION_REASON)}</p>'
-        f'<p class="gloss">{targets_gloss}</p>'
     )
 
     # RV05: the pane's own header - which population it is scoped to
@@ -1156,12 +1265,23 @@ def render_body(conn, watch_dir=None, provenance=None):
     _assert_sum("dark narrow reason split", no_dns_hostnames + dangling_hostnames, narrow["hostnames"])
     multiplier = round(wide["hostnames"] / narrow["hostnames"], 1) if narrow["hostnames"] else 0.0
 
+    # RV06: both caveats below are MISLEADING-NUMBER, qualifying this rung's
+    # own headline ("N hostnames dark") - collapsed, each summary naming the
+    # figure it qualifies (req 2/4), rather than sitting as open prose.
     dark_val = (
         f'<div class="big">{_n(narrow["hostnames"])} hostnames dark <small>&middot; '
         f'{_n(narrow["probe_targets"])} probe targets</small></div>'
         f'{_composition_xref(strip_rows, dark_narrow_composition(conn))}'
-        f'<p class="gloss">{_DARK_WIDE_GLOSS.format(no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames), wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier)}</p>'
-        f'<div class="caveat">{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]), impossible_targets_note=impossible_targets_note)}</div>'
+        + _collapsed_caveat_html(
+            f'"Dark" has two definitions, {multiplier}&times; apart — '
+            f'{_n(narrow["hostnames"])} narrow vs {_n(wide["hostnames"])} wide',
+            f'<p>{_DARK_WIDE_GLOSS.format(no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames), wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier)}</p>',
+        )
+        + _collapsed_caveat_html(
+            f'Two upstream fields disagree on which names are dark — '
+            f'{_n(disagreement_status["hostnames"])} vs {_n(disagreement_field["hostnames"])}',
+            f'<p>{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]), impossible_targets_note=impossible_targets_note)}</p>',
+        )
     )
 
     query_details = (
@@ -1176,11 +1296,18 @@ def render_body(conn, watch_dir=None, provenance=None):
         "</pre></details>"
     )
 
-    top_caveat = _TOP_CAVEAT.format(example=_mcp_open_rate_example_html(conn))
+    # RV06: the former top-of-page caveat is gone - its methodology content
+    # (and every other METHODOLOGY caveat this module used to scatter across
+    # individual rungs) now lives once in `_how_to_read_html`, rendered as
+    # its own card before the stage list.
+    how_to_read = _how_to_read_html(
+        conn,
+        {"state_distinct": _n(state_distinct), "gap": _n(seedless_gap)},
+        probe_targets,
+    )
 
     body = cards.render_raw_card(
-        f'<div class="caveat">{top_caveat}</div>'
-        + _stage_html("Seeded & probed", "every target any run reached", seed_val)
+        _stage_html("Seeded & probed", "every target any run reached", seed_val)
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
         + _stage_html("Live / dark", "narrow definition", dark_val)
         + _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows)
@@ -1189,6 +1316,7 @@ def render_body(conn, watch_dir=None, provenance=None):
     funnel_section = (
         '<section id="funnel"><h2>The funnel '
         '<span class="n">deduplicated union &middot; latest observation wins &middot; counts only</span></h2>'
+        + how_to_read
         + body
         + "</section>"
     )
