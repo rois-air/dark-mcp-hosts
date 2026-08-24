@@ -837,10 +837,11 @@ _NO_ATTRIBUTION_TEXT = (
 
 
 def _discriminating_body_html(selected_capture):
-    """R06: for a target the platforms.json fingerprint never decided, the
-    body of the capture the console selected above is the only evidence
-    left, so it is shown here - first, above stage 1, never behind a
-    disclosure. Names the shape it recognises and then stops: recognising
+    """R06/R21: shown for a target whose group verdict the body actually
+    decided - either no platform matched at all (nothing else decided
+    either) or the matched platform's own confirmation route IS a body
+    fingerprint - so it is shown here - first, above stage 1, never behind
+    a disclosure. Names the shape it recognises and then stops: recognising
     a framework is not a takeover verdict, and the card must never read as
     one."""
     body = (selected_capture or {}).get("body_snippet") or ""
@@ -1136,13 +1137,23 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
         all_captures if host is None else [c for c in all_captures if c.get("host") == host]
     )
 
-    platform_name = (
-        (verdict_row.get("verdict") or {}).get("platform") if isinstance(verdict_row, dict) else None
-    )
+    verdict_fields = verdict_row.get("verdict") or {} if isinstance(verdict_row, dict) else {}
+    platform_name = verdict_fields.get("platform")
+    verdict_method = verdict_fields.get("method")
     entry = _platform_row(platform_name, platforms_db)
     selected_for_discriminating, _rank, _runner_up = _select_capture(captures_for_stage4)
+    # R21: the body is discriminating evidence only when it is what actually
+    # separated this group's cases - the matched platform's own confirmation
+    # route being a body fingerprint, or (no platform matched at all) nothing
+    # else decided either. A registry lookup (RDAP_UNREGISTERED) decides the
+    # verdict on its own regardless of whether a platform pattern happened to
+    # match too, so it is excluded here even though `entry` can be non-None.
+    body_is_discriminating = (
+        verdict_method != "RDAP_UNREGISTERED"
+        and (entry is None or entry.get("confirmation") == "body")
+    )
     discriminating_html = (
-        _discriminating_body_html(selected_for_discriminating) if entry is None else ""
+        _discriminating_body_html(selected_for_discriminating) if body_is_discriminating else ""
     )
 
     stages = (
