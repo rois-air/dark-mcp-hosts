@@ -372,7 +372,9 @@ def test_mcp_state_control_rendered_options_reach_every_row_over_http(tmp_path):
         stripped = re.sub(r"<style>.*?</style>", "", unfiltered, flags=re.S)
         total = int(re.search(r"showing [\d,]+-[\d,]+ of ([\d,]+)", stripped).group(1).replace(",", ""))
 
-        select_html = re.search(r'<select name="mcp_state">(.*?)</select>', stripped, re.S).group(1)
+        # RV10: mcp_state is now a <select multiple>, so the opening tag
+        # carries extra attributes (multiple/size) after the name.
+        select_html = re.search(r'<select name="mcp_state"[^>]*>(.*?)</select>', stripped, re.S).group(1)
         option_values = [v for v in re.findall(r'<option value="([^"]*)"', select_html) if v]
         assert option_values, "the mcp_state <select> must render at least one real option"
 
@@ -1835,6 +1837,168 @@ def test_render_body_with_a_filter_combination_matching_nothing_names_the_filter
     assert "No rows match the active filter" in unescaped
     assert "mcp_confidence=CONFIRMED" in unescaped
     assert "mcp_state=MCP_PRESENT_UNREACHED" in unescaped
+
+
+# --- RV10: multi-select on mcp_state / takeover / arm ------------------------
+# Only these three axes are multi-select (the user's dashboard-review
+# decision) - every other axis on this page keeps _validate_choice's
+# single-value behaviour, unchanged by this story.
+
+def test_multiselect_ors_within_one_axis_and_ands_across_two_axes(combined_conn):
+    # On the 4-fixture combined census: MCP_AUTH_PROTECTED=3 rows,
+    # MCP_OPEN=8 rows, no overlap (a host-grain row carries exactly one
+    # mcp_state) - the union must be exactly 11, matching a direct query,
+    # and the exact same row set as the two single-value queries combined.
+    conn = combined_conn
+    rows_a, total_a = targets.query_targets(conn, {"mcp_state": "MCP_AUTH_PROTECTED"}, page_size=1000, now=NOW)
+    rows_b, total_b = targets.query_targets(conn, {"mcp_state": "MCP_OPEN"}, page_size=1000, now=NOW)
+    assert (total_a, total_b) == (3, 8)
+    rows_union, total_union = targets.query_targets(
+        conn, {"mcp_state": ("MCP_AUTH_PROTECTED", "MCP_OPEN")}, page_size=1000, now=NOW
+    )
+    direct = conn.execute(
+        f"SELECT COUNT(*) FROM ({targets._select_sql()}) "
+        "WHERE mcp_state IN ('MCP_AUTH_PROTECTED', 'MCP_OPEN')"
+    ).fetchone()[0]
+    assert total_union == direct == total_a + total_b == 11
+    assert {r["target_id"] for r in rows_union} == (
+        {r["target_id"] for r in rows_a} | {r["target_id"] for r in rows_b}
+    )
+
+    # AND across axes: adding arm=registry on top of the same two-value
+    # mcp_state selection narrows to exactly the intersection (measured: 5
+    # of the 11 rows above are the `registry` arm).
+    _, total_intersection = targets.query_targets(
+        conn,
+        {"mcp_state": ("MCP_AUTH_PROTECTED", "MCP_OPEN"), "arm": "registry"},
+        page_size=1000, now=NOW,
+    )
+    direct_intersection = conn.execute(
+        f"SELECT COUNT(*) FROM ({targets._select_sql()}) "
+        "WHERE mcp_state IN ('MCP_AUTH_PROTECTED', 'MCP_OPEN') AND arm = 'registry'"
+    ).fetchone()[0]
+    assert total_intersection == direct_intersection == 5
+
+
+def test_multiselect_via_a_real_repeated_query_string_over_http(tmp_path):
+    # The actual wire format a <select multiple> GET form submits: the same
+    # key twice. Proves the whole path - query string -> render_body ->
+    # query_targets - not just the pure function called with a pre-built
+    # tuple.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets?mcp_state=MCP_OPEN&mcp_state=MCP_AUTH_PROTECTED")
+        assert status == 200
+        # D09 fixture: MCP_OPEN=2, MCP_AUTH_PROTECTED=1, no overlap -> 3.
+        assert "showing 1-3 of 3" in body
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_multiselect_axis_with_nothing_selected_is_unconstrained(combined_conn):
+    conn = combined_conn
+    _, total_unfiltered = targets.query_targets(conn, {}, now=NOW)
+    _, total_empty_tuple = targets.query_targets(conn, {"mcp_state": ()}, now=NOW)
+    assert total_unfiltered == total_empty_tuple
+    # A query string with the key present but blank drops it entirely
+    # (parse_qsl's own keep_blank_values=False) - same as never sending it.
+    body = targets.render_body(conn, "mcp_state=", now=NOW)
+    assert f"{total_unfiltered} host row" in body
+
+
+def test_two_unrecognised_multiselect_values_are_both_named_and_dropped(conn):
+    # AC3: a two-value drop must name BOTH values, not just the first -
+    # the actual defect this story exists to fix (the single-value
+    # _validate_choice would have silently reported only 'not-a-real-1').
+    body = targets.render_body(conn, "mcp_state=not-a-real-1&mcp_state=not-a-real-2", now=NOW)
+    unescaped = html.unescape(body)
+    assert "not-a-real-1" in unescaped
+    assert "not-a-real-2" in unescaped
+    assert "8 host rows under the active filter" in unescaped
+    # Never carried into a link a reader would re-follow.
+    assert "mcp_state=not-a-real-1" not in body
+    assert "mcp_state=not-a-real-2" not in body
+
+
+def test_zero_row_caveat_names_both_selected_values_of_a_multiselect_axis(combined_conn):
+    # AC5: the "no rows match" caveat must reason about the whole selected
+    # SET, not one value - MCP_OPEN_UNCONFIRMED (PROBABLE) and
+    # MCP_PRESENT_UNREACHED (INDICATED) never coincide with
+    # mcp_confidence=CONFIRMED on this fixture set.
+    conn = combined_conn
+    body = targets.render_body(
+        conn,
+        "mcp_confidence=CONFIRMED&mcp_state=MCP_OPEN_UNCONFIRMED&mcp_state=MCP_PRESENT_UNREACHED",
+        now=NOW,
+    )
+    unescaped = html.unescape(body)
+    assert "No rows match the active filter" in unescaped
+    assert "mcp_confidence=CONFIRMED" in unescaped
+    assert "mcp_state in (MCP_OPEN_UNCONFIRMED, MCP_PRESENT_UNREACHED)" in unescaped
+
+
+def test_validate_choices_keeps_valid_values_and_names_every_dropped_one():
+    kept, note = targets._validate_choices(
+        ("MCP_OPEN", "bogus1", "bogus2"), targets._MCP_STATE_OPTIONS,
+        "mcp_state value", "all mcp states",
+    )
+    assert kept == ("MCP_OPEN",)
+    assert "'bogus1'" in note and "'bogus2'" in note
+    assert "still filtering on 'MCP_OPEN'" in note
+
+
+def test_validate_choices_falls_back_to_unconstrained_when_nothing_survives():
+    kept, note = targets._validate_choices(
+        ("bogus1", "bogus2"), targets._MCP_STATE_OPTIONS,
+        "mcp_state value", "all mcp states",
+    )
+    assert kept == ()
+    assert "'bogus1'" in note and "'bogus2'" in note
+    assert "showing all mcp states" in note
+
+
+def test_validate_choices_is_a_noop_when_every_value_is_valid():
+    kept, note = targets._validate_choices(
+        ("MCP_OPEN", "MCP_AUTH_PROTECTED"), targets._MCP_STATE_OPTIONS,
+        "mcp_state value", "all mcp states",
+    )
+    assert kept == ("MCP_OPEN", "MCP_AUTH_PROTECTED")
+    assert note is None
+
+
+def test_apply_axis_suppression_multi_names_every_dropped_value_when_hidden():
+    filters = {"arm": ("only-arm-here", "second-value")}
+    renders, note = targets._apply_axis_suppression_multi(
+        filters, "arm", ["only-arm-here"], "arm", "all arms"
+    )
+    assert renders is False
+    assert filters["arm"] == ()
+    assert "'only-arm-here'" in note
+    assert "'second-value'" in note
+    assert "were dropped" in note
+
+
+def test_select_field_multi_marks_every_current_value_selected():
+    html_out = targets._select_field_multi(
+        "mcp_state", [("A", "A"), ("B", "B"), ("C", "C")], ("A", "C"), "MCP state"
+    )
+    assert "multiple" in html_out
+    assert '<option value="A" selected>A</option>' in html_out
+    assert '<option value="B">B</option>' in html_out
+    assert '<option value="C" selected>C</option>' in html_out
+
+
+def test_as_tuple_treats_a_bare_string_as_a_single_value_and_iterables_pass_through():
+    # Every pre-RV10 caller passes {"arm": "x"}, never a tuple - `_as_tuple`
+    # must keep that path byte-for-byte equivalent to a single `IN (?)`.
+    assert targets._as_tuple("x") == ("x",)
+    assert targets._as_tuple(("x", "y")) == ("x", "y")
+    assert targets._as_tuple("") == ()
+    assert targets._as_tuple(()) == ()
+    assert targets._as_tuple(None) == ()
 
 
 # --- D54: host LIKE wildcards must be literal, and a NUL byte is rejected ---

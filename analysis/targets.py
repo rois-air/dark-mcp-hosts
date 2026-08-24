@@ -85,13 +85,18 @@ _LAST_SEEN_LIVE_RANGES = {"24h": 1, "3d": 3}
 _LAST_SEEN_LIVE_WIDEST_DAYS = max(_LAST_SEEN_LIVE_RANGES.values())
 
 # Straight `column = ?` filters - the column already exists under this exact
-# name on both halves of the host-grain union.
+# name on both halves of the host-grain union. mcp_state/arm/takeover are
+# NOT here (RV10 made them multi-select, handled separately as IN clauses).
 _EQUALITY_FILTERS = (
-    # RV08: mcp_state is never NULL (every row carries one of T12's 11
-    # states, even the non-MCP ones) - unlike `access`, it needs no ABSENT
-    # branch and fits the plain equality loop.
-    "mcp_confidence", "mcp_state", "arm", "snapshot", "kind",
+    "mcp_confidence", "snapshot", "kind",
 )
+
+# RV10: the user's dashboard review decided multi-select for exactly these
+# three axes; every other axis stays single-select. A repeated query-string
+# key on one of these (`?mcp_state=A&mcp_state=B`) is preserved as a tuple
+# of every value given, instead of `parse_query_string`'s dict-collapse-to-
+# last-value behaviour every other key keeps.
+MULTI_SELECT_KEYS = ("mcp_state", "takeover", "arm")
 
 # Every column selected out of the host-grain union, before the
 # takeover_code computed column is appended - kept as an explicit list (not
@@ -250,6 +255,33 @@ def census_now(conn):
     return _parse_now(row[0])
 
 
+def _as_tuple(value):
+    """Normalises a filter value to a tuple of strings to IN-match against.
+    Accepts a bare string - every pre-RV10 caller (and every test in this
+    suite) passes `{"arm": "x"}`, never `{"arm": ("x",)}` - as well as an
+    already-multi tuple/list from `render_body`'s query-string parsing.
+    `IN (?)` with one bound value is exactly `= ?`, so single-string callers
+    see no behaviour change at all."""
+    if not value:
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    return tuple(value)
+
+
+def _multi_where(where, params, column, values):
+    """RV10: OR within one axis - every value in `values` is a real option,
+    bound (never spliced) into an `IN (?, ?, ...)` clause. A caller that
+    ANDs several of these together (one per axis, `_apply_filters`'s own
+    loop) gets exactly the "OR within axis, AND across axes" contract the
+    story requires. No-op when `values` is empty - the axis is then
+    unconstrained, never a clause that matches nothing."""
+    if not values:
+        return
+    where.append(f"{column} IN ({', '.join('?' for _ in values)})")
+    params.extend(values)
+
+
 def _apply_filters(filters, now):
     where, params = [], []
 
@@ -258,6 +290,10 @@ def _apply_filters(filters, now):
         if value:
             where.append(f"{key} = ?")
             params.append(value)
+
+    _multi_where(where, params, "mcp_state", _as_tuple(filters.get("mcp_state")))
+    _multi_where(where, params, "arm", _as_tuple(filters.get("arm")))
+    _multi_where(where, params, "takeover_code", _as_tuple(filters.get("takeover")))
 
     host_substring = filters.get("host")
     if host_substring:
@@ -281,11 +317,6 @@ def _apply_filters(filters, now):
     if paas_zone:
         where.append("paas_zone = ?")
         params.append(paas_zone)
-
-    takeover = filters.get("takeover")
-    if takeover:
-        where.append("takeover_code = ?")
-        params.append(takeover)
 
     last_seen_source = filters.get("last_seen_source")
     if last_seen_source:
@@ -531,10 +562,30 @@ def parse_query_string(query_string):
     return dict(pairs)
 
 
+def _parse_query_string_with_multi(query_string):
+    """RV10: like `parse_query_string`, but a repeated key on one of
+    `MULTI_SELECT_KEYS` is collected into a tuple of every value given, in
+    order, instead of being collapsed to its last occurrence. Every other
+    key keeps `parse_query_string`'s plain single-value behaviour - only
+    mcp_state/takeover/arm are multi-select."""
+    pairs = parse_qsl(query_string, keep_blank_values=False)
+    single = {}
+    multi = {key: [] for key in MULTI_SELECT_KEYS}
+    for key, value in pairs:
+        if key in MULTI_SELECT_KEYS:
+            multi[key].append(value)
+        else:
+            single[key] = value
+    return single, {key: tuple(values) for key, values in multi.items()}
+
+
 def filters_to_query_string(params):
     """Plain dict -> a URL query string, dropping empty values so 'any' never
-    appears as a literal query param."""
-    return urlencode({k: v for k, v in params.items() if v})
+    appears as a literal query param. `doseq=True` so a tuple value (RV10's
+    multi-select axes) serialises as one repeated `key=value` pair per
+    element rather than `str(tuple(...))` - it leaves a plain string value
+    untouched (urlencode treats str/bytes as scalars even under doseq)."""
+    return urlencode({k: v for k, v in params.items() if v}, doseq=True)
 
 
 # --- rendering ---------------------------------------------------------------
@@ -751,12 +802,55 @@ def _apply_axis_suppression(filters, key, values, label, fallback):
     return False, None
 
 
+def _apply_axis_suppression_multi(filters, key, values, label, fallback):
+    """RV10 + RV03: the multi-select form of `_apply_axis_suppression` -
+    `arm` is both data-driven (its options are the DB's own current
+    distinct values) and, per this story, multi-select. Same suppression
+    rule as the single-value version: fewer than 2 distinct values loaded
+    means the control cannot narrow anything and must not render, with any
+    stale query-string value(s) for it dropped and named, plural-safe,
+    rather than silently applied."""
+    if len(set(values)) >= 2:
+        filters[key], note = _validate_choices(filters[key], tuple(values), label, fallback)
+        return True, note
+    raw = filters[key]
+    filters[key] = ()
+    if raw:
+        names = ", ".join(repr(v) for v in raw)
+        verb = "was" if len(raw) == 1 else "were"
+        return False, (
+            f"{label} has fewer than 2 distinct values loaded - its filter is "
+            f"hidden, so {names} {verb} dropped."
+        )
+    return False, None
+
+
 def _select_field(name, options, current, label):
     opts = ['<option value="">any</option>']
     for value, text in options:
         selected = " selected" if value == current else ""
         opts.append(f'<option value="{_e(value)}"{selected}>{_e(text)}</option>')
     return f'<label>{_e(label)}<select name="{name}">{"".join(opts)}</select></label>'
+
+
+def _select_field_multi(name, options, current_values, label):
+    """RV10: the multi-select form of `_select_field` - a native HTML
+    `<select multiple>`. A GET form serialises it as one `name=value` pair
+    per selected option, which is exactly what `render_body`'s query-string
+    parsing reads back as a tuple - the "no client-side state" contract
+    (targets.py's own module docstring) holds unchanged: the browser still
+    puts the whole filter state into the URL on submit. No `any` option -
+    selecting nothing already means unconstrained, so a sentinel value
+    would just be a second way to say that."""
+    opts = []
+    for value, text in options:
+        selected = " selected" if value in current_values else ""
+        opts.append(f'<option value="{_e(value)}"{selected}>{_e(text)}</option>')
+    size = min(max(len(options), 3), 8)
+    return (
+        f'<label>{_e(label)}<select name="{name}" multiple size="{size}">'
+        f'{"".join(opts)}</select></label>'
+    )
 
 
 # D57: a bare `int(raw)` accepts Python-only int syntax the UI can never
@@ -816,6 +910,28 @@ def _validate_choice(raw, valid_values, label, fallback):
     return "", f"{raw!r} isn't a known {label} — showing {fallback}."
 
 
+def _validate_choices(raw_values, valid_values, label, fallback):
+    """RV10: the multi-select form of `_validate_choice`. Every value in
+    `raw_values` is checked independently; every value that fails is
+    reported BY NAME, not just the first - a two-value drop must name both
+    (the requirement's own AC3), not read as if only one value had been
+    given. `kept` (a tuple, possibly empty) is what actually filters;
+    `fallback` is only quoted when NOTHING survives, since a partial drop
+    still narrows on the values that did validate."""
+    valid_set = set(valid_values)
+    kept = tuple(v for v in raw_values if v in valid_set)
+    dropped = [v for v in raw_values if v not in valid_set]
+    if not dropped:
+        return kept, None
+    names = ", ".join(repr(d) for d in dropped)
+    verb_clause = f"isn't a known {label}" if len(dropped) == 1 else f"aren't known {label} values"
+    if kept:
+        tail = f"still filtering on {', '.join(repr(k) for k in kept)}"
+    else:
+        tail = f"showing {fallback}"
+    return kept, f"{names} {verb_clause} — {tail}."
+
+
 def _validate_host(raw):
     """D54: a NUL byte truncates a C-level LIKE pattern mid-string, so a
     search for "a\\x00zzzzz" silently ran (and counted) the query for "a%"
@@ -862,6 +978,16 @@ def _active_filters_description(persisted):
     for key, value in persisted.items():
         if key == "host":
             parts.append(f"host contains {value!r}")
+        elif isinstance(value, tuple):
+            # RV10: a multi-select axis reasons about the selected SET, not
+            # a single value. A one-value selection still reads as the
+            # familiar "key=value" (identical to the pre-RV10, single-select
+            # rendering); two or more use "in (A, B)" so a multi-value
+            # selection never reads as if only one value were active.
+            if len(value) == 1:
+                parts.append(f"{key}={value[0]}")
+            else:
+                parts.append(f"{key} in ({', '.join(value)})")
         else:
             parts.append(f"{key}={value}")
     return ", ".join(parts)
@@ -876,11 +1002,13 @@ def _nav_query_string(persisted, page_size, page):
 
 
 def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
-    params = parse_query_string(query_string)
+    params, multi_params = _parse_query_string_with_multi(query_string)
     page, page_note = _parse_page(params.get("page"))
     page_size, size_note = _parse_page_size(params.get("page_size"), page_size)
     expanded = {h for h in (params.get("expand") or "").split(",") if h}
-    filters = {k: params.get(k, "") for k in FILTER_KEYS}
+    filters = {k: params.get(k, "") for k in FILTER_KEYS if k not in MULTI_SELECT_KEYS}
+    for key in MULTI_SELECT_KEYS:
+        filters[key] = multi_params[key]
 
     resolved_now = _parse_now(now) if now is not None else census_now(conn)
 
@@ -902,13 +1030,15 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     # offers can never be "valid" either.
     filters["mcp_confidence"], mcp_confidence_note = _validate_choice(
         filters["mcp_confidence"], _MCP_CONFIDENCE_OPTIONS, "MCP confidence value", "all confidence levels")
-    filters["mcp_state"], mcp_state_note = _validate_choice(
+    # RV10: multi-select - every given value validated independently, all
+    # dropped values named together (never just the first).
+    filters["mcp_state"], mcp_state_note = _validate_choices(
         filters["mcp_state"], _MCP_STATE_OPTIONS, "mcp_state value", "all mcp states")
     filters["last_seen_source"], last_seen_source_note = _validate_choice(
         filters["last_seen_source"], _LAST_SEEN_SOURCE_OPTIONS, "last-seen source", "all sources")
-    filters["takeover"], takeover_note = _validate_choice(
+    filters["takeover"], takeover_note = _validate_choices(
         filters["takeover"], tuple(TAKEOVER_LABELS), "takeover state", "all takeover states")
-    arm_renders, arm_note = _apply_axis_suppression(
+    arm_renders, arm_note = _apply_axis_suppression_multi(
         filters, "arm", arm_values, "arm", "all arms")
     snapshot_renders, snapshot_note = _apply_axis_suppression(
         filters, "snapshot", snapshot_values, "snapshot", "all snapshots")
@@ -946,13 +1076,15 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     filter_html = "".join([
         _select_field("mcp_confidence", _opt_pairs(_MCP_CONFIDENCE_OPTIONS), filters["mcp_confidence"], "MCP confidence"),
-        _select_field("mcp_state", _opt_pairs(_MCP_STATE_OPTIONS), filters["mcp_state"], "MCP state"),
+        # RV10: multi-select - mcp_state/takeover/arm only, per the user's
+        # decision; every other axis on this form stays single-select.
+        _select_field_multi("mcp_state", _opt_pairs(_MCP_STATE_OPTIONS), filters["mcp_state"], "MCP state"),
         _select_field("last_seen_live", _last_seen_live_options(resolved_now.date().isoformat()), filters["last_seen_live"], "Last seen live"),
         _select_field("last_seen_source", _opt_pairs(_LAST_SEEN_SOURCE_OPTIONS), filters["last_seen_source"], "Last seen source"),
-        _select_field("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
+        _select_field_multi("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
         # RV03: rendered only when the axis actually holds >=2 distinct
-        # values on this census - see _apply_axis_suppression.
-        _select_field("arm", _opt_pairs(arm_values), filters["arm"], "Arm") if arm_renders else "",
+        # values on this census - see _apply_axis_suppression_multi.
+        _select_field_multi("arm", _opt_pairs(arm_values), filters["arm"], "Arm") if arm_renders else "",
         _select_field("snapshot", _opt_pairs(snapshot_values), filters["snapshot"], "Snapshot") if snapshot_renders else "",
         _select_field("domain_class", _opt_pairs(domain_class_values), filters["domain_class"], "Domain class"),
         _select_field("kind", _opt_pairs(_KIND_OPTIONS), filters["kind"], "Kind"),
