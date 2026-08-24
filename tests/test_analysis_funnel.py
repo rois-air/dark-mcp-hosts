@@ -535,6 +535,87 @@ def test_confidence_state_breakdown_raises_named_error_on_injected_mismatch(conn
     assert "mcp_confidence state breakdown (CONFIRMED)" in str(excinfo.value)
 
 
+# --- RV05: one grounded sentence per confidence tier, replacing the old
+# long-form _CONFIDENCE_GLOSS prose --------------------------------------
+
+def test_confidence_pane_carries_one_grounded_sentence_per_tier(conn):
+    # AC1: each of the four tiers carries exactly one sentence naming what
+    # evidence puts a row in it - the sentence text is the module's own
+    # per-tier constant, not a bare restatement of the tier's enum/label.
+    body = funnel.render_body(conn)
+    conf_start = body.index("MCP confidence</div>")
+    # Bound the pane at its own composition cross-reference paragraph, not
+    # the next stage's marker - the xref carries a `<p class="gloss">` of
+    # its own, right after the last (None) band, which would otherwise be
+    # counted as that band's tier sentence.
+    conf_end = body.index('<p class="gloss">Per-run composition: see the', conf_start)
+    conf_section = body[conf_start:conf_end]
+    markers = ["Confirmed</div>", "Probable</div>", "Indicated</div>", "None</div>"]
+    positions = [conf_section.index(m) for m in markers] + [len(conf_section)]
+    for i, tier in enumerate(("CONFIRMED", "PROBABLE", "INDICATED", "NONE")):
+        band_html = conf_section[positions[i]:positions[i + 1]]
+        assert band_html.count('<p class="gloss">') == 1
+        template = funnel._CONFIDENCE_TIER_GLOSS[tier]
+        for piece in re.split(r"\{[^}]*\}", template):
+            if piece.strip():
+                assert html.unescape(piece) in html.unescape(band_html)
+
+
+def test_confidence_tier_sentence_counts_come_from_the_state_breakdown_query(conn):
+    # AC2: every number a tier sentence cites equals the value queried for
+    # that tier's own confidence_state_breakdown - never a literal baked
+    # into the template (test_analysis_no_hardcoded_counts.py guards the
+    # constant itself; this proves the RENDERED number tracks the query).
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    breakdown = funnel.confidence_state_breakdown(conn, bands)
+    body = funnel.render_body(conn)
+    probable = breakdown.get("PROBABLE", {})
+    assert f"{probable.get('MCP_OPEN_UNCONFIRMED', 0):,} probe targets" in body
+    assert f"{probable.get('MCP_ENDPOINT_PROBE_FAILED', 0):,} probe targets" in body
+    none_states = breakdown.get("NONE", {})
+    indeterminate = sum(
+        none_states.get(s, 0)
+        for s in ("INDETERMINATE_REDIRECT", "INDETERMINATE_WAF", "INDETERMINATE_TLS")
+    )
+    assert f"{none_states.get('UNREACHABLE', 0):,} unreachable" in body
+    assert f"{indeterminate:,} indeterminate" in body
+
+
+def test_confidence_tier_sentence_negative_case_mutated_state_changes_the_number(conn):
+    # Negative case for AC2: swapping the mcp_state a sentence's count is
+    # read from must change the rendered sentence.
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    breakdown = funnel.confidence_state_breakdown(conn, bands)
+    real = breakdown.get("PROBABLE", {})
+    correct_html = funnel._tier_sentence_html("PROBABLE", real)
+    mutated = dict(real)
+    mutated["MCP_OPEN_UNCONFIRMED"] = mutated.get("MCP_OPEN_UNCONFIRMED", 0) + 999_999
+    mutated_html = funnel._tier_sentence_html("PROBABLE", mutated)
+    assert mutated_html != correct_html
+    assert "999,999" not in correct_html
+    assert f"{real.get('MCP_OPEN_UNCONFIRMED', 0) + 999_999:,}" in mutated_html
+
+
+def test_confidence_pane_header_names_scope_and_reconciles_to_the_header_total(conn):
+    # AC3: the pane header states the population it is scoped to
+    # (MCP-positive) and the count excluded from it (the None tier), and
+    # those two figures plus the header's own all-targets total reconcile.
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    none_targets = bands["NONE"]["probe_targets"]
+    mcp_positive = sum(bands[b]["probe_targets"] for b in ("CONFIRMED", "PROBABLE", "INDICATED"))
+    assert mcp_positive + none_targets == header["probe_targets"]
+    body = funnel.render_body(conn)
+    conf_start = body.index("MCP confidence</div>")
+    dark_start = body.index("Live / dark</div>")
+    conf_section = html.unescape(body[conf_start:dark_start])
+    assert f"{mcp_positive:,} MCP-positive probe targets" in conf_section
+    assert f"{header['probe_targets']:,} probed" in conf_section
+    assert f"{none_targets:,} carry no MCP evidence" in conf_section
+
+
 def test_unreached_states_render_in_separate_confidence_tiers_never_merged(tmp_path):
     # AC3: on a fixture carrying both MCP_PRESENT_UNREACHED (INDICATED) and
     # MCP_ENDPOINT_PROBE_FAILED (PROBABLE) - the exact pair the dropped

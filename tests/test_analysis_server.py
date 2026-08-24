@@ -797,29 +797,6 @@ def test_checked_caveat_number_word_rises_to_three_with_a_third_bucket_over_http
         srv.server_close()
 
 
-def test_confidence_gloss_distinguishes_the_by_construction_side_over_http(tmp_path):
-    # D74: the mcp_confidence rung's host_rows _assert_sum can never raise on
-    # any DB state - CONFIDENCE_HOST_ROWS_SQL groups the exact same UNION ALL
-    # (HOST_GRAIN_UNION_SQL) that header_counts' own names+ip_hosts sums, so
-    # a GROUP BY count(*) over it is guaranteed to add back up to that same
-    # total. The probe_targets side IS an independent cross-table check
-    # (inventory_derived vs inventory). The rendered gloss must say so, in
-    # words, on the page - not just leave both sides looking equally
-    # "verified" to a reader who can't see the SQL behind them.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
-    srv = _running_server(db_path)
-    try:
-        status, body = _get(srv, "/funnel")
-        assert status == 200
-        assert "by construction" in body
-        assert "can never fail to add up" in body
-        assert "independently" in body
-        assert "a real cross-table equality that could genuinely fail" in body
-    finally:
-        srv.shutdown()
-        srv.server_close()
-
-
 def test_last_seen_source_options_partition_the_full_inventory_over_http(tmp_path):
     # D81: PROBE + SEED alone left the real census's 1,097 NULL-source rows
     # with no way to select them - ABSENT closes that (D57's fix, already in

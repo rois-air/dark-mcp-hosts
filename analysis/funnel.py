@@ -267,8 +267,9 @@ def confidence_bands(conn, expected_host_rows, expected_targets):
     `_assert_sum` right after it IS independent: `CONFIDENCE_TARGETS_SQL`
     reads `inventory_derived` while `expected_targets` is `count(*) FROM
     inventory`, two different tables that can genuinely diverge. The
-    rendered gloss (`_CONFIDENCE_GLOSS`) states this distinction in words,
-    on the page, rather than only in this comment."""
+    RV05 retired the paragraph that used to state this distinction on the
+    page (the confidence pane now carries one grounded sentence per tier
+    instead) - this comment is where the distinction lives now."""
     host_rows = dict(conn.execute(CONFIDENCE_HOST_ROWS_SQL).fetchall())
     target_rows = dict(conn.execute(CONFIDENCE_TARGETS_SQL).fetchall())
     any_port_hosts = dict(conn.execute(CONFIDENCE_ANY_PORT_HOSTS_SQL).fetchall())
@@ -596,24 +597,66 @@ _TOP_CAVEAT = (
     "target ids."
 )
 
-_CONFIDENCE_GLOSS = (
-    'Two different classes, at two different grains — never one population. '
-    '{host_rows} hosts (host grain: names and IP-keyed together, each host '
-    'rolled up by its OWN strongest port) sums to {host_rows} <b>by '
-    'construction</b> — every host-grain row falls into exactly one band, so '
-    'this side can never fail to add up; it is kept as a regression guard, '
-    'not a live check. {targets} probe targets (port grain: every port '
-    'counted once) is checked <b>independently</b>, against the separate '
-    '<code>inventory</code> table this rung\'s own <code>inventory_derived'
-    '</code> bands are not read from — a real cross-table equality that '
-    'could genuinely fail. A band with more targets than hosts is a '
-    'multi-port host with a weaker port sitting in another band, not a '
-    'miscount — see each band\'s own two figures below. <b>Confirmed</b> means '
-    'protocol-level proof — a handshake, or an RFC 9728 challenge on a located '
-    'endpoint. It does <em>not</em> mean reachable — expand a tier below for '
-    'the raw <code>mcp_state</code> values behind it, which is where reachable '
-    'versus auth-gated versus disabled is actually decided.'
-)
+# RV05: one sentence per mcp_confidence tier, grounded in s3_classify.py's own
+# branches (dashboard-review.md, 2026-08-24) - replacing the long-form
+# _CONFIDENCE_GLOSS prose this constant used to hold. The grey-area tiers
+# (PROBABLE/INDICATED) get the words a reader is most likely to over-read the
+# number without; CONFIRMED/NONE are the least ambiguous and stay short. Every
+# count either sentence cites comes from `_tier_sentence_html`'s own
+# confidence_state_breakdown lookup below, never a literal - the
+# _CONFIDENCE_TIER_GLOSS name is scanned by
+# test_no_hardcoded_counts_in_caveat_or_gloss_strings the same as every other
+# GLOSS-suffixed constant in this module.
+_CONFIDENCE_TIER_GLOSS = {
+    "CONFIRMED": (
+        "We spoke MCP to it: a completed handshake or <code>server/discover</code> "
+        "reply, an HTTP auth-challenge status carrying an MCP-specific marker "
+        "(RFC 9728), or a body saying MCP is switched off."
+    ),
+    "PROBABLE": (
+        "MCP-specific evidence in a response we actually got, but never a "
+        "completed handshake: a 2xx carrying an <code>mcp-session-id</code> "
+        "header and nothing further ({open_unconfirmed} probe targets), or MCP "
+        "proof tokens present while the endpoint probe itself failed "
+        "({endpoint_probe_failed} probe targets)."
+    ),
+    "INDICATED": (
+        "We never obtained MCP evidence ourselves — the seed said MCP (a "
+        "leaked <code>mcp-session-id</code> in a TLS banner, or a registry "
+        "listing) and our probe never reached the endpoint. The weakest tier."
+    ),
+    "NONE": (
+        "Probed, no MCP evidence — including {unreachable} unreachable and "
+        "{indeterminate} indeterminate (TLS/WAF/redirect) probe targets, where "
+        "the honest reading is “we couldn't tell,” not “it isn't "
+        "MCP.”"
+    ),
+}
+
+
+def _tier_sentence_html(tier, states):
+    """RV05: renders `_CONFIDENCE_TIER_GLOSS[tier]`, filling in the tiers that
+    cite a sub-count from `states` - this tier's own slice of
+    `confidence_state_breakdown` (mcp_state -> probe_targets), never a
+    literal, so the sentence's numbers track whichever snapshot set is
+    loaded. `states` may be missing a key entirely (a fixture with no rows in
+    that mcp_state) - `.get(..., 0)` renders zero rather than raising."""
+    sentence = _CONFIDENCE_TIER_GLOSS[tier]
+    if tier == "PROBABLE":
+        sentence = sentence.format(
+            open_unconfirmed=_n(states.get("MCP_OPEN_UNCONFIRMED", 0)),
+            endpoint_probe_failed=_n(states.get("MCP_ENDPOINT_PROBE_FAILED", 0)),
+        )
+    elif tier == "NONE":
+        indeterminate = sum(
+            states.get(s, 0)
+            for s in ("INDETERMINATE_REDIRECT", "INDETERMINATE_WAF", "INDETERMINATE_TLS")
+        )
+        sentence = sentence.format(
+            unreachable=_n(states.get("UNREACHABLE", 0)),
+            indeterminate=_n(indeterminate),
+        )
+    return f'<p class="gloss">{sentence}</p>'
 
 _IP_EXCLUSION_GLOSS = (
     '<b>{names} names</b> is the true hostname count. <b>{ip_hosts} IP-keyed '
@@ -1067,12 +1110,33 @@ def render_body(conn, watch_dir=None, provenance=None):
         f'<p class="gloss">{targets_gloss}</p>'
     )
 
+    # RV05: the pane's own header - which population it is scoped to
+    # (MCP-positive) and the count excluded from it (the NONE tier) - so the
+    # scoping is visible without reading a paragraph. `mcp_positive_targets`
+    # is true by construction (confidence_bands() above already asserts these
+    # bands sum to `probe_targets`); the _assert_sum below is a regression
+    # guard against a future band being dropped from _CONFIDENCE_ORDER's sum,
+    # not an independent cross-table check (same distinction D74 draws for
+    # confidence_bands' own host_rows assert).
+    none_targets = conf_bands.get("NONE", {"probe_targets": 0})["probe_targets"]
+    mcp_positive_targets = sum(
+        conf_bands[b]["probe_targets"] for b in ("CONFIRMED", "PROBABLE", "INDICATED") if b in conf_bands
+    )
+    _assert_sum("mcp_confidence pane header", mcp_positive_targets + none_targets, probe_targets)
+    conf_header_html = (
+        f'<div class="big">{_n(mcp_positive_targets)} MCP-positive probe targets '
+        f'<small>&middot; {_n(probe_targets)} probed &middot; {_n(none_targets)} carry no '
+        f'MCP evidence (<b>None</b> tier, below)</small></div>'
+    )
+
     conf_val = (
-        '<div class="bands">'
+        conf_header_html
+        + '<div class="bands">'
         + "".join(
             _band_html(
                 derive.CONFIDENCE_LABELS[band], conf_bands[band],
-                _confidence_breakdown_html(conf_breakdown.get(band, {})),
+                _tier_sentence_html(band, conf_breakdown.get(band, {}))
+                + _confidence_breakdown_html(conf_breakdown.get(band, {})),
             )
             for band in _CONFIDENCE_ORDER if band in conf_bands
         )
@@ -1083,7 +1147,6 @@ def render_body(conn, watch_dir=None, provenance=None):
         # dynamic rather than hardcoded so a future scoped confidence band
         # would flip this automatically.
         + _composition_xref(strip_rows, strip_rows)
-        + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=_n(host_rows), targets=_n(probe_targets))}</p>'
     )
 
     reason_split_card = derivations.dark_narrow_reason_split(conn)
