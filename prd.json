@@ -1089,7 +1089,7 @@
         "In --dry-run the injected client records zero create calls while price lookups still happened.",
         "A successful purchase logs PURCHASED with price and expires_at, privacy on, auto-renew off."
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T38",
