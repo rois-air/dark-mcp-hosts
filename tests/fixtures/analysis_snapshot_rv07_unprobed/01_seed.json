@@ -1,0 +1,40 @@
+[
+  {
+    "aliases": [],
+    "authority": "rv07a.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "fixture",
+        "observed_at": null,
+        "query": null,
+        "source": "shodan:rv07"
+      }
+    ],
+    "ssl": null,
+    "target_id": "rv07a.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "rv07b.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "fixture",
+        "observed_at": null,
+        "query": null,
+        "source": "shodan:rv07"
+      }
+    ],
+    "ssl": null,
+    "target_id": "rv07b.example:443"
+  }
+]

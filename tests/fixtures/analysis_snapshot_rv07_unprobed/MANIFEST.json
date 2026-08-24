@@ -1,0 +1,22 @@
+{
+  "code_commit": "1207120712071207120712071207120712071207",
+  "code_commit_subject": "fixture: RV07 unprobed-seed row",
+  "seed": {
+    "source_counts": {
+      "shodan:rv07": 2
+    },
+    "sources": [
+      "shodan:rv07"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_rv07_unprobed",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-24",
+  "why": "RV07 fixture: one seeded target with no matching state row at all (unprobed_seed's positive case) - scrubbed by construction (.example hostnames)."
+}

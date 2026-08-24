@@ -551,6 +551,36 @@ def seedless_state_reconciliation(conn):
     }
 
 
+# RV07: the mirror image of SEEDLESS_STATE_SQL - reads `unprobed_seed`
+# (inventory.py's materialised seed-LEFT-JOIN-state anti-join), never `seed`/
+# `state` directly, for the same reason: this feeds funnel.py's render path,
+# which is guarded against scanning `state` directly.
+UNPROBED_SEED_SQL = "SELECT count(*) FROM unprobed_seed"
+
+
+def unprobed_seed_count(conn):
+    """D107/RV07: how many `seed` rows have no matching `state` row at all -
+    a target this census claimed to have seeded but never actually probed.
+    0 on every frozen snapshot today (s3_classify.py writes a `state` row
+    for every seed row it processes, however the probe went), which is
+    exactly why the PaaS-zone card can name one column "Seeded & probed"
+    instead of two - but queried here, never assumed, so a future snapshot
+    that breaks the equality is a number that changes on its own."""
+    return conn.execute(UNPROBED_SEED_SQL).fetchone()[0]
+
+
+def seed_row_count(conn):
+    """RV07: the raw `seed` row count (D38: 67,817 on the real census) - the
+    (snapshot, target_id) grain, which sums to MORE than the deduplicated
+    `inventory`/funnel-header `probe_targets` figure (65,659) whenever a
+    target is seeded by more than one loaded snapshot. Unlike `state`/
+    `captures`/`verdicts`, `seed` carries no join or aggregation cost D18
+    needed to hide behind a materialised table - a plain `count(*)` is
+    queried directly here, same as several existing render-time callers
+    (server.py, runs.py)."""
+    return conn.execute("SELECT count(*) FROM seed").fetchone()[0]
+
+
 def dark_field_disagreement(conn):
     """D22: `resolution_status` and `dark_hosts` (the per-alias
     `host_dark_reason` list s3_classify.py writes) disagree on which names

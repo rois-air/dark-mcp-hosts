@@ -759,6 +759,62 @@ def test_seedless_state_reconciliation_never_scans_state_or_seed_directly(d40_co
         assert "FROM seed " not in stmt and "JOIN seed" not in stmt
 
 
+# --- unprobed_seed_count / seed_row_count (RV07) ------------------------------
+
+FIXTURE_RV07_UNPROBED = os.path.join(HERE, "fixtures", "analysis_snapshot_rv07_unprobed")
+
+
+def test_unprobed_seed_count_is_zero_when_every_seed_row_has_a_state_row(conn):
+    # FIXTURE_REGISTRY + FIXTURE_WEB (the shared `conn` fixture) carry no
+    # seed-but-unprobed rows - the real-census baseline RV07 is filed
+    # against (0 seeded-but-unprobed on every frozen snapshot today).
+    assert derivations.unprobed_seed_count(conn) == 0
+
+
+def test_unprobed_seed_count_is_nonzero_on_a_fixture_built_to_have_one(tmp_path):
+    # RV07 acceptance criterion: a fixture with a seeded target and no
+    # matching state row must make this figure non-zero, so the panel's
+    # "every seeded target was probed" identity claim is a queried fact,
+    # never an assumption baked into the label.
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_RV07_UNPROBED, path)
+    c = sqlite3.connect(path)
+    try:
+        assert derivations.unprobed_seed_count(c) == 1
+    finally:
+        c.close()
+
+
+def test_unprobed_seed_count_never_scans_state_or_seed_directly(d40_conn):
+    # Same D18/D34 render-path guard seedless_state_reconciliation follows -
+    # this must read the small materialised `unprobed_seed` table, never
+    # `state`/`seed` directly.
+    executed = []
+    d40_conn.set_trace_callback(executed.append)
+    try:
+        derivations.unprobed_seed_count(d40_conn)
+    finally:
+        d40_conn.set_trace_callback(None)
+    for stmt in executed:
+        assert "FROM state" not in stmt and "JOIN state" not in stmt
+        assert "FROM seed " not in stmt and "JOIN seed" not in stmt
+
+
+def test_seed_row_count_sums_raw_seed_rows_across_snapshots(tmp_path):
+    # D38's own reconciliation shape: raw seed rows sum to MORE than the
+    # deduplicated target count whenever a target is seeded by more than
+    # one loaded snapshot (67,817 vs 65,659 on the real census). FIXTURE_D40_A
+    # carries 2 seed rows, FIXTURE_D40_B carries 1 - 3 raw rows total.
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_D40_A, path)
+    load.load_snapshot(FIXTURE_D40_B, path)
+    c = sqlite3.connect(path)
+    try:
+        assert derivations.seed_row_count(c) == 3
+    finally:
+        c.close()
+
+
 # --- source-level guard --------------------------------------------------------
 
 def test_derivations_opens_no_path_and_no_network():

@@ -206,6 +206,20 @@ SEEDLESS_STATE_TABLE_SQL = (
     "WHERE s.target_id IS NULL"
 )
 
+# RV07: the mirror-image gap - `seed` rows with no matching `state` row, i.e.
+# a target that was seeded but never actually probed. 0 on every frozen
+# snapshot today (every seed row gets a state row out of s3_classify), but
+# queried rather than assumed, so a future snapshot that breaks that
+# equality shows up here instead of being silently assumed away. Same
+# materialise-at-load-time reason as `seedless_state`: this JOINs `state`,
+# and funnel.py's render path is guarded against scanning `state` directly.
+UNPROBED_SEED_TABLE_SQL = (
+    "CREATE TABLE unprobed_seed AS "
+    "SELECT s.snapshot AS snapshot, s.target_id AS target_id "
+    "FROM seed s LEFT JOIN state st ON st.target_id = s.target_id AND st.snapshot = s.snapshot "
+    "WHERE st.target_id IS NULL"
+)
+
 # D50: how many DISTINCT paths `captures` actually records for each
 # (target_id, snapshot) pair - materialised at load time for the same
 # reason `seedless_state` is (funnel.py's render path is guarded against
@@ -222,7 +236,9 @@ TARGET_PATH_PROBE_COUNTS_TABLE_SQL = (
 # same order both ways (drop derived-on-inventory before inventory itself;
 # rebuild inventory first so the other two see its fresh rows).
 _TABLES = ("inventory_host", "inventory_ip_host", "inventory")
-_ALL_NAMES = ("inventory_excluded_ip", "seedless_state", "target_path_probe_counts") + _TABLES
+_ALL_NAMES = (
+    "inventory_excluded_ip", "seedless_state", "unprobed_seed", "target_path_probe_counts",
+) + _TABLES
 _BUILD_VIEWS = (
     _INVENTORY_RECURSIVE_VIEW, _INVENTORY_HOST_RECURSIVE_VIEW, _INVENTORY_IP_HOST_RECURSIVE_VIEW,
 )
@@ -271,6 +287,7 @@ def ensure_views(conn):
 
     conn.execute(INVENTORY_EXCLUDED_IP_VIEW_SQL)
     conn.execute(SEEDLESS_STATE_TABLE_SQL)
+    conn.execute(UNPROBED_SEED_TABLE_SQL)
     conn.execute(TARGET_PATH_PROBE_COUNTS_TABLE_SQL)
     assert_snapshots_seen(conn)
 

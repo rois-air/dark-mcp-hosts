@@ -1330,10 +1330,11 @@ def render_body(conn, watch_dir=None, provenance=None):
 
 
 _PAAS_ZONE_MEANING = (
-    "Open MCP servers concentrate in the PaaS zones this census watches for. A zero row "
-    "means this census never looked there only for a zone with Probed = 0; for a zone "
-    "that WAS probed, a zero means it looked and found none, never that the zone is "
-    "empty."
+    "Open MCP servers concentrate in the PaaS zones this census watches for. \"Seeded "
+    "&amp; probed\" is one column, not two, because on this census the seeded and "
+    "probed populations of a zone are the same set. A zero row means this census never "
+    "looked there only for a zone with Seeded &amp; probed = 0; for a zone that WAS "
+    "probed, a zero means it looked and found none, never that the zone is empty."
 )
 # D87: the base string used to open with an UNCONDITIONAL "a zero here means never
 # looked", true only for a zone whose Probed cell is 0. Three real watchlist zones
@@ -1344,11 +1345,12 @@ _PAAS_ZONE_MEANING = (
 # land in either bucket on a given render.
 _PAAS_ZONE_NEVER_LOOKED_CLAUSE = (
     "<b>A zero here means this census never looked</b>, not that the zone is empty — "
-    "but only for a row whose Probed cell is 0."
+    "but only for a row whose Seeded &amp; probed cell is 0."
 )
 _PAAS_ZONE_LOOKED_ZERO_CLAUSE = (
-    "For a zone this census DID probe (Probed &gt; 0), a zero in a later column means "
-    "the opposite: it looked there and found none — checked, clean, not unexamined."
+    "For a zone this census DID probe (Seeded &amp; probed &gt; 0), a zero in a later "
+    "column means the opposite: it looked there and found none — checked, clean, not "
+    "unexamined."
 )
 _PAAS_ZONE_CAVEAT = (
     f"{_PAAS_ZONE_NEVER_LOOKED_CLAUSE} {_PAAS_ZONE_LOOKED_ZERO_CLAUSE} "
@@ -1362,7 +1364,53 @@ _PAAS_ZONE_CAVEAT = (
     "OPEN only when that port itself is OPEN — a host whose open port is shadowed by a "
     "stronger auth-gated port elsewhere counts here but not there."
 )
-_PAAS_ZONE_HEADERS = ["Zone", "Probed", "MCP present", "Open", "Seen by"]
+_PAAS_ZONE_HEADERS = ["Zone", "Seeded & probed", "MCP present", "Open", "Seen by"]
+
+
+def _paas_zone_seed_probe_note(unprobed, seedless, seed_rows, distinct_targets):
+    """RV07: the queried facts behind naming the renamed column "Seeded &
+    probed" rather than picking one of the two readings the old "Probed"
+    label invited. Every figure here is queried (unprobed_seed / seedless_
+    state / a raw seed count), never a literal, so a future snapshot that
+    breaks either identity changes this sentence on its own rather than
+    leaving a stale claim on the page.
+
+    `unprobed` (derivations.unprobed_seed_count): seed rows with no matching
+    state row - 0 today. `seedless` (derivations.seedless_state_
+    reconciliation's distinct_count): the INVERSE gap, state rows with no
+    matching seed row - 19 today - reported so the panel never implies the
+    reverse identity (RV07's own acceptance criterion). `seed_rows` vs
+    `distinct_targets`: the raw seed-row count is higher than the
+    deduplicated target count whenever a target is seeded by more than one
+    loaded snapshot - explained here so a reader comparing the seed file's
+    line count to this table does not read the gap as missing targets."""
+    if unprobed == 0:
+        identity = "every seeded target was probed (0 seeded-but-unprobed)"
+    else:
+        identity = f"{unprobed:,} seeded target{'s' if unprobed != 1 else ''} were never probed at all"
+    if seedless == 0:
+        reverse = "the reverse also holds: no probed target here lacks a seed record"
+    else:
+        reverse = (
+            f"the reverse identity does NOT hold: {seedless:,} probed target"
+            f"{'s' if seedless != 1 else ''} across this census carry no seed record at all"
+        )
+    if seed_rows == distinct_targets:
+        rows_note = (
+            f"the seed file's {seed_rows:,} rows and the {distinct_targets:,} distinct "
+            "targets they resolve to are the same count here"
+        )
+    else:
+        gap = seed_rows - distinct_targets
+        rows_note = (
+            f"the seed file holds {seed_rows:,} rows against {distinct_targets:,} "
+            f"distinct targets — the {gap:,} extra rows are the SAME target seeded "
+            "again by a later snapshot, never a target that went missing"
+        )
+    return (
+        f"\"Seeded &amp; probed\" is one column, not two: {identity} — and {reverse}. "
+        f"Separately, {rows_note}."
+    )
 
 
 def _join_and(items):
@@ -1628,6 +1676,16 @@ def _paas_zone_card_html(conn):
         f"{_e(progression.sql)}</pre></details>"
     )
 
+    # RV07: the "Seeded & probed" column name is only honest because these
+    # two populations are queried, never assumed, to be the same set (see
+    # _paas_zone_seed_probe_note's own docstring for what each figure is).
+    seed_probe_note = _paas_zone_seed_probe_note(
+        unprobed=derivations.unprobed_seed_count(conn),
+        seedless=derivations.seedless_state_reconciliation(conn)["distinct_count"],
+        seed_rows=derivations.seed_row_count(conn),
+        distinct_targets=header_counts(conn)["probe_targets"],
+    )
+
     return cards.render_card(
         heading,
         meaning,
@@ -1636,7 +1694,7 @@ def _paas_zone_card_html(conn):
         numeric_columns={"probed", "mcp_present", "open_count"},
         mono_columns={"zone"},
         pill={"seen_by": _seen_by_pill_variant},
-        caveat=_paas_zone_caveat(card.rows, set(_arm_run_counts(conn))),
+        caveat=f"{seed_probe_note} {_paas_zone_caveat(card.rows, set(_arm_run_counts(conn)))}",
         extra_html=headline_query_html,
         partition=cards.PartitionSpec(
             column="mcp_present", expected_total=watchlist_total,

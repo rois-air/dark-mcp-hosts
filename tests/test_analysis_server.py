@@ -1122,7 +1122,7 @@ def test_th_class_n_on_every_numeric_column_header_across_all_routes(tmp_path):
     try:
         _, index_body = _get(srv, "/")
         for needle in (
-            '<th class="n">Probed</th>', '<th class="n">MCP present</th>',
+            '<th class="n">Seeded &amp; probed</th>', '<th class="n">MCP present</th>',
             '<th class="n">Open</th>', '<th class="n">Targets</th>',
         ):
             assert needle in index_body, needle

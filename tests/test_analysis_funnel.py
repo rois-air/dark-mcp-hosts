@@ -2213,19 +2213,119 @@ def test_paas_zone_caveat_scopes_never_looked_to_probed_zero_rows_over_http(tmp_
         # the "never looked" claim must carry its own Probed = 0 qualifier, so it is
         # never an unqualified assertion about every zero cell on the page.
         assert funnel._PAAS_ZONE_NEVER_LOOKED_CLAUSE in caveat
-        assert "Probed cell is 0" in funnel._PAAS_ZONE_NEVER_LOOKED_CLAUSE
+        assert "Seeded &amp; probed cell is 0" in funnel._PAAS_ZONE_NEVER_LOOKED_CLAUSE
 
         # a row that WAS probed and carries a zero must be covered by a SEPARATE,
         # distinct clause that says the opposite of "never looked".
         assert funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE in caveat
         assert "never looked" not in funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE
-        assert "Probed &gt; 0" in funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE
+        assert "Seeded &amp; probed &gt; 0" in funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE
 
         # the two clauses are genuinely distinct sentences, not the same text twice.
         assert funnel._PAAS_ZONE_NEVER_LOOKED_CLAUSE != funnel._PAAS_ZONE_LOOKED_ZERO_CLAUSE
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- RV07: "Probed" named as both seeded AND probed, with the 0/19-skipped facts ---
+
+FIXTURE_RV07_UNPROBED = os.path.join(HERE, "fixtures", "analysis_snapshot_rv07_unprobed")
+
+
+def test_paas_zone_column_never_labelled_probed_alone(conn):
+    # AC1: no column is labelled "Probed" alone - it names both readings.
+    assert "Probed" not in funnel._PAAS_ZONE_HEADERS
+    assert funnel._PAAS_ZONE_HEADERS[1] == "Seeded & probed"
+    body = funnel.render_body(conn)
+    section = body.split('id="paas-zone-watchlist"')[1].split("</table>", 1)[0]
+    assert "<th class=\"n\">Probed</th>" not in section
+    assert "Seeded &amp; probed" in section
+
+
+def test_paas_zone_seed_probe_note_states_the_zero_skipped_figure_as_queried(conn):
+    # AC2: the seeded-but-unprobed count is displayed as a queried figure,
+    # and on this fixture set (no manufactured gap) it is 0.
+    assert derivations.unprobed_seed_count(conn) == 0
+    body = funnel.render_body(conn)
+    section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+    assert "every seeded target was probed (0 seeded-but-unprobed)" in section
+
+
+def test_paas_zone_seed_probe_note_changes_when_a_seeded_target_is_unprobed(tmp_path):
+    # AC3: build a fixture with a seeded-but-unprobed target and confirm the
+    # figure goes non-zero AND the identity sentence stops claiming equality.
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_RV07_UNPROBED, path)
+    c = sqlite3.connect(path)
+    try:
+        assert derivations.unprobed_seed_count(c) == 1
+        body = funnel.render_body(c)
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        assert "every seeded target was probed" not in section
+        assert "1 seeded target were never probed at all" in section
+    finally:
+        c.close()
+
+
+def test_paas_zone_seed_probe_note_explains_the_seed_rows_vs_distinct_targets_gap(tmp_path):
+    # AC4: a reader comparing the raw seed file's row count to this table
+    # must be told a target seeded twice is not two targets that vanished.
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_D12_A, path)
+    load.load_snapshot(FIXTURE_D12_B, path)
+    c = sqlite3.connect(path)
+    try:
+        seed_rows = derivations.seed_row_count(c)
+        distinct_targets = funnel.header_counts(c)["probe_targets"]
+        body = funnel.render_body(c)
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        if seed_rows != distinct_targets:
+            assert f"{seed_rows:,} rows" in section
+            assert f"{distinct_targets:,} distinct targets" in section
+            assert "never a target that went missing" in section
+        else:
+            assert "the same count here" in section
+    finally:
+        c.close()
+
+
+def test_paas_zone_seed_probe_note_never_implies_the_reverse_identity(conn):
+    # AC6: the panel must state the inverse gap (probed/classified targets
+    # with no seed record) and never claim the reverse identity holds when
+    # it doesn't have to hold - this fixture set has none (seedless == 0),
+    # so the note must say the reverse holds too, not stay silent about it.
+    seedless = derivations.seedless_state_reconciliation(conn)["distinct_count"]
+    body = funnel.render_body(conn)
+    section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+    if seedless == 0:
+        assert "the reverse also holds: no probed target here lacks a seed record" in section
+    else:
+        assert f"{seedless:,} probed target" in section
+        assert "carry no seed record at all" in section
+
+
+FIXTURE_D40_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt")
+FIXTURE_D40_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt_2")
+
+
+def test_paas_zone_seed_probe_note_names_the_inverse_gap_on_a_seedless_fixture(tmp_path):
+    # AC6, the positive case: D40's own fixture pair has 19-shaped seedless
+    # rows (2 distinct here) - the note must name that figure, never imply
+    # every probed target traces back to a seed record.
+    path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_D40_A, path)
+    load.load_snapshot(FIXTURE_D40_B, path)
+    c = sqlite3.connect(path)
+    try:
+        seedless = derivations.seedless_state_reconciliation(c)["distinct_count"]
+        assert seedless == 2
+        body = funnel.render_body(c)
+        section = body.split('id="paas-zone-watchlist"')[1].split('<div class="followups">')[0]
+        assert "the reverse identity does NOT hold: 2 probed targets" in section
+        assert "carry no seed record at all" in section
+    finally:
+        c.close()
 
 
 # --- D98: "of those [disagreeing], N are impossible" must be a true subset --
