@@ -306,8 +306,14 @@ def _literal_texts(node):
 def _render_card_text_arguments(func_node):
     """(label, value_node) for the heading (1st positional argument) and
     each of caveat=/gloss=/meaning=/details_note= on every render_card(...)
-    call inside `func_node` - a Name argument is traced back to its nearest
-    preceding assignment IN THIS SAME FUNCTION."""
+    call inside `func_node`, PLUS (RV12) the same-named keys of any
+    `return {...}` dict literal in `func_node` - a payload-builder function
+    (e.g. `funnel._paas_zone_payload`) returns exactly this shape instead of
+    calling render_card directly, and its caller assembles the call one
+    function away; a hardcoded count in the dict's own "heading"/"caveat"/
+    etc. value is exactly as real a defect as one in a keyword argument. A
+    Name value is traced back to its nearest preceding assignment IN THIS
+    SAME FUNCTION either way."""
     assignments = {}
     for node in ast.walk(func_node):
         if isinstance(node, ast.Assign):
@@ -326,6 +332,16 @@ def _render_card_text_arguments(func_node):
                     value_node = assignments.get(value_node.id)
                 if value_node is not None:
                     yield label, value_node
+        elif isinstance(node, ast.Dict):
+            for key_node, value_node in zip(node.keys, node.values):
+                if not (isinstance(key_node, ast.Constant) and isinstance(key_node.value, str)):
+                    continue
+                if key_node.value != "heading" and key_node.value not in _RENDER_CARD_TEXT_KWARGS:
+                    continue
+                if isinstance(value_node, ast.Name):
+                    value_node = assignments.get(value_node.id)
+                if value_node is not None:
+                    yield key_node.value, value_node
 
 
 def _render_card_text_literals(source_text):

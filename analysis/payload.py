@@ -88,6 +88,20 @@ def coverage_figure(checked, total):
     )
 
 
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+
+
+def plain_text(html_fragment):
+    """Strip an already-built HTML fragment down to the plain-text `Figure`
+    field RV12 needs, for a caveat/meaning whose CONTENT is a template
+    constant or builder function this module's caller already owns - one
+    producer (that template/builder), never a second, independently-authored
+    plain-text version of the same sentence. `html.unescape` turns every
+    entity into its literal character (`&amp;` -> `&`), which also satisfies
+    `assert_no_html`'s entity check as a side effect."""
+    return html_lib.unescape(_TAG_STRIP_RE.sub("", html_fragment)).strip()
+
+
 def render_coverage_caveat_html(figure):
     """The one place a `coverage_figure` `Figure` becomes markup - a caller
     embeds this fragment inside its own `<div class="caveat ...">` rather

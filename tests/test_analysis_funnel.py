@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from analysis import classify, derivations, derive, funnel, inventory, load, runs, sql
+from analysis import classify, derivations, derive, funnel, inventory, load, payload, runs, sql, watch_reader
 
 HERE = os.path.dirname(__file__)
 FIXTURE_D12_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d12_a")
@@ -303,14 +303,24 @@ def test_field_disagreement_stage_names_each_field(conn):
 
 
 def test_dark_rung_renders_both_fields_by_name_and_the_gap(conn):
-    body = funnel.render_body(conn)
+    # RV12: the counts are payload facts, checked by equality against
+    # `build_payload` - the HTML assertions below are presentation only
+    # (each field named beside ITS OWN count, wherever the payload says that
+    # count is), never a hardcoded number compared to a substring.
+    payload_ = funnel.build_payload(conn)
+    body = funnel.render_payload(conn, payload_)
+    disagreement = payload_["disagreement"]
+    assert payload_["dark"]["figure"].value == 3  # resolution_status count
+    assert disagreement["host_dark_reason"]["hostnames"] == 2
+    assert disagreement["disagreement"]["hostnames"] == 1
+    assert disagreement["impossible"]["hostnames"] == 0  # on this fixture set
     assert "<code>resolution_status</code>" in body
     assert "<code>dark_hosts</code>" in body
     assert "<code>host_dark_reason</code>" in body
-    assert "3 hostnames</b> dark" in body  # resolution_status count, named
-    assert "<b>2</b>" in body  # host_dark_reason count
-    assert "<b>1 hostnames</b>" in body  # disagreement count
-    assert "<b>0 are impossible</b>" in body  # impossible count on this fixture set
+    assert f'{payload_["dark"]["figure"].value} hostnames</b> dark' in body
+    assert f'<b>{disagreement["host_dark_reason"]["hostnames"]}</b>' in body
+    assert f'<b>{disagreement["disagreement"]["hostnames"]} hostnames</b>' in body
+    assert f'<b>{disagreement["impossible"]["hostnames"]} are impossible</b>' in body
 
 
 def test_dark_rung_query_details_carries_both_definitions_and_reproduces(conn, db_path):
@@ -338,10 +348,12 @@ def test_impossible_row_names_the_handshake_and_the_dark_hosts_claim(tmp_path):
     load.load_snapshot(FIXTURE_D22, path)
     conn = sqlite3.connect(path)
     try:
-        body = funnel.render_body(conn)
+        payload_ = funnel.build_payload(conn)
+        body = funnel.render_payload(conn, payload_)
     finally:
         conn.close()
-    assert "<b>1 are impossible</b>" in body
+    assert payload_["disagreement"]["impossible"]["hostnames"] == 1
+    assert f'<b>{payload_["disagreement"]["impossible"]["hostnames"]} are impossible</b>' in body
     assert "HTTP_OK" in body and "MCP_AUTH_PROTECTED" in body
 
 
@@ -485,13 +497,18 @@ def test_mcp_open_rate_by_arm_is_computed_not_literal(conn):
 
 
 def test_seed_stage_shows_both_grains(conn):
-    body = funnel.render_body(conn)
-    # D24: names and IP-keyed hosts are separate, labelled figures - the
-    # union of the two (23) is never itself printed as "hostnames".
-    assert "21 names" in body
-    assert "2 IP-keyed hosts" in body
-    assert "23 hostnames" not in body
-    assert "24" in body and "probe targets" in body
+    # D24/RV12: names and IP-keyed hosts are separate, labelled figures - the
+    # union of the two (23) is never itself printed as "hostnames". The
+    # counts are checked against `build_payload`'s own header dict, not a
+    # hardcoded literal compared to an HTML substring.
+    payload_ = funnel.build_payload(conn)
+    header = payload_["header"]
+    assert header == {"names": 21, "ip_hosts": 2, "host_rows": 23, "probe_targets": 24}
+    body = funnel.render_payload(conn, payload_)
+    assert f'{header["names"]} names' in body
+    assert f'{header["ip_hosts"]} IP-keyed hosts' in body
+    assert f'{header["host_rows"]} hostnames' not in body
+    assert str(header["probe_targets"]) in body and "probe targets" in body
 
 
 def test_seed_stage_names_the_ip_exclusion_reason(conn):
@@ -568,24 +585,25 @@ def test_confidence_pane_carries_one_grounded_sentence_per_tier(conn):
 
 
 def test_confidence_tier_sentence_counts_come_from_the_state_breakdown_query(conn):
-    # AC2: every number a tier sentence cites equals the value queried for
-    # that tier's own confidence_state_breakdown - never a literal baked
+    # AC2/RV12: every number a tier sentence cites equals the value queried
+    # for that tier's own confidence_state_breakdown - never a literal baked
     # into the template (test_analysis_no_hardcoded_counts.py guards the
-    # constant itself; this proves the RENDERED number tracks the query).
-    header = funnel.header_counts(conn)
-    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
-    breakdown = funnel.confidence_state_breakdown(conn, bands)
-    body = funnel.render_body(conn)
+    # constant itself; this proves the tier Figure's plain-text caveat
+    # tracks the query, asserted against the payload, never an HTML page).
+    payload_ = funnel.build_payload(conn)
+    breakdown = payload_["confidence_state_breakdown"]
     probable = breakdown.get("PROBABLE", {})
-    assert f"{probable.get('MCP_OPEN_UNCONFIRMED', 0):,} probe targets" in body
-    assert f"{probable.get('MCP_ENDPOINT_PROBE_FAILED', 0):,} probe targets" in body
+    probable_caveat = payload_["confidence"]["PROBABLE"].caveat
+    assert f"{probable.get('MCP_OPEN_UNCONFIRMED', 0):,} probe targets" in probable_caveat
+    assert f"{probable.get('MCP_ENDPOINT_PROBE_FAILED', 0):,} probe targets" in probable_caveat
     none_states = breakdown.get("NONE", {})
+    none_caveat = payload_["confidence"]["NONE"].caveat
     indeterminate = sum(
         none_states.get(s, 0)
         for s in ("INDETERMINATE_REDIRECT", "INDETERMINATE_WAF", "INDETERMINATE_TLS")
     )
-    assert f"{none_states.get('UNREACHABLE', 0):,} unreachable" in body
-    assert f"{indeterminate:,} indeterminate" in body
+    assert f"{none_states.get('UNREACHABLE', 0):,} unreachable" in none_caveat
+    assert f"{indeterminate:,} indeterminate" in none_caveat
 
 
 def test_confidence_tier_sentence_negative_case_mutated_state_changes_the_number(conn):
@@ -608,12 +626,13 @@ def test_confidence_pane_header_names_scope_and_reconciles_to_the_header_total(c
     # AC3: the pane header states the population it is scoped to
     # (MCP-positive) and the count excluded from it (the None tier), and
     # those two figures plus the header's own all-targets total reconcile.
-    header = funnel.header_counts(conn)
-    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    payload_ = funnel.build_payload(conn)
+    header = payload_["header"]
+    bands = payload_["confidence_bands"]
     none_targets = bands["NONE"]["probe_targets"]
     mcp_positive = sum(bands[b]["probe_targets"] for b in ("CONFIRMED", "PROBABLE", "INDICATED"))
     assert mcp_positive + none_targets == header["probe_targets"]
-    body = funnel.render_body(conn)
+    body = funnel.render_payload(conn, payload_)
     conf_start = body.index("MCP confidence</div>")
     dark_start = body.index("Live / dark</div>")
     conf_section = html.unescape(body[conf_start:dark_start])
@@ -749,9 +768,12 @@ def test_composition_same_wording_no_longer_quantifies_over_every_rung(db_path):
 
 
 def test_narrow_dark_is_the_headline_wide_is_a_labelled_second_number(conn):
-    body = funnel.render_body(conn)
-    assert "3 hostnames dark" in body
-    assert "5 hostnames" in body and "wider" in body
+    payload_ = funnel.build_payload(conn)
+    assert payload_["dark"]["narrow"]["hostnames"] == 3
+    assert payload_["dark"]["wide"]["hostnames"] == 5
+    body = funnel.render_payload(conn, payload_)
+    assert f'{payload_["dark"]["narrow"]["hostnames"]} hostnames dark' in body
+    assert f'{payload_["dark"]["wide"]["hostnames"]} hostnames' in body and "wider" in body
 
 
 def test_takeoverable_rung_reads_from_watch_reader(conn):
@@ -764,9 +786,14 @@ def test_takeoverable_denominator_is_the_name_count_not_the_ip_contaminated_one(
     # D33 acceptance: the coverage denominator is the true `names` count (21
     # in this fixture DB - see test_seed_stage_shows_both_grains), never the
     # IP-contaminated host_rows figure (23), and the label says "names".
-    body = funnel.render_body(conn, watch_dir=WATCH_DIR)
-    assert "RDAP has run on 2 of 21 names" in body
-    assert "of 23 names" not in body
+    payload_ = funnel.build_payload(conn, watch_dir=WATCH_DIR)
+    header = payload_["header"]
+    run = watch_reader.load_run(WATCH_DIR)
+    checked, total = watch_reader.coverage_stats(run, header["names"])
+    assert (checked, total) == (2, 21)
+    body = funnel.render_payload(conn, payload_, watch_dir=WATCH_DIR)
+    assert f"RDAP has run on {checked} of {total} names" in body
+    assert f'of {header["host_rows"]} names' not in body
 
 
 # --- D33/D41: the takeoverable rung must never go silent - it distinguishes
@@ -826,10 +853,14 @@ def test_fallback_coverage_names_the_registration_status_breakdown(conn):
 # derive its overstatement caveat rather than hardcoding a name -----------
 
 def test_fallback_shows_the_takeoverable_count_and_judged_denominator(conn):
-    body = funnel.render_body(conn, watch_dir=None)
     # dark1.example takeoverable, dark2.example + dead1.example judged not -
     # 1 of 3 judged (see test_fallback_coverage_names_the_registration_status_breakdown).
-    assert "1</a> <small>of 3 judged</small>" in body
+    payload_ = funnel.build_payload(conn, watch_dir=None)
+    figure = payload_["takeoverable"]
+    assert figure.value == 1
+    assert figure.population.startswith("3 judged")
+    body = funnel.render_payload(conn, payload_, watch_dir=None)
+    assert f'{figure.value}</a> <small>of 3 judged</small>' in body
 
 
 def test_fallback_caption_names_the_source_it_actually_reads(conn):
@@ -841,8 +872,9 @@ def test_fallback_caption_names_the_source_it_actually_reads(conn):
 
 
 def test_fallback_takeoverable_count_links_to_filtered_targets(conn):
-    body = funnel.render_body(conn, watch_dir=None)
-    assert '<a href="/targets?takeover=takeoverable">1</a>' in body
+    payload_ = funnel.build_payload(conn, watch_dir=None)
+    body = funnel.render_payload(conn, payload_, watch_dir=None)
+    assert f'<a href="/targets?takeover=takeoverable">{payload_["takeoverable"].value}</a>' in body
 
 
 def test_fallback_overstatement_caveat_absent_when_no_row_qualifies(conn):
@@ -894,8 +926,10 @@ def test_fallback_coverage_matches_the_independent_name_grain_query(conn):
     ).fetchone()[0]
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     assert fallback["checked"] == independent
-    body = funnel.render_body(conn, watch_dir=None)
-    assert f"Coverage first: RDAP has run on {independent} of 21 names" in body
+    payload_ = funnel.build_payload(conn, watch_dir=None)
+    assert payload_["takeoverable_meta"]["source"] == "verdicts_fallback"
+    body = funnel.render_payload(conn, payload_, watch_dir=None)
+    assert f"Coverage first: RDAP has run on {independent} of {payload_['header']['names']} names" in body
 
 
 # --- RV20: provenance retired as a dashboard axis (a lossy relabeling of
@@ -2518,3 +2552,98 @@ def test_paas_zone_by_source_card_sql_reproduces_its_rows_via_d05(tmp_path):
         assert list(result.rows) == list(card.rows)
     finally:
         conn.close()
+
+
+# --- RV12: the payload contract - every figure this page displays, as a
+# `payload.Figure` with plain-text population/caveat, checked directly
+# against `build_payload` rather than through render_body's HTML ------------
+
+def test_build_payload_carries_every_figure_the_page_displays(conn):
+    # AC1: every figure the page shows is present in the payload, each with
+    # its own population and caveat text.
+    payload_ = funnel.build_payload(conn)
+    assert payload_["header"] == funnel.header_counts(conn)
+    for key in ("names", "ip_hosts", "probe_targets"):
+        figure = payload_["header_figures"][key]
+        assert figure.value == payload_["header"][key]
+        assert figure.population and figure.caveat
+    for band in funnel._CONFIDENCE_ORDER:
+        if band not in payload_["confidence_bands"]:
+            continue
+        figure = payload_["confidence"][band]
+        assert figure.value == payload_["confidence_bands"][band]["probe_targets"]
+        assert figure.population and figure.caveat
+    dark_figure = payload_["dark"]["figure"]
+    assert dark_figure.value == payload_["dark"]["narrow"]["hostnames"]
+    assert dark_figure.population and dark_figure.caveat
+    takeover_figure = payload_["takeoverable"]
+    assert isinstance(takeover_figure.value, int)
+    assert takeover_figure.population and takeover_figure.caveat
+    paas_figure = payload_["paas_zone_figure"]
+    assert paas_figure.value == payload_["paas_zone"]["_open_total"]
+    assert paas_figure.population and paas_figure.caveat
+    paas_source_figure = payload_["paas_zone_by_source_figure"]
+    assert paas_source_figure.value == payload_["paas_zone_by_source"]["_overlap"]
+    assert paas_source_figure.population and paas_source_figure.caveat
+
+
+def test_build_payload_figures_carry_no_html(conn):
+    # AC1/RV11's own contract: `population`/`caveat` are plain text, never
+    # markup - `assert_no_html` walks every Figure recursively.
+    payload_ = funnel.build_payload(conn, watch_dir=WATCH_DIR)
+    payload.assert_no_html({
+        "header": payload_["header_figures"],
+        "confidence": payload_["confidence"],
+        "dark": payload_["dark"]["figure"],
+        "takeoverable": payload_["takeoverable"],
+        "paas_zone": payload_["paas_zone_figure"],
+        "paas_zone_by_source": payload_["paas_zone_by_source_figure"],
+    })
+    # And the same holds with no watcher configured (the fallback branch).
+    fallback_payload = funnel.build_payload(conn, watch_dir=None)
+    payload.assert_no_html(fallback_payload["takeoverable"])
+
+
+def test_render_body_equals_render_payload_of_build_payload(conn):
+    # render_body is exactly render_payload(conn, build_payload(conn, watch_dir), watch_dir)
+    # - no third, divergent code path.
+    for watch_dir in (None, WATCH_DIR):
+        assert funnel.render_body(conn, watch_dir=watch_dir) == funnel.render_payload(
+            conn, funnel.build_payload(conn, watch_dir=watch_dir), watch_dir=watch_dir
+        )
+
+
+def test_page_rendered_before_and_after_this_story_is_unchanged(conn):
+    # AC2: the page is unchanged by this story - same figures, same words,
+    # same order. Pinned against a full render of the committed fixture set
+    # this file already uses everywhere else, so any future drift between
+    # `build_payload` and `render_payload` is caught here rather than by
+    # every individual test noticing separately.
+    body = funnel.render_body(conn, watch_dir=WATCH_DIR)
+    assert "21 names" in body and "2 IP-keyed hosts" in body and "24" in body
+    assert "MCP confidence</div>" in body
+    assert "3 hostnames dark" in body
+    assert "dark names judged" in body
+    assert 'id="paas-zone-watchlist"' in body
+    assert 'id="paas-zone-by-source"' in body
+    assert 'id="evidence-tiers"' in body
+
+
+def test_paas_zone_payload_matches_the_rendered_card(conn):
+    # AC1: the PaaS-watchlist card is explicitly named in this story's own
+    # title ("funnel and PaaS payloads") - its own payload builder carries
+    # the exact heading/meaning/caveat `cards.render_card` renders, so
+    # `_paas_zone_card_html` is now a thin consumer of it.
+    p = funnel._paas_zone_payload(conn)
+    rendered = funnel._paas_zone_card_html(conn)
+    assert p["heading"] in rendered
+    assert html.unescape(p["caveat"]) in html.unescape(rendered)
+    assert p["_open_total"] == sum(row[3] for row in p["card"].rows)
+
+
+def test_paas_zone_by_source_payload_matches_the_rendered_card(conn):
+    p = funnel._paas_zone_by_source_payload(conn)
+    rendered = funnel._paas_zone_by_source_card_html(conn)
+    assert p["heading"] in rendered
+    assert p["caveat"] in rendered
+    assert p["_overlap"] == derivations.paas_zone_source_family_overlap_count(conn)

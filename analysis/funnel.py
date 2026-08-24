@@ -1137,19 +1137,60 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     )
 
 
-def render_body(conn, watch_dir=None):
-    """The full `<section id="funnel">` body: stages seed -> mcp_confidence
-    -> live/dark -> takeoverable, each stage's own query attached beside it
-    in a collapsed `<details>`. RV04: the Access pane that used to sit
-    between mcp_confidence and live/dark is gone - `access` is a pure
-    function of the same `mcp_state` column mcp_confidence already renders,
-    so the confidence pane's own per-state breakdown carries it now."""
-    header = header_counts(conn)
-    names, ip_hosts, host_rows, probe_targets = (
-        header["names"], header["ip_hosts"], header["host_rows"], header["probe_targets"]
+def _takeoverable_figure(conn, watch_dir, total_names):
+    """RV12: the takeoverable rung's own headline `payload.Figure` - `value`
+    is the takeoverable count, `population`/`caveat` come from the SAME
+    `payload.coverage_figure` call the actual rendered stage uses (either
+    `watch_reader.render_takeoverable_stage` or this module's own
+    `_fallback_coverage_stage_html`), over the same `checked`/`total` pair -
+    never a second, independently-computed coverage sentence. The per-row
+    table and its own overstatement/scanner-label caveats stay
+    `watch_reader`'s (D14's) own contract - out of "funnel and PaaS
+    payloads", this story's own scope."""
+    reason = _watch_absence_reason(watch_dir)
+    if reason:
+        fallback = derivations.rdap_coverage_from_verdicts(conn)
+        takeover = derivations.takeoverable_from_verdicts(conn)
+        coverage = payload.coverage_figure(fallback["checked"], total_names)
+        figure = payload.Figure(
+            value=takeover["takeoverable"],
+            population=f"{_n(takeover['judged'])} judged — {coverage.population}",
+            caveat=coverage.caveat,
+        )
+        return figure, {"source": "verdicts_fallback", "reason": reason}
+    run = watch_reader.load_run(watch_dir)
+    checked, total = watch_reader.coverage_stats(run, total_names)
+    coverage = payload.coverage_figure(checked, total)
+    dark_rows = watch_reader.all_dark_rows(run)
+    figure = payload.Figure(
+        value=len(run.get("takeoverable", [])),
+        population=(
+            f"{_n(run.get('dark', len(dark_rows)))} dark names judged · "
+            f"{_n(run.get('names_watched', 0))} watched — {coverage.population}"
+        ),
+        caveat=coverage.caveat,
     )
+    return figure, {"source": "watcher", "reason": None}
 
-    conf_bands = confidence_bands(conn, host_rows, probe_targets)
+
+def build_payload(conn, watch_dir=None):
+    """RV12: every figure the funnel + PaaS-breakdown page displays, as
+    `payload.Figure`s with plain-text `population`/`caveat` - RV11's
+    contract applied to the hardest, prose-heaviest module
+    (dashboard-review.md, 2026-08-24). Each Figure's plain text is
+    `payload.plain_text`-derived from the exact HTML sentence
+    `render_payload` goes on to emit for it (the same template constant or
+    builder function, e.g. `_tier_sentence_html`/`_DARK_WIDE_GLOSS`) - one
+    producer, never two independent authors of the same fact.
+
+    `render_body` is `render_payload(conn, build_payload(conn, watch_dir),
+    watch_dir)` - every raw query result here (header, confidence bands,
+    dark stage, disagreement, composition, mcp_open rates) is threaded
+    through to `render_payload` rather than re-queried there. The evidence-
+    tier card, part of the same findings section, stays out of scope - this
+    story's title and requirements name "funnel and PaaS payloads" only."""
+    header = header_counts(conn)
+    conf_bands = confidence_bands(conn, header["host_rows"], header["probe_targets"])
     conf_breakdown = confidence_state_breakdown(conn, conf_bands)
     dark_card = derivations.dark_definitions(conn)
     dark = {row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in dark_card.rows}
@@ -1175,14 +1216,165 @@ def render_body(conn, watch_dir=None):
     )
 
     strip_rows = composition(conn)
+    seedless_gap = derivations.seedless_state_reconciliation(conn)["distinct_count"]
+    state_distinct = header["probe_targets"] + seedless_gap
+
+    name_vs_ip_html = _NAME_VS_IP_METHODOLOGY.format(reason=inventory.IP_EXCLUSION_REASON)
+    probe_targets_html = _PROBE_TARGETS_METHODOLOGY.format(
+        state_distinct=_n(state_distinct), gap=_n(seedless_gap),
+    )
+    header_figures = {
+        "names": payload.Figure(
+            value=header["names"],
+            population=f"{_n(header['host_rows'])} host rows total (names + IP-keyed hosts)",
+            caveat=payload.plain_text(name_vs_ip_html),
+        ),
+        "ip_hosts": payload.Figure(
+            value=header["ip_hosts"],
+            population=f"{_n(header['host_rows'])} host rows total (names + IP-keyed hosts)",
+            caveat=payload.plain_text(name_vs_ip_html),
+        ),
+        "probe_targets": payload.Figure(
+            value=header["probe_targets"],
+            population=f"{_n(header['host_rows'])} host rows",
+            caveat=payload.plain_text(probe_targets_html),
+        ),
+    }
+
+    reason_split_card = derivations.dark_narrow_reason_split(conn)
+    reason_split_hostnames = {row[0]: row[1] for row in reason_split_card.rows}
+    no_dns_hostnames = reason_split_hostnames.get("NO_DNS", 0)
+    dangling_hostnames = reason_split_hostnames.get("DANGLING_CNAME", 0)
+    _assert_sum("dark narrow reason split", no_dns_hostnames + dangling_hostnames, narrow["hostnames"])
+    multiplier = round(wide["hostnames"] / narrow["hostnames"], 1) if narrow["hostnames"] else 0.0
+
+    confidence_figures = {}
+    for band in _CONFIDENCE_ORDER:
+        if band not in conf_bands:
+            continue
+        b = conf_bands[band]
+        sentence_html = _tier_sentence_html(band, conf_breakdown.get(band, {}))
+        population = f"{_n(b['host_rows'])} host rows (strongest port only)"
+        if b["any_port_hosts"] != b["host_rows"]:
+            population += f" · {_n(b['any_port_hosts'])} hosts have any port here"
+        confidence_figures[band] = payload.Figure(
+            value=b["probe_targets"], population=population, caveat=payload.plain_text(sentence_html),
+        )
+
+    dark_wide_gloss_html = _DARK_WIDE_GLOSS.format(
+        no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames),
+        wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier,
+    )
+    disagreement_caveat_html = _DARK_FIELD_DISAGREEMENT_CAVEAT.format(
+        status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]),
+        disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]),
+        impossible_targets_note=impossible_targets_note,
+    )
+    dark_figure = payload.Figure(
+        value=narrow["hostnames"],
+        population=f"{_n(narrow['probe_targets'])} probe targets",
+        caveat=f"{payload.plain_text(dark_wide_gloss_html)} {payload.plain_text(disagreement_caveat_html)}",
+    )
+
+    takeoverable_figure, takeoverable_meta = _takeoverable_figure(conn, watch_dir, header["names"])
+    paas_zone = _paas_zone_payload(conn)
+    paas_zone_by_source = _paas_zone_by_source_payload(conn)
+    paas_zone_figure = payload.Figure(
+        value=paas_zone["_open_total"],
+        population=f"{_n(paas_zone['_probed_total'])} probed across {_n(paas_zone['_zone_count'])} watchlist zones",
+        caveat=payload.plain_text(paas_zone["caveat"]),
+    )
+    paas_zone_by_source_figure = payload.Figure(
+        value=paas_zone_by_source["_overlap"],
+        population=f"{_n(paas_zone_by_source['_family_count'])} source families",
+        caveat=payload.plain_text(paas_zone_by_source["caveat"]),
+    )
+
+    payload.assert_no_html({
+        "header": header_figures,
+        "confidence": confidence_figures,
+        "dark": dark_figure,
+        "takeoverable": takeoverable_figure,
+        "paas_zone": paas_zone_figure,
+        "paas_zone_by_source": paas_zone_by_source_figure,
+    })
+
+    return {
+        "header": header,
+        "header_figures": header_figures,
+        "composition": strip_rows,
+        "confidence_bands": conf_bands,
+        "confidence_state_breakdown": conf_breakdown,
+        "confidence": confidence_figures,
+        "dark": {"narrow": narrow, "wide": wide, "figure": dark_figure},
+        "disagreement": {
+            "resolution_status": disagreement_status, "host_dark_reason": disagreement_field,
+            "disagreement": disagreement_gap, "impossible": disagreement_impossible,
+        },
+        "reason_split": {"no_dns": no_dns_hostnames, "dangling_cname": dangling_hostnames},
+        "sql": {
+            "dark_card": dark_card.sql, "reason_split_card": reason_split_card.sql,
+            "disagreement_card": disagreement_card.sql,
+        },
+        "seedless_gap": seedless_gap,
+        "state_distinct": state_distinct,
+        "takeoverable": takeoverable_figure,
+        "takeoverable_meta": takeoverable_meta,
+        "paas_zone": paas_zone,
+        "paas_zone_figure": paas_zone_figure,
+        "paas_zone_by_source": paas_zone_by_source,
+        "paas_zone_by_source_figure": paas_zone_by_source_figure,
+    }
+
+
+def render_body(conn, watch_dir=None):
+    """The full `<section id="funnel">` body - now `render_payload(conn,
+    build_payload(conn, watch_dir), watch_dir)`; see there for what still
+    reads `conn` directly (the takeoverable rung's own per-row table, D14/
+    `watch_reader`'s contract, and the evidence-tier card, out of this
+    story's scope)."""
+    return render_payload(conn, build_payload(conn, watch_dir), watch_dir)
+
+
+def render_payload(conn, payload_, watch_dir=None):
+    """Consumes `build_payload`'s already-queried values to build the exact
+    same `<section id="funnel">` HTML `render_body` always has - RV04: the
+    Access pane that used to sit between mcp_confidence and live/dark is
+    gone - `access` is a pure function of the same `mcp_state` column
+    mcp_confidence already renders, so the confidence pane's own per-state
+    breakdown carries it now."""
+    header = payload_["header"]
+    names, ip_hosts, host_rows, probe_targets = (
+        header["names"], header["ip_hosts"], header["host_rows"], header["probe_targets"]
+    )
+
+    conf_bands = payload_["confidence_bands"]
+    conf_breakdown = payload_["confidence_state_breakdown"]
+    narrow = payload_["dark"]["narrow"]
+    wide = payload_["dark"]["wide"]
+
+    disagreement_status = payload_["disagreement"]["resolution_status"]
+    disagreement_field = payload_["disagreement"]["host_dark_reason"]
+    disagreement_gap = payload_["disagreement"]["disagreement"]
+    disagreement_impossible = payload_["disagreement"]["impossible"]
+    impossible_extra = disagreement_impossible["probe_targets"] - disagreement_impossible["hostnames"]
+    impossible_targets_note = (
+        _IMPOSSIBLE_TARGETS_NOTE.format(
+            impossible_targets=_n(disagreement_impossible["probe_targets"]),
+            extra=_n(impossible_extra),
+        )
+        if impossible_extra > 0 else ""
+    )
+
+    strip_rows = payload_["composition"]
     composition_html = _composition_strip_html(strip_rows, probe_targets)
 
     # /runs counts state's own distinct (host,port) grain, which `inventory`
     # (this header's own `probe_targets`) is always a strict subset of - the
     # gap is exactly the seed-less rows (derivations.seedless_state_
     # reconciliation, itself never scanning `state` directly - see there).
-    seedless_gap = derivations.seedless_state_reconciliation(conn)["distinct_count"]
-    state_distinct = probe_targets + seedless_gap
+    seedless_gap = payload_["seedless_gap"]
+    state_distinct = payload_["state_distinct"]
 
     # RV06: the two grain glosses that used to sit under the seed rung's own
     # number (IP-exclusion, probe-target-vs-server) are METHODOLOGY - merged
@@ -1234,11 +1426,8 @@ def render_body(conn, watch_dir=None):
         + _composition_xref(strip_rows, strip_rows)
     )
 
-    reason_split_card = derivations.dark_narrow_reason_split(conn)
-    reason_split_hostnames = {row[0]: row[1] for row in reason_split_card.rows}
-    no_dns_hostnames = reason_split_hostnames.get("NO_DNS", 0)
-    dangling_hostnames = reason_split_hostnames.get("DANGLING_CNAME", 0)
-    _assert_sum("dark narrow reason split", no_dns_hostnames + dangling_hostnames, narrow["hostnames"])
+    no_dns_hostnames = payload_["reason_split"]["no_dns"]
+    dangling_hostnames = payload_["reason_split"]["dangling_cname"]
     multiplier = round(wide["hostnames"] / narrow["hostnames"], 1) if narrow["hostnames"] else 0.0
 
     # RV06: both caveats below are MISLEADING-NUMBER, qualifying this rung's
@@ -1265,7 +1454,8 @@ def render_body(conn, watch_dir=None):
         f"{_e(HEADER_SQL)};\n{_e(COMPOSITION_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(CONFIDENCE_ANY_PORT_HOSTS_SQL)};\n"
         f"{_e(CONFIDENCE_STATE_BREAKDOWN_SQL)};\n"
-        f"{_e(dark_card.sql)};\n{_e(reason_split_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
+        f"{_e(payload_['sql']['dark_card'])};\n{_e(payload_['sql']['reason_split_card'])};\n"
+        f"{_e(payload_['sql']['disagreement_card'])};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
         f"{_e(derivations.SEEDLESS_STATE_SQL)};\n{_e(derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL)};\n"
         f"{_e(DARK_NARROW_COMPOSITION_SQL)};\n"
         f"{_e(derivations.JUDGED_TAKEOVERABLE_HOSTS_SQL)};\n{_e(HOST_SCOPED_COMPOSITION_SQL_SHAPE)}"
@@ -1578,7 +1768,14 @@ def _paas_zone_open_source_breakdown_sql(zone):
     )
 
 
-def _paas_zone_card_html(conn):
+def _paas_zone_payload(conn):
+    """RV12: `_paas_zone_card_html`'s own `cards.render_card` kwargs,
+    computed once and returned as data - the card function below is now a
+    thin `cards.render_card(**...)` call, and `build_payload` reads this
+    same dict for the card's own `payload.Figure` (no second, independently
+    computed heading/caveat). The three leading-underscore keys are extra
+    scalars `build_payload` needs that are not themselves `render_card`
+    kwargs."""
     card = derivations.paas_zone_by_watchlist(conn)
     watchlist_total = derivations.paas_zone_watchlist_mcp_present_total(conn)
     open_total = sum(row[3] for row in card.rows)
@@ -1676,22 +1873,36 @@ def _paas_zone_card_html(conn):
         distinct_targets=header_counts(conn)["probe_targets"],
     )
 
-    return cards.render_card(
-        heading,
-        meaning,
-        card,
-        headers=_PAAS_ZONE_HEADERS,
-        numeric_columns={"probed", "mcp_present", "open_count"},
-        mono_columns={"zone"},
-        pill={"seen_by": _seen_by_pill_variant},
-        caveat=f"{seed_probe_note} {_paas_zone_caveat(card.rows, set(_arm_run_counts(conn)))}",
-        extra_html=headline_query_html,
-        partition=cards.PartitionSpec(
+    return {
+        "heading": heading,
+        "meaning": meaning,
+        "card": card,
+        "headers": _PAAS_ZONE_HEADERS,
+        "numeric_columns": {"probed", "mcp_present", "open_count"},
+        "mono_columns": {"zone"},
+        "pill": {"seen_by": _seen_by_pill_variant},
+        "caveat": f"{seed_probe_note} {_paas_zone_caveat(card.rows, set(_arm_run_counts(conn)))}",
+        "extra_html": headline_query_html,
+        "partition": cards.PartitionSpec(
             column="mcp_present", expected_total=watchlist_total,
             label="MCP-present names, whole watchlist",
         ),
-        followups=followups,
-        anchor="paas-zone-watchlist",
+        "followups": followups,
+        "anchor": "paas-zone-watchlist",
+        "_open_total": open_total,
+        "_probed_total": probed_total,
+        "_watchlist_total": watchlist_total,
+        "_zone_count": len(card.rows),
+    }
+
+
+def _paas_zone_card_html(conn):
+    p = _paas_zone_payload(conn)
+    return cards.render_card(
+        p["heading"], p["meaning"], p["card"],
+        headers=p["headers"], numeric_columns=p["numeric_columns"], mono_columns=p["mono_columns"],
+        pill=p["pill"], caveat=p["caveat"], extra_html=p["extra_html"],
+        partition=p["partition"], followups=p["followups"], anchor=p["anchor"],
     )
 
 
@@ -1703,7 +1914,9 @@ def _paas_zone_by_source_family_label(family):
     return family.replace("_", " ")
 
 
-def _paas_zone_by_source_card_html(conn):
+def _paas_zone_by_source_payload(conn):
+    """RV12: same split as `_paas_zone_payload` above, for the per-source
+    breakdown card."""
     families = derivations.paas_zone_source_families(conn)
     card = derivations.paas_zone_by_source_family(conn, families=families)
     overlap = derivations.paas_zone_source_family_overlap_count(conn)
@@ -1726,15 +1939,26 @@ def _paas_zone_by_source_card_html(conn):
     )
     headers = ["Zone"] + [_paas_zone_by_source_family_label(f) for f in families]
     numeric_columns = set(card.columns) - {"zone"}
+    return {
+        "heading": heading,
+        "meaning": meaning,
+        "card": card,
+        "headers": headers,
+        "numeric_columns": numeric_columns,
+        "mono_columns": {"zone"},
+        "caveat": caveat,
+        "anchor": "paas-zone-by-source",
+        "_overlap": overlap,
+        "_family_count": len(families),
+    }
+
+
+def _paas_zone_by_source_card_html(conn):
+    p = _paas_zone_by_source_payload(conn)
     return cards.render_card(
-        heading,
-        meaning,
-        card,
-        headers=headers,
-        numeric_columns=numeric_columns,
-        mono_columns={"zone"},
-        caveat=caveat,
-        anchor="paas-zone-by-source",
+        p["heading"], p["meaning"], p["card"],
+        headers=p["headers"], numeric_columns=p["numeric_columns"], mono_columns=p["mono_columns"],
+        caveat=p["caveat"], anchor=p["anchor"],
     )
 
 
