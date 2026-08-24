@@ -594,6 +594,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not target_id or verdict not in decisions.VALID_VERDICTS:
             return 400, "a target and one of confirmed/rejected/unknown are required"
 
+        # R15: a host-NULL pair was never asked a question - refuse the
+        # write even if the request bypasses the UI, which never renders a
+        # control for one of these in the first place.
+        if host is None:
+            return 400, "this pair carries no dark hostname - there is no question to record a decision against"
+
         rows = review.load_verdict_rows(self.server.runs_dir)
         # R13: refuse a pair that matches no loaded verdict row, before
         # anything is written - a crafted request naming a nonexistent

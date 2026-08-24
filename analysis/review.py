@@ -140,7 +140,12 @@ def group_members(rows, target_id, host):
     itself belongs to - R07's "one decision can resolve a whole group".
     Groups are only defined over the two review queues (verify/resolve);
     a row outside both is its own one-row group. Order-preserving dedupe,
-    since the same pair can appear once per run directory that judged it."""
+    since the same pair can appear once per run directory that judged it.
+
+    R15: host-NULL pairs are never returned here, even if a host-carrying
+    row's group_key happens to coincide with one (`group_key` never looks
+    at host) - a decision taken on a host-carrying row must never sweep in
+    a pair nothing was ever asked about."""
     pool = verify_queue(rows) + resolve_queue(rows)
     row = next(
         (r for r in pool if r.get("target_id") == target_id and r.get("host") == host), None,
@@ -150,6 +155,8 @@ def group_members(rows, target_id, host):
     key = group_key(row)
     pairs = []
     for r in pool:
+        if r.get("host") is None:
+            continue
         if group_key(r) == key:
             pair = (r.get("target_id"), r.get("host"))
             if pair not in pairs:
@@ -408,6 +415,16 @@ def _render_row_li(row):
     )
 
 
+_HOST_NULL_EVIDENCE_BODY = (
+    '<div class="deck"><div class="rh"><span class="t">Decision</span></div>'
+    '<div class="dec"><div class="q"><b>Nothing has been asked about this pair.</b> The '
+    "target resolved to an address that refused every connection, and no dark hostname "
+    "existed to judge &mdash; so the pipeline flagged it for a human instead of dropping "
+    "it. There is no question posed here, so no control is rendered that could record a "
+    "decision against it.</div></div></div>"
+)
+
+
 _HOST_NULL_GROUP_BODY = (
     '<div class="q"><b>Nothing has been asked about these yet.</b> The target resolved '
     "to an address that refused every connection, and no dark hostname existed to judge "
@@ -551,18 +568,25 @@ def _render_evidence_region(rows, selected, decisions_db_path=None):
         disagreements = find_cross_port_disagreements(rows, host)
         disagreement_html = _render_disagreement_block(disagreements)
 
-        decision_disabled_reason = None
-        if contradiction_state_ == "present":
-            decision_disabled_reason = "pipeline contradiction"
-        elif disagreements:
-            decision_disabled_reason = "cross-port disagreement"
-
         panel_html = contradiction_html + disagreement_html + render_target_panel(match["_run_dir"], target_id, host)
-        existing = decisions.read_decision(target_id, host, db_path=decisions_db_path)
-        group_pairs = group_members(rows, target_id, host)
-        deck_html = _recorded_decision_html(existing) + _decision_bar_html(
-            target_id, host, group_pairs, disabled_reason=decision_disabled_reason,
-        )
+
+        if host is None:
+            # R15: nothing was asked about a host-NULL pair - no decision
+            # control, no scope control, and no group scope can ever sweep
+            # one of these into a decision taken on a host-carrying row.
+            deck_html = _HOST_NULL_EVIDENCE_BODY
+        else:
+            decision_disabled_reason = None
+            if contradiction_state_ == "present":
+                decision_disabled_reason = "pipeline contradiction"
+            elif disagreements:
+                decision_disabled_reason = "cross-port disagreement"
+
+            existing = decisions.read_decision(target_id, host, db_path=decisions_db_path)
+            group_pairs = group_members(rows, target_id, host)
+            deck_html = _recorded_decision_html(existing) + _decision_bar_html(
+                target_id, host, group_pairs, disabled_reason=decision_disabled_reason,
+            )
     return (
         '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
         f'<span class="c"><code>{_e(target_id)}</code></span></div>'
