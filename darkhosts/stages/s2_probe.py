@@ -157,6 +157,80 @@ def _looks_like_https_required(result):
     return _HTTPS_REQUIRED_MARKER in (result.get("body_snippet") or "")
 
 
+# T35: the mirror image. A plain-HTTP server handed a TLS ClientHello answers
+# in cleartext, and OpenSSL reads that plaintext where a ServerHello belongs.
+# Verified locally (python http.server + httpx.get("https://...")): raises
+# httpx.ConnectError <- ssl.SSLError "[SSL: WRONG_VERSION_NUMBER]".
+#
+# Deliberately ONE marker, matching the precedent set by _HTTPS_REQUIRED_MARKER:
+# other OpenSSL alerts (UNEXPECTED_MESSAGE, record layer failure) can also come
+# from a genuinely broken TLS peer, and guessing "not TLS" from those would turn
+# a real https server with a negotiation problem into a plaintext re-probe.
+# Narrow and confirmed beats wide and plausible.
+_HTTP_REQUIRED_MARKERS = ("wrong version number",)
+
+
+def _error_detail(exc):
+    """The first non-empty message in exc's cause/context chain, truncated.
+
+    Captures used to store `type(exc).__name__` alone, which collapses
+    "[SSL: WRONG_VERSION_NUMBER]" (the server speaks no TLS) and
+    "[SSL: CERTIFICATE_VERIFY_FAILED]" (the server speaks TLS badly) into one
+    indistinguishable 'ConnectError'. They call for opposite responses, so the
+    message is the evidence, not decoration.
+    """
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        msg = str(cur).strip()
+        if msg:
+            return msg[:200]
+        cur = cur.__cause__ or cur.__context__
+    return None
+
+
+def _says_not_tls(exc):
+    """True if this exception is OpenSSL reporting that the peer sent no TLS."""
+    seen = set()
+    cur = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        msg = str(cur).lower()
+        if any(m in msg for m in _HTTP_REQUIRED_MARKERS):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _looks_like_http_required(result):
+    """True iff `result` failed the way a plain-HTTP server fails a TLS
+    handshake - so the https guess was wrong and this target wants http."""
+    if result is None or not result.get("error"):
+        return False
+    detail = (result.get("error_detail") or "").lower()
+    return any(m in detail for m in _HTTP_REQUIRED_MARKERS)
+
+
+def _corrected_scheme(result, current):
+    """The scheme this target should have been probed at, or None if the guess
+    looks right.
+
+    The port allowlist in _scheme_for_port is a guess and MCP servers pick
+    arbitrary ports, so the correction has to run both ways. It stays a guess +
+    one correction rather than "https first, fall back": measured on the seeds
+    on disk, 6,370 of 12,740 web-arm targets and 13,379 of 18,085 host-arm
+    targets currently guess http, and https-first would buy each of them a
+    failed TLS handshake - ~19,750 wasted round trips (many of them timeouts,
+    not resets) to rescue the 393 targets the guess actually gets wrong.
+    """
+    if current == "http" and _looks_like_https_required(result):
+        return "https"
+    if current == "https" and _looks_like_http_required(result):
+        return "http"
+    return None
+
+
 def _req_kwargs(headers, host_header, sni):
     """Pin the request to a chosen address while presenting the recorded
     hostname: a Host header for HTTP vhost routing and a TLS SNI (via
@@ -245,6 +319,14 @@ def _is_cert_error(exc):
     walk the chain and sniff the message too. A cert failure means the host is
     UP (it completed TCP and presented a cert), just untrusted.
     """
+    # T35: WRONG_VERSION_NUMBER arrives as an ssl.SSLError, so the "ssl" in name
+    # test below used to claim it as a cert failure. It is the opposite finding:
+    # the peer presented no certificate because it presented no TLS. Calling it
+    # a cert error graded every plain-HTTP server on an https-guessed port as
+    # "up, untrusted cert" and spent a second request on the non-verifying
+    # client to learn the same nothing.
+    if _says_not_tls(exc):
+        return False
     seen = set()
     cur = exc
     while cur is not None and id(cur) not in seen:
@@ -264,6 +346,11 @@ def _is_cert_error(exc):
 def _layer_for_exception(exc):
     if _is_cert_error(exc):
         return "tls"
+    # T35: same reason - the connection reached TCP and the peer answered, it
+    # just answered in cleartext. "tls" would assert a TLS layer that never
+    # existed, and _corrected_scheme is what acts on this record anyway.
+    if _says_not_tls(exc):
+        return "tcp"
     name = type(exc).__name__.lower()
     if "ssl" in name or "tls" in name or "cert" in name:
         return "tls"
@@ -550,7 +637,8 @@ async def _with_stream(client, insecure_client, bucket, method, url, headers,
 
 def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_result,
                      http_status, headers, body_snippet, tier, error,
-                     cert_valid=True, final_host=None, final_path=None, scheme=None):
+                     cert_valid=True, final_host=None, final_path=None, scheme=None,
+                     error_detail=None):
     """`path`/`host` are what was ASKED FOR; `final_path`/`final_host` are where
     the redirect chain ended. They differ whenever a hop was followed, and a
     followed hop leaves no 3xx behind - so without these two fields a path is
@@ -580,6 +668,7 @@ def _capture_record(target_id, ip, port, host, path, method, layer_reached, dns_
         "body_snippet": body_snippet,
         "tier": tier,
         "error": error,
+        "error_detail": error_detail,
         "cert_valid": cert_valid,
         "scheme": scheme,
         "observed_at": datetime.now(timezone.utc).isoformat(),
@@ -618,7 +707,8 @@ async def _probe_get(client, url, user_agent, mcp_scanner, authority, bucket, ho
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
+            "error": type(exc).__name__, "error_detail": _error_detail(exc),
+            "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, _ = result
@@ -664,7 +754,8 @@ async def probe_wellknown(client, url, user_agent, bucket, host_header=None, sni
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
+            "error": type(exc).__name__, "error_detail": _error_detail(exc),
+            "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, _ = result
@@ -708,7 +799,8 @@ async def _probe_post(client, url, user_agent, mcp_scanner, authority, bucket, h
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
+            "error": type(exc).__name__, "error_detail": _error_detail(exc),
+            "cert_valid": cert_valid, **_final_fields(final_url),
         }
 
     headers_dict, status, text, payload = result
@@ -840,7 +932,8 @@ async def _probe_modern(client, url, user_agent, authority, bucket, host_header=
         return {
             "layer_reached": "tls" if cert_seen else _layer_for_exception(exc),
             "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
-            "error": type(exc).__name__, "cert_valid": cert_valid, **_final_fields(final_url),
+            "error": type(exc).__name__, "error_detail": _error_detail(exc),
+            "cert_valid": cert_valid, **_final_fields(final_url),
             "modern_evidence": False, "supported_versions": None,
         }
 
@@ -1039,7 +1132,8 @@ async def _record_modern_probe(client, url, user_agent, authority, bucket, host_
                               modern_result["body_snippet"], modern_result["tier"],
                               modern_result["error"], modern_result["cert_valid"],
                               modern_result.get("final_host"),
-                              modern_result.get("final_path"), scheme)
+                              modern_result.get("final_path"), scheme,
+                              modern_result.get("error_detail"))
     if modern_result["supported_versions"] is not None:
         record["supported_versions"] = modern_result["supported_versions"]
     append_jsonl(output_path, record)
@@ -1074,16 +1168,16 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
             scheme_state["scheme"])
         made_request = True
 
-        # T26: this target's very first request is also its one chance to
-        # self-correct a wrong scheme guess - nginx's own diagnostic for
-        # "plain HTTP hit my HTTPS listener" is unmistakable and path-
-        # independent, so catching it here bounds the cost to exactly one
+        # T26/T35: this target's very first request is also its one chance to
+        # self-correct a wrong scheme guess. Both diagnostics are path-
+        # independent, so catching them here bounds the cost to exactly one
         # wasted connection and fixes the scheme for every request that
         # follows, on every path, for the rest of this target's walk.
         if not scheme_state["checked"]:
             scheme_state["checked"] = True
-            if scheme_state["scheme"] == "http" and _looks_like_https_required(modern_result):
-                scheme_state["scheme"] = "https"
+            corrected = _corrected_scheme(modern_result, scheme_state["scheme"])
+            if corrected:
+                scheme_state["scheme"] = corrected
                 await sleep_fn(config.PER_HOST_DELAY)
                 modern_result = await _record_modern_probe(
                     client, url(), user_agent, authority, bucket, host_header, sni,
@@ -1103,8 +1197,21 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
             scheme_state["checked"] = True
             if cached.get("scheme"):
                 scheme_state["scheme"] = cached["scheme"]
-            elif scheme_state["scheme"] == "http" and _looks_like_https_required(cached):
-                scheme_state["scheme"] = "https"
+            corrected = _corrected_scheme(cached, scheme_state["scheme"])
+            if corrected:
+                scheme_state["scheme"] = corrected
+                # T35: unlike T26's nginx-400, a wrong-scheme TLS failure is a
+                # tcp-layer record with an error, which short-circuits the whole
+                # ladder a few lines below. Re-deriving the scheme without
+                # re-issuing would leave that miss cached forever and the target
+                # never probed at the right scheme - the exact failure mode the
+                # T26 resume path was written to avoid. So resume re-issues too.
+                await sleep_fn(config.PER_HOST_DELAY)
+                modern_result = await _record_modern_probe(
+                    client, url(), user_agent, authority, bucket, host_header, sni,
+                    insecure_client, target_id, connect, port, path, dns_result,
+                    output_path, existing_by_key, modern_key, scheme_state["scheme"])
+                made_request = True
 
     if modern_result.get("tier") == "high":
         return modern_result, None, made_request
@@ -1137,7 +1244,7 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                   post_result["body_snippet"], post_result["tier"],
                                   post_result["error"], post_result["cert_valid"],
                                   post_result.get("final_host"), post_result.get("final_path"),
-                                  scheme_state["scheme"])
+                                  scheme_state["scheme"], post_result.get("error_detail"))
         append_jsonl(output_path, record)
         existing_by_key[post_key] = record
     else:
@@ -1164,7 +1271,7 @@ async def _probe_path(target_id, connect, authority, port, host_header, sni, pat
                                       get_result["body_snippet"], get_result["tier"],
                                       get_result["error"], get_result["cert_valid"],
                                       get_result.get("final_host"), get_result.get("final_path"),
-                                      scheme_state["scheme"])
+                                      scheme_state["scheme"], get_result.get("error_detail"))
             append_jsonl(output_path, record)
             existing_by_key[get_key] = record
         else:

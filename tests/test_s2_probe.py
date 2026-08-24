@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import pathlib
+import ssl
 
 import dns.resolver
 import httpx
@@ -131,6 +132,8 @@ class FakeClient:
         # so a dead seed IP stays dead on the modern probe too.
         if headers.get("Mcp-Method") == "server/discover":
             planned = self._plan.get(("MODERN", url))
+            if isinstance(planned, Exception):
+                raise planned
             if planned is not None:
                 return planned
             reachable = self._default is not None or any(k[1] == url for k in self._plan)
@@ -140,6 +143,8 @@ class FakeClient:
             raise httpx.ConnectError("connection refused")
 
         resp = self._plan.get((method, url), self._default)
+        if isinstance(resp, Exception):
+            raise resp
         if resp is None:
             raise httpx.ConnectError("connection refused")
         return resp
@@ -1752,3 +1757,127 @@ def test_a_slashless_redirect_location_is_not_a_takeover_candidate(host, from_ur
 ])
 def test_a_real_redirect_target_survives_the_guard(host, from_url):
     assert not s2_probe._is_slashless_location_artifact(host, from_url)
+
+
+# ---- T35: the correction runs the other way too -------------------------
+
+def _wrong_version_number():
+    """What httpx actually raises when a TLS request lands on a plain-HTTP
+    listener. Verified against a live loopback python http.server: the server
+    answers the ClientHello in cleartext, OpenSSL reads that where a
+    ServerHello belongs, and ssl.SSLError surfaces wrapped in ConnectError."""
+    inner = ssl.SSLError("[SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1032)")
+    outer = httpx.ConnectError("[SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1032)")
+    outer.__cause__ = inner
+    return outer
+
+
+def test_wrong_version_number_is_not_a_certificate_error():
+    """The pre-T35 bug, unit-sized. _is_cert_error matched on "ssl" in the
+    class name, so this - the proof that the peer speaks NO TLS - was filed as
+    the opposite finding: a host that is up and presenting a bad certificate.
+    That also bought a pointless second request on the non-verifying client."""
+    exc = _wrong_version_number()
+    assert s2_probe._says_not_tls(exc) is True
+    assert s2_probe._is_cert_error(exc) is False
+    assert s2_probe._layer_for_exception(exc) == "tcp"
+
+
+def test_a_genuine_cert_failure_is_still_a_cert_failure():
+    """The regression guard for the line above: narrowing _is_cert_error must
+    not blind it to the case it exists for - a real TLS server whose
+    certificate does not verify is still UP, and still 'tls'."""
+    inner = ssl.SSLCertVerificationError(
+        "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate")
+    outer = httpx.ConnectError("certificate verify failed")
+    outer.__cause__ = inner
+    assert s2_probe._says_not_tls(outer) is False
+    assert s2_probe._is_cert_error(outer) is True
+    assert s2_probe._layer_for_exception(outer) == "tls"
+
+
+def test_corrected_scheme_only_ever_moves_away_from_the_wrong_guess():
+    """Both directions, and - the part that matters - neither fires on the
+    scheme it is already using. A correction that could re-trigger would flap
+    between http and https for the whole walk instead of costing one request."""
+    nginx = {"http_status": 400, "body_snippet": "The plain HTTP request was sent to HTTPS port"}
+    tls = {"error": "ConnectError",
+           "error_detail": "[SSL: WRONG_VERSION_NUMBER] wrong version number"}
+    assert s2_probe._corrected_scheme(nginx, "http") == "https"
+    assert s2_probe._corrected_scheme(nginx, "https") is None
+    assert s2_probe._corrected_scheme(tls, "https") == "http"
+    assert s2_probe._corrected_scheme(tls, "http") is None
+    # an ordinary miss and an ordinary failure move nothing
+    assert s2_probe._corrected_scheme({"http_status": 404, "body_snippet": "nope"}, "http") is None
+    assert s2_probe._corrected_scheme(
+        {"error": "ConnectError", "error_detail": "connection refused"}, "https") is None
+
+
+def test_plain_http_server_on_an_https_port_is_reached_after_one_correction(tmp_path):
+    """8443 IS in the allowlist, so the guess starts at https and is wrong -
+    the mirror of the T26 case. One wasted TLS handshake, then every request
+    after it uses http."""
+    resolver = _alive_resolver()
+    https_url = "https://1.2.3.4:8443/mcp"
+    http_url = "http://1.2.3.4:8443/mcp"
+    client = FakeClient({
+        ("MODERN", https_url): _wrong_version_number(),
+        ("POST", http_url): _alive_response(),
+    })
+
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), [_target("mcp.example.com", port=8443, connect_ips=["1.2.3.4"])])
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    captures = read_jsonl(str(out_path))
+
+    urls = [c[1] for c in client.calls]
+    assert urls.count(https_url) == 1          # the one wasted handshake
+    assert urls.count(http_url) == 2           # corrected MODERN retry + POST
+
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
+    assert alive["tier"] == "high"
+    assert alive["method"] == "POST"
+    # the failure is on record WITH the evidence that explained it - a bare
+    # "ConnectError" would not have been enough to make this decision.
+    failed = next(c for c in captures if c["error"])
+    assert failed["scheme"] == "https"
+    assert failed["layer_reached"] == "tcp"
+    assert "WRONG_VERSION_NUMBER" in failed["error_detail"]
+
+
+def test_resume_reissues_after_a_cached_wrong_scheme_tls_failure(tmp_path):
+    """A cached wrong-scheme TLS failure is a tcp-layer record with an error,
+    which short-circuits the whole ladder. Re-deriving the scheme without
+    re-issuing would leave that miss cached forever and the target never
+    probed at the scheme it actually speaks."""
+    resolver = _alive_resolver()
+    in_path = tmp_path / "01_seed.json"
+    out_path = tmp_path / "02_captures.jsonl"
+    write_stage(str(in_path), [_target("mcp.example.com", port=8443, connect_ips=["1.2.3.4"])])
+
+    append_jsonl(str(out_path), {
+        "target_id": "mcp.example.com:8443", "ip": "1.2.3.4", "port": 8443,
+        "host": "mcp.example.com", "path": "/mcp", "final_host": None, "final_path": None,
+        "method": "MODERN", "layer_reached": "tcp",
+        "dns": {"status": "OK", "a": ["1.2.3.4"], "aaaa": [], "cname_chain": []},
+        "http_status": None, "headers": {}, "body_snippet": "", "tier": None,
+        "error": "ConnectError",
+        "error_detail": "[SSL: WRONG_VERSION_NUMBER] wrong version number (_ssl.c:1032)",
+        "cert_valid": True, "scheme": "https",
+        "observed_at": "2026-01-01T00:00:00+00:00",
+    })
+
+    http_url = "http://1.2.3.4:8443/mcp"
+    client = FakeClient({("POST", http_url): _alive_response()})
+    s2_probe.run(input_path=str(in_path), output_path=str(out_path), contact=CONTACT,
+                 resolver=resolver, client=client, sleep_fn=NO_SLEEP)
+    captures = read_jsonl(str(out_path))
+
+    # not one request repeats the scheme the cached record already disproved
+    assert client.calls, "resume made no request at all - the miss stayed cached"
+    assert all(url.startswith("http://") for _, url, _, _ in client.calls)
+    alive = _legacy_captures(captures, ip="1.2.3.4")[0]
+    assert alive["tier"] == "high"
+    assert alive["method"] == "POST"
