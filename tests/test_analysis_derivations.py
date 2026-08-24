@@ -604,17 +604,32 @@ def test_rdap_coverage_matches_the_documented_name_grain_query(d47_conn):
 
 
 def test_rdap_coverage_would_have_undercounted_over_the_old_host_grain_rollup(d47_conn):
-    # Documents the actual regression: the pre-D47 query, reproduced here
-    # verbatim (never imported - it no longer exists in derivations.py),
-    # undercounts by exactly the two cases this fixture is built to show:
-    # hidden-verdict.example vanishes entirely, and dual-verdict.example's
-    # status flips from REGISTERED to UNREGISTERED.
+    # Documents the historical regression: the pre-D47 query, reproduced here
+    # verbatim (never imported - it no longer exists in derivations.py), used
+    # to undercount by dropping hidden-verdict.example entirely (rdap_status
+    # NULL on the port that won `inventory_host_derived`'s old, sole
+    # mcp_state-strength ranking) and by flipping dual-verdict.example's
+    # status to whatever THAT port's own rdap_status happened to be.
+    #
+    # RV09 gave inventory_host_derived's verdict_*/rdap_status columns their
+    # own independent ranking (by verdict_confidence, ties broken by port
+    # ascending) - the same fix targets.py's takeover column needed. That
+    # repairs both cases on THIS fixture too: hidden-verdict.example's one
+    # real verdict now wins its own ranking, and dual-verdict.example's tie
+    # (both ports carry a 'low'-confidence verdict) breaks toward the lower
+    # port number (80, REGISTERED) rather than the state winner (443,
+    # UNREGISTERED). That tie-break is a coincidence of port numbering, not
+    # "prefer the more informative status" - derivations.rdap_coverage_from_
+    # verdicts is still the only function actually applying that rule, and
+    # remains the sanctioned source for this count (division of labor: a
+    # match on this fixture is not proof `inventory_host_derived` is safe to
+    # query directly for coverage in general).
     old_buggy_sql = (
         "SELECT rdap_status, count(*) FROM inventory_host_derived "
         "WHERE rdap_status IS NOT NULL GROUP BY rdap_status"
     )
     old = dict(d47_conn.execute(old_buggy_sql).fetchall())
-    assert old == {"UNREGISTERED": 1, "REGISTERED": 1}  # dual-verdict, plain-dark
+    assert old == {"INCONCLUSIVE": 1, "REGISTERED": 2}  # hidden-verdict, dual-verdict, plain-dark
     fixed = derivations.rdap_coverage_from_verdicts(d47_conn)
     assert fixed == {"checked": 3, "registered": 2, "unregistered": 0, "inconclusive": 1}
 

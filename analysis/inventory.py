@@ -40,7 +40,10 @@ them on a writable connection:
   `port_count`. This is NOT the mcp_confidence banding (that is D04's
   derived column); it is only an internal ranking used to pick which port's
   row represents the host, and every port's own row is still present,
-  unranked, in `inventory`.
+  unranked, in `inventory`. RV09: the verdict_*/rdap_status/checked_at
+  columns are ranked SEPARATELY, by strongest verdict_confidence - a host's
+  takeover verdict is never tied to whichever port happened to win the
+  mcp_state ranking (`takeover_port` names which port it actually came from).
 - `inventory_excluded_ip` (VIEW - a plain filter over the now-fast
   `inventory` table, not worth its own copy) - the IP-literal rows excluded
   from `inventory_host`, each carrying `exclusion_reason` so the exclusion
@@ -146,6 +149,28 @@ JOIN snapshots_agg na ON na.host = r.host AND na.port = r.port
 WHERE r.rn = 1
 """
 
+# RV09: the takeover verdict fields are picked by their OWN ranking, never by
+# reusing the state-strength winner above. Before this, a host's verdict_* /
+# rdap_status / checked_at columns came from whichever port won
+# _STATE_STRENGTH_SQL - a ranking about which port answered MCP most
+# convincingly, with no relationship to which port stage 4 actually judged.
+# A host live on its strongest-state port but dark-and-judged on a weaker one
+# therefore showed that weaker port's real verdict as if it didn't exist (it
+# read 'not dark', per targets._TAKEOVER_CASE_SQL's liveness fallback, rather
+# than the verdict that was sitting right there). Ranked here by
+# _TAKEOVER_STRENGTH_SQL - the strongest verdict_confidence among the host's
+# ports, no verdict at all ranking lowest - so any real verdict on any port
+# always wins the row over an absent one. Ties (overwhelmingly: no port on
+# the host carries a verdict) break the same deterministic way the state
+# ranking does, by port ascending.
+_TAKEOVER_STRENGTH_SQL = """CASE verdict_confidence
+        WHEN 'high' THEN 3
+        WHEN 'medium' THEN 2
+        WHEN 'low' THEN 1
+        ELSE 0
+    END"""
+
+
 # Shared host-grain rollup shape, parameterised only on the kind filter - the
 # real-name grain (D03's own inventory_host) and the IP-literal grain (D09's
 # inventory_ip_host, needed so the Targets screen can show IP-keyed rows
@@ -161,6 +186,13 @@ WITH ranked AS (
     FROM inventory
     WHERE {kind_filter}
 ),
+takeover_ranked AS (
+    SELECT *, ROW_NUMBER() OVER (
+        PARTITION BY host ORDER BY {_TAKEOVER_STRENGTH_SQL} DESC, port
+    ) AS takeover_rn
+    FROM inventory
+    WHERE {kind_filter}
+),
 counts AS (
     SELECT host, COUNT(*) AS port_count
     FROM inventory
@@ -169,12 +201,17 @@ counts AS (
 )
 SELECT r.target_id, r.host, r.port, r.authority, r.kind, r.arm, r.snapshot,
        r.resolution_status, r.liveness, r.mcp_state, r.framework,
-       r.cors_scope, r.evidence, r.dark_hosts, r.rdap_status,
-       r.verdict_takeoverable, r.verdict_method, r.verdict_platform,
-       r.verdict_confidence, r.verdict_review, r.provenance, r.checked_at,
+       r.cors_scope, r.evidence, r.dark_hosts,
+       t.rdap_status AS rdap_status,
+       t.verdict_takeoverable AS verdict_takeoverable,
+       t.verdict_method AS verdict_method, t.verdict_platform AS verdict_platform,
+       t.verdict_confidence AS verdict_confidence, t.verdict_review AS verdict_review,
+       t.provenance AS provenance, t.checked_at AS checked_at,
+       t.port AS takeover_port,
        r.probe_at, r.sources, r.snapshots_seen, c.port_count
 FROM ranked r
 JOIN counts c ON c.host = r.host
+JOIN takeover_ranked t ON t.host = r.host AND t.takeover_rn = 1
 WHERE r.host_rn = 1
 """
 

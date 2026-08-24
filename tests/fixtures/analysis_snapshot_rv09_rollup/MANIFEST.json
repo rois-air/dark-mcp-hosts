@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: RV09 host-grain takeover rollup regression case",
+  "seed": {
+    "source_counts": {
+      "shodan": 4
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 4
+  },
+  "snapshot": "analysis_snapshot_rv09_rollup",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-24",
+  "why": "RV09: the pre-fix rollup took a host's verdict_* columns from whichever port won the mcp_state ranking, which can be a port with no verdict at all even when a weaker-state port on the same host was actually judged. split.example: port 443 is MCP_OPEN (wins mcp_confidence/mcp_state) and carries no verdict; port 8080 is dark (NO_DNS) and carries a real high-confidence takeoverable verdict. Before this story the host row read 'not dark' (443's own liveness, since verdict_takeoverable was NULL on that port) - the real, higher-confidence verdict on 8080 was invisible. dualdark.example: both ports are equally weak on mcp_state (UNREACHABLE, so state-rep tie-breaks to port 443) but carry DIFFERENT takeover verdicts (443 low-confidence, 8080 high-confidence) - the host row must show the high-confidence one from 8080, not whichever port the state tie-break happens to prefer."
+}

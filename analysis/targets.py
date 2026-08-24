@@ -104,6 +104,11 @@ _TARGET_COLUMNS = (
     "target_id", "host", "port", "authority", "kind", "arm", "snapshot",
     "resolution_status", "liveness", "mcp_state", "framework", "cors_scope",
     "verdict_takeoverable", "verdict_review", "checked_at",
+    # RV09: verdict_takeoverable/verdict_review/checked_at above are ranked
+    # independently of `port` (the mcp_confidence-representative port) -
+    # `takeover_port` names which port they actually came from, so the row
+    # can say when its takeover verdict is not the same port as its state.
+    "takeover_port",
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
     "last_seen_live_reason", "port_count", "domain_class", "paas_zone",
 )
@@ -421,10 +426,14 @@ def port_rows(conn, host):
     outcome (`resolution_status`), the protocol version negotiated
     (`protocol_version`) and the endpoint path actually probed
     (`endpoint_path`, from `captures`) - the three fields that vary port to
-    port even when `mcp_state` does not (D31)."""
+    port even when `mcp_state` does not (D31). RV09: also its OWN
+    `takeover_code` (the same five-state CASE the host row uses, evaluated
+    per port rather than off the host's independently-ranked verdict) - the
+    row expansion is where a host-grain takeover verdict's real, per-port
+    evidence becomes visible."""
     cur = conn.execute(
         "SELECT port, mcp_state, resolution_status, protocol_version, "
-        "target_id, snapshot "
+        f"target_id, snapshot, {_TAKEOVER_CASE_SQL} AS takeover_code "
         "FROM inventory_derived WHERE host = ? ORDER BY port",
         (host,),
     )
@@ -439,18 +448,30 @@ def takeover_cell(takeover_code):
     return TAKEOVER_LABELS[takeover_code]
 
 
-def takeover_cell_html(takeover_code):
+def takeover_cell_html(takeover_code, takeover_port=None, port=None):
     """D42: the mockup's own targets table pills exactly ONE of the five
     takeover states - `takeoverable` (red, the actionable one) - and the
     `kind=ip` fragment inside the n/a cell (grey); the other three states
     (`not_takeoverable` / `never_checked` / `not_dark`) render as bare
     muted text, so `takeoverable` is never visually indistinguishable from
     `not_dark` the way it was before this story (both plain grey text in
-    the same column)."""
+    the same column).
+
+    RV09: `takeover_port`/`port` are given only so a real verdict (the two
+    codes above) can say WHICH port it came from when that differs from the
+    port the rest of the row (mcp_confidence/mcp_state) represents - the
+    row's takeover verdict is a per-host maximum, not necessarily read off
+    the same port as its state, and a reader must be able to tell."""
+    port_note = (
+        f' <span class="n">(port {takeover_port})</span>'
+        if takeover_port is not None and takeover_port != port else ""
+    )
     if takeover_code == "takeoverable":
-        return '<td><span class="pill r">takeoverable</span></td>'
+        return f'<td><span class="pill r">takeoverable</span>{port_note}</td>'
     if takeover_code == "ip_na":
         return '<td class="gloss">n/a — <span class="pill m">kind=ip</span></td>'
+    if takeover_code == "not_takeoverable":
+        return f'<td class="gloss">{_e(TAKEOVER_LABELS[takeover_code])}{port_note}</td>'
     return f'<td class="gloss">{_e(TAKEOVER_LABELS[takeover_code])}</td>'
 
 
@@ -988,7 +1009,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             f'<td>{confidence_cell}</td><td>{mcp_state_cell}</td><td>{probe_result_cell}</td>'
             f'<td{last_seen_cls}>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'
             f'<td>{_e(row["last_seen_source"]) or "—"}</td>'
-            f'{takeover_cell_html(row["takeover_code"])}'
+            f'{takeover_cell_html(row["takeover_code"], row["takeover_port"], row["port"])}'
             f'<td>{_e(_bare_date(row["checked_at"])) or "—"}</td>'
             f'<td>{_e(row["arm"])}</td></tr>'
         )
@@ -1001,7 +1022,8 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
                 detail = (
                     f'{resolution_cell} · protocol '
                     f'{_e(port_row["protocol_version"]) or "—"} · '
-                    f'<code>{_e(port_row["endpoint_path"]) or "—"}</code>'
+                    f'<code>{_e(port_row["endpoint_path"]) or "—"}</code> · '
+                    f'takeover {_e(takeover_cell(port_row["takeover_code"]))}'
                 )
                 body_rows.append(
                     f'<tr class="sub"><td></td>'

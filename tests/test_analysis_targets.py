@@ -20,6 +20,7 @@ FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 FIXTURE_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_d08_extra")
 FIXTURE_D62 = os.path.join(HERE, "fixtures", "analysis_snapshot_d62_resolution_gloss")
 FIXTURE_D99_TWO_SIDED = os.path.join(HERE, "fixtures", "analysis_snapshot_d99_two_sided")
+FIXTURE_RV09 = os.path.join(HERE, "fixtures", "analysis_snapshot_rv09_rollup")
 NOW = "2026-08-18T00:00:00+00:00"
 
 
@@ -27,6 +28,17 @@ NOW = "2026-08-18T00:00:00+00:00"
 def conn(tmp_path):
     db_path = str(tmp_path / "census.sqlite")
     load.load_snapshot(FIXTURE, db_path)
+    c = sqlite3.connect(db_path)
+    inventory.ensure_views(c)
+    derive.ensure_view(c)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def rv09_conn(tmp_path):
+    db_path = str(tmp_path / "rv09_census.sqlite")
+    load.load_snapshot(FIXTURE_RV09, db_path)
     c = sqlite3.connect(db_path)
     inventory.ensure_views(c)
     derive.ensure_view(c)
@@ -424,6 +436,90 @@ def test_live_non_dark_row_reads_not_dark_never_checked_is_reserved_for_dark_hos
     rows, _ = targets.query_targets(conn, {}, now=NOW)
     row = next(r for r in rows if r["host"] == "multi.example")
     assert targets.takeover_cell(row["takeover_code"]) == "not dark"
+
+
+# --- RV09: host-grain rollup - state and takeover verdict ranked independently
+
+def test_confidence_and_takeover_representative_ports_can_differ(rv09_conn):
+    # split.example: port 443 is MCP_OPEN (wins the mcp_confidence/mcp_state
+    # ranking) and carries no verdict at all; port 8080 is dark (NO_DNS) and
+    # carries the host's only verdict, at high confidence. Before RV09 the
+    # host row took its verdict fields from port 443 (the state winner) too,
+    # so a real, high-confidence takeoverable verdict sitting on 8080 was
+    # invisible - the host read 'not dark' off 443's own live resolution
+    # status instead (see test_port_rows_show_each_ports_own_takeover_verdict
+    # for that port-level proof).
+    rows, _ = targets.query_targets(rv09_conn, {}, now=NOW)
+    row = next(r for r in rows if r["host"] == "split.example")
+    assert row["mcp_confidence"] == "CONFIRMED"
+    assert row["mcp_state"] == "MCP_OPEN"
+    assert row["port"] == 443
+    assert targets.takeover_cell(row["takeover_code"]) == "takeoverable"
+    assert row["takeover_port"] == 8080
+
+
+def test_takeover_rollup_prefers_highest_confidence_verdict_among_ports(rv09_conn):
+    # dualdark.example: both ports carry the identical (weak) mcp_state, so
+    # the state ranking tie-breaks to port 443 - but port 443's own verdict
+    # is only low-confidence, while port 8080's is high-confidence. The row
+    # must show the high-confidence verdict regardless of which port the
+    # unrelated state tie-break happened to prefer. checked_at distinguishes
+    # which port's verdict actually won (verdict_platform/method aren't
+    # columns on this table, but each port's checked_at is unique in the
+    # fixture, so it doubles as proof of provenance).
+    rows, _ = targets.query_targets(rv09_conn, {}, now=NOW)
+    row = next(r for r in rows if r["host"] == "dualdark.example")
+    assert row["port"] == 443  # the state-ranking tie-break, unaffected by RV09
+    assert row["takeover_port"] == 8080  # the higher-confidence verdict's port
+    assert targets.takeover_cell(row["takeover_code"]) == "takeoverable"
+    assert row["checked_at"] == "2026-08-20T02:00:00Z"  # port 8080's verdict, not 443's
+
+
+def test_port_rows_show_each_ports_own_takeover_verdict(rv09_conn):
+    rows = targets.port_rows(rv09_conn, "split.example")
+    port_443, port_8080 = rows
+    assert port_443["port"] == 443
+    assert targets.takeover_cell(port_443["takeover_code"]) == "not dark"
+    assert port_8080["port"] == 8080
+    assert targets.takeover_cell(port_8080["takeover_code"]) == "takeoverable"
+
+
+def test_rendered_takeover_cell_notes_the_port_when_it_differs_from_state_port(rv09_conn):
+    body = targets.render_body(rv09_conn, "expand=split.example", now=NOW)
+    assert '<span class="pill r">takeoverable</span> <span class="n">(port 8080)</span>' in body
+    # the expansion makes the split visible in one click: each port's own
+    # verdict, not just the host row's rolled-up maximum.
+    assert 'takeover not dark' in body  # port 443's own verdict
+    assert 'takeover takeoverable' in body  # port 8080's own verdict
+
+
+def test_takeover_cell_html_omits_the_port_note_when_ports_match():
+    assert targets.takeover_cell_html("takeoverable", 443, 443) == (
+        '<td><span class="pill r">takeoverable</span></td>'
+    )
+
+
+def test_takeover_cell_html_adds_the_port_note_only_for_judged_states():
+    # never_checked/not_dark/ip_na carry no real verdict at all, so a port
+    # note on them would misleadingly imply one - only the two states that
+    # ARE a verdict (takeoverable/not_takeoverable) ever show it.
+    assert "port" not in targets.takeover_cell_html("not_dark", 8080, 443)
+    assert "port" not in targets.takeover_cell_html("never_checked", 8080, 443)
+    assert "port" not in targets.takeover_cell_html("ip_na", 8080, 443)
+    assert "(port 8080)" in targets.takeover_cell_html("not_takeoverable", 8080, 443)
+
+
+def test_host_and_port_grain_port_counts_still_reconcile(rv09_conn):
+    # RV09 changes WHICH port's verdict represents a host, never how many
+    # ports/hosts exist - the same reconciliation D49/D92's own tests check.
+    for host in ("split.example", "dualdark.example"):
+        port_grain = rv09_conn.execute(
+            "SELECT COUNT(*) FROM inventory WHERE host = ?", (host,)
+        ).fetchone()[0]
+        host_grain = rv09_conn.execute(
+            "SELECT port_count FROM inventory_host_derived WHERE host = ?", (host,)
+        ).fetchone()[0]
+        assert port_grain == host_grain == 2
 
 
 def test_takeover_case_sql_distinguishes_all_five_states_directly():

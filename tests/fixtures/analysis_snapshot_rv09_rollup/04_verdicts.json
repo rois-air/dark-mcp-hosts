@@ -1,0 +1,50 @@
+[
+  {
+    "target_id": "split.example:8080",
+    "host": "split.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "UNREGISTERED",
+    "judged_host": "split.example",
+    "provenance": "CERT_OR_WEB_PROPERTY",
+    "checked_at": "2026-08-20T00:00:00Z",
+    "verdict": {
+      "takeoverable": true,
+      "method": "CNAME_MATCH",
+      "platform": "vercel",
+      "confidence": "high",
+      "review": false
+    }
+  },
+  {
+    "target_id": "dualdark.example:443",
+    "host": "dualdark.example",
+    "resolution_status": "NO_DNS",
+    "rdap_status": "INCONCLUSIVE",
+    "judged_host": null,
+    "provenance": null,
+    "checked_at": "2026-08-20T01:00:00Z",
+    "verdict": {
+      "takeoverable": true,
+      "method": "NONE",
+      "platform": null,
+      "confidence": "low",
+      "review": true
+    }
+  },
+  {
+    "target_id": "dualdark.example:8080",
+    "host": "dualdark.example",
+    "resolution_status": "DANGLING_CNAME",
+    "rdap_status": "UNREGISTERED",
+    "judged_host": "dualdark.example",
+    "provenance": "CERT_OR_WEB_PROPERTY",
+    "checked_at": "2026-08-20T02:00:00Z",
+    "verdict": {
+      "takeoverable": true,
+      "method": "CNAME_MATCH",
+      "platform": "railway",
+      "confidence": "high",
+      "review": false
+    }
+  }
+]

@@ -1,0 +1,92 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "split.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "split.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {"host": "split.example", "reason": "NO_DNS"}
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "split.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 8080,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "split.example:8080"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {"host": "dualdark.example", "reason": "NO_DNS"}
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "dualdark.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "NO_DNS",
+    "target_id": "dualdark.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [
+      {"host": "dualdark.example", "reason": "DANGLING_CNAME"}
+    ],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "dualdark.example",
+    "liveness": "NO_DNS",
+    "mcp_state": "UNREACHABLE",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 8080,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "DANGLING_CNAME",
+    "target_id": "dualdark.example:8080"
+  }
+]
