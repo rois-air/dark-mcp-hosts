@@ -182,3 +182,31 @@ def read_decision(target_id, host, db_path=None):
         "verdict": row[0], "reason": row[1], "reviewer": row[2],
         "ts": row[3], "run_id": row[4],
     }
+
+
+def read_history(target_id, host, db_path=None):
+    """R09: every decision ever recorded for (target_id, host), live or
+    superseded, oldest first - the audit trail `write_decision`'s
+    supersede-chain leaves behind. Same no-DB-file-created convention as
+    `read_decision`: no history is a real, common answer (`[]`), not an
+    error."""
+    db_path = db_path or DB_PATH
+    if not os.path.exists(db_path):
+        return []
+    conn = sqlite3.connect(db_path)
+    try:
+        ensure_schema(conn)
+        rows = conn.execute(
+            "SELECT id, verdict, reason, reviewer, ts, run_id, superseded_by "
+            "FROM review_decision WHERE target_id=? AND host_key=? ORDER BY id",
+            (target_id, _host_key(host)),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [
+        {
+            "id": r[0], "verdict": r[1], "reason": r[2], "reviewer": r[3],
+            "ts": r[4], "run_id": r[5], "superseded_by": r[6],
+        }
+        for r in rows
+    ]

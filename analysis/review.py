@@ -156,6 +156,63 @@ def group_members(rows, target_id, host):
     return pairs
 
 
+def _verdicts_by_run(rows, target_id, host):
+    """The verdict this pair carried in each run that judged it, in the
+    order those runs were discovered (`load_verdict_rows` appends runs in
+    `discover_run_dirs`'s sorted order) - so `order[-1]` is always the
+    latest run's verdict for this pair, never a guess from a file mtime or
+    a run directory's name."""
+    by_run = {}
+    order = []
+    for r in rows:
+        if r.get("target_id") == target_id and r.get("host") == host:
+            run_id = r.get("run_id")
+            if run_id not in by_run:
+                order.append(run_id)
+            by_run[run_id] = r.get("verdict")
+    return by_run, order
+
+
+def decision_needs_attention(decision, rows, target_id, host):
+    """R09: whether one decision record (live or superseded, as returned
+    by `decisions.read_history`) needs a reviewer's attention.
+
+    A superseded decision always does - a newer decision already replaced
+    it, so it is history, not the record of anything settled. A live
+    decision needs attention only if the run it was recorded against no
+    longer matches the target's latest verdict - recorded against a run
+    that has since dropped out of `rows` entirely counts as changed too,
+    since there is nothing left to confirm it against."""
+    if decision.get("superseded_by") is not None:
+        return True
+    by_run, order = _verdicts_by_run(rows, target_id, host)
+    if not order:
+        return True
+    if decision.get("run_id") not in by_run:
+        return True
+    return by_run[decision["run_id"]] != by_run[order[-1]]
+
+
+def review_change_state(rows, target_id, host, db_path=None):
+    """R09: is this pair new since the last review, and why. One of:
+
+    - "never_decided" - no decision, live or superseded, has ever been
+      recorded for this pair.
+    - "verdict_changed" - the live decision was recorded against a
+      verdict that has since changed (or whose run has since dropped out
+      of the loaded runs) - stale, and must not read as settled.
+    - None - decided, and the recorded decision's verdict still matches
+      the pair's current one. Not new.
+    """
+    history = decisions.read_history(target_id, host, db_path=db_path)
+    live = next((d for d in history if d.get("superseded_by") is None), None)
+    if live is None:
+        return "never_decided"
+    if decision_needs_attention(live, rows, target_id, host):
+        return "verdict_changed"
+    return None
+
+
 def contradictions_stats(rows):
     """(targets carrying a non-empty contradictions list, targets where the
     candidates.json schema doesn't say - absent file or absent key, total
