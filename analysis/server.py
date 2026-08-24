@@ -589,7 +589,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.server.runs_dir, selected=selected, decisions_db_path=self.server.db_path,
             )
         elif tab == "claimable":
-            body = claimable.render_body(self.server.runs_dir)
+            body = claimable.render_body(self.server.runs_dir, split.query)
         else:
             params = dict(parse_qsl(split.query))
             snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))

@@ -334,3 +334,175 @@ reader is most likely to over-read the number):
 - **After the rebase:** run the full suite on the rebased branch before anything merges
   onward. The union of two independently-green suites is not itself known to be green -
   console's tests were written against a `server.py` route map census has since changed.
+
+# round 2 — UX review, 2026-08-25
+
+Raised by the user against the running dashboard after RV05-RV24 landed. Every claim below
+was re-measured against `127.0.0.1:18802` before being written down; where the measurement
+qualifies the complaint, the measurement is recorded next to it.
+
+## targets — the multi-selects are ugly  **OPEN**
+
+**MEASURED.** RV10 shipped them as bare native list boxes:
+`<select name="mcp_state" multiple size="8">`, `takeover` size 5, `arm` size 3. That is a
+16-line-tall wall of grey before the table starts, no indication that ctrl-click is the
+selection gesture, and no way to see the active set without re-reading the box.
+
+The constraint that produced this is real and must survive any fix: the page keeps **no
+client-side state** - every filter is a named field validated server-side (`targets.py:4`),
+so a filtered view stays linkable and reproducible. A control that needs JavaScript to
+report its value is not an acceptable replacement. Checkbox groups in a `<form>` satisfy
+both (still named fields, still server-validated, no script) and read as chosen values
+rather than a scroll box.
+
+## targets — column widths do not make sense  **OPEN**
+
+**MEASURED.** 11 columns: Host, Ports, Confidence, MCP state, Probe result, Last seen live,
+Source, Takeover, Checked, Arm, plus two unlabelled. Width is left entirely to the browser's
+auto table layout - the only widths in the stylesheet are container widths
+(`min-width:820px`, `width:1360px`), never column widths. So each column is sized by its
+widest cell, and a short enumerated value like Confidence (four possible values, longest
+`CONFIRMED`) gets the same claim on the row as free-text Host.
+
+The fix is per-column sizing driven by what the column can actually contain: enumerated
+columns get a width from their longest legal value, Host takes the remainder.
+
+## targets — sideways scrolling is not discoverable  **OPEN**
+
+**MEASURED — and this one is NOT missing, it is invisible.** The stylesheet already carries
+two `overflow-x:auto` containers, so the table does scroll. Nothing tells the reader: no
+edge shadow, no cut-off cue, no scrollbar until they try. A reader who cannot see the
+Takeover column has no way to learn it exists.
+
+Sizing the columns (above) shrinks but does not remove this - 11 columns will still overflow
+a laptop viewport. Both are needed: size the columns AND make the overflow visible.
+
+## paging is slow  **OPEN**
+
+**MEASURED**, and it is specifically PAGING, not loading:
+
+| page | time |
+|---|---|
+| `/` | 0.003s |
+| `/targets` (page 1) | 0.002s |
+| `/targets?page=2` | 1.50s |
+| `/targets?page=3` | 1.69s |
+| `/review` | 0.008s |
+
+Page 1 is served from the render cache; every other page is a cold query. So the complaint
+is not "the dashboard is slow" - it is that the first page lies about the cost of the
+second. ~1.6s per page turn over 65,659 rows points at an unindexed ORDER BY + OFFSET
+scan; the same shape as RV01, which fixed a 2.4s row expand with one index. Measure the
+plan before adding an index - do not guess which one.
+
+## remove the runs page  **DECIDED — remove**
+
+**CORRECTION, 2026-08-25.** An earlier draft of this section claimed `/runs` was orphaned.
+That was wrong, and the method was wrong: `grep -rn 'href="/runs' analysis/` returns nothing
+because the nav is generated from `server._ROUTES`, not written as literal hrefs. `/runs` IS
+a nav tab - the bar reads Funnel | Targets | Runs | Drilldown & chat | Review | Claimable.
+The user's reason stands on its own: it is not that useful. Cost to remove:
+`analysis/runs.py` (973 lines) + `tests/test_analysis_runs.py` + its route + its nav entry.
+
+Delete it rather than hide it. Note before deleting: per-run comparison is a real question
+and RV26 rebuilds a better answer to it (per-host cross-run verdict history, on the rows
+themselves). Removing `/runs` is therefore a replacement, not a loss - but RV26 must land,
+or the question goes unanswered.
+
+## funnel is too crowded  **DECIDED — one screen, no scrolling**
+
+**MEASURED.** 54,578 bytes, 26 `<p>` elements, two paragraphs over 640 characters each,
+under three headings (`MCP census — dashboard`, `The funnel`, `What this census found`).
+
+DECIDED:
+- Every important number fits **one screen with no scrolling**.
+- The long "how to read this page" paragraph is **deleted, not moved**. A funnel that needs
+  a preamble to be read has failed; the labels and the numbers carry it or they are wrong.
+- This directly tensions with RV06, which put caveats beside their numbers. The caveat text
+  must therefore SHRINK to fit, not relocate to a footnote - a caveat in a footnote is the
+  failure RV06 exists to prevent. Where a caveat cannot be said briefly next to its number,
+  that is evidence the number itself is the wrong number to show.
+- The four questions the page must answer are unchanged (see "funnel — the four questions"
+  above): how many probed, how many are MCP and at what confidence, dark vs live, how many
+  takeoverable.
+
+
+# round 2 addenda — corrections and new defects, 2026-08-25
+
+## paging is slow — SUPERSEDED, the earlier measurement was wrong  **OPEN**
+
+The round-2 table above timed pages against a **warm render cache** and concluded the
+dashboard was fast except for paging. Re-measured cold, against a freshly restarted server,
+first hit of each tab:
+
+| tab | cold | warm |
+|---|---|---|
+| `/funnel` | **11.90s** | 0.003s |
+| `/targets` | 1.93s | 0.002s |
+| `/runs` | 2.84s | - |
+| `/drill` | 2.08s | - |
+| `/review` | 5.23s | 0.008s |
+| `/claimable` | **never returned** (>90s) | - |
+
+So the user's original complaint was right and this file's first answer to it was wrong:
+moving between tabs the FIRST time is slow, 2-12s. The render cache then hides it, which is
+why a warm measurement said the opposite. **Every future timing claim in this file must
+state whether it was taken cold or warm.**
+
+12s on the funnel is not a paging problem and no index will fix it by itself - it is the
+cost of computing every funnel figure on demand. The four-questions rewrite (above) reduces
+the number of figures the page computes, so it should be measured again AFTER that lands
+before anyone optimises.
+
+## `/claimable` hangs  **OPEN — defect, blocks RV26**
+
+RV25 shipped a page that never returns: >90s with no response and no bytes. Its tests pass
+because they run against small recorded fixtures; the live page reads 8,627 verdict rows
+across 7 run directories with no pagination and no cap. A verifier that only ever sees a
+fixture cannot catch this class of defect - the acceptance criteria need a bound on real
+input, not just correctness on a fixture.
+
+## expanding a row "does not work" — it works, and looks broken  **OPEN**
+
+**MEASURED.** Server-side the expand is fine: following `?expand=<host>` returns 200, grows
+the page from 46,697 to 48,864 bytes, and renders the port sub-rows and a `collapse` link.
+Three things compound to make that read as nothing happening:
+
+1. **The control is one character.** The expander is a bare `▸` in the first column - a
+   click target a few pixels wide, with no label and no hit-area padding.
+2. **It is a full page navigation, and it takes ~2.3s.** A plain link, so the browser
+   discards the rendered page and re-requests it.
+3. **There is no scroll anchor.** Zero `#` fragments anywhere in the rendered page, so the
+   browser lands at the TOP of the reloaded page. Expand a row 40 rows down and the reader
+   is thrown back to row 1 - the expansion happened, off-screen, and nothing near the
+   pointer changed.
+
+Fix all three or the fix will not read as fixed: a real-sized labelled control, a scroll
+anchor so the reader returns to the row they clicked, and either a faster response or a
+visible pending state.
+
+## why "no client-side state"?  **ANSWERED — it is not a spec rule**
+
+Traced. It is a docstring the D09 implementer wrote on 2026-08-18 (`analysis/targets.py:4`,
+commit 38b367d), not a requirement from the user and not in DASHBOARD.md. DASHBOARD.md's
+only related constraint is **stdlib only / net new dependencies: zero**, which governs the
+SERVER's dependencies and says nothing about the client.
+
+What the convention actually buys, and is worth keeping: a filtered view is a URL, so it is
+linkable, bookmarkable and reproducible; filter values are validated server-side, so a
+hand-edited query string cannot corrupt a query; and the page works with scripting off.
+
+What it does NOT forbid, and has been wrongly read as forbidding: inline vanilla JS for
+PRESENTATION - column resizing, a sticky header, a scroll-affordance shadow, a pending
+indicator. None of those are state. The line to hold is that **the URL remains the single
+source of truth for what is being shown**; anything that only changes how it looks is fair
+game, and no new dependency may be added to do it.
+
+## column widths — responsive or adjustable  **DECIDED**
+
+Not just "sized correctly" - the user's requirement is that the reader can adapt them.
+Sizing enumerated columns to their longest legal value is the floor, not the answer. Ship a
+responsive layout that adapts to viewport, and let the reader adjust or hide columns.
+Per the ruling above, a drag-to-resize handle is presentation and therefore allowed; if the
+chosen column set needs to persist across a page turn, it goes in the URL like every other
+filter. **Dashboard UX is a first-class requirement here, not a finishing touch.**
