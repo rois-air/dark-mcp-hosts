@@ -19,9 +19,10 @@ written here (R07's job) and no re-derivation of the judge's branch logic is
 attempted (R05's job) - this module only counts and groups what stage 4
 already wrote.
 
-stdlib only: html, json, os.
+stdlib only: html, itertools, json, os.
 """
 import html as html_lib
+import itertools
 import json
 import os
 
@@ -182,6 +183,152 @@ def contradictions_stats(rows):
     return known, unknown, len(seen)
 
 
+# --- R08: two pipeline-defect guards, both of which disable the decision ---
+#
+# Both surface a bug in the pipeline, not a question for a reviewer: a row
+# carrying either must show it above stage 1, styled as an error, with the
+# decision controls unavailable while it stands.
+
+_CONTRADICTION_UNKNOWN_TEXT = (
+    "This run's candidates.json predates the contradictions column, or "
+    "carries no row for this target at all. Absence is not evidence of "
+    "anything either way, and must never be shown as though it were."
+)
+
+
+def contradiction_state(run_dir, target_id):
+    """('present', codes) when this target's own candidates.json row
+    carries a non-empty contradictions list; ('unknown', None) when there
+    is no candidates.json at all, no row for this target, or the row
+    predates the column - `contradictions_stats` already folds all three
+    into its own unknown count, and a per-target block must not disagree
+    with the run-level one; ('clean', None) only when the row is present
+    and explicitly carries an empty list."""
+    candidate = pipeline_reader.read_candidate(run_dir, target_id)
+    if candidate is UNKNOWN or candidate is None:
+        return "unknown", None
+    codes = candidate.get("contradictions")
+    if codes == UNKNOWN:
+        return "unknown", None
+    if codes:
+        return "present", codes
+    return "clean", None
+
+
+def _contradiction_block_html(state, codes):
+    if state == "unknown":
+        return (
+            '<div class="caveat danger"><b>Contradictions: unknown for this '
+            f"target.</b> {_CONTRADICTION_UNKNOWN_TEXT}</div>"
+        )
+    if state == "present":
+        codes_html = ", ".join(f"<code>{_e(c)}</code>" for c in codes)
+        return (
+            '<div class="caveat danger"><b>Pipeline defect, not a review '
+            f"question: {codes_html}.</b> These stage-6 codes flag claims that "
+            "cannot both be true. The only correct action is a code fix, so "
+            "the decision below is unavailable while this stands.</div>"
+        )
+    return ""
+
+
+_RDAP_EXEMPT_PAIR = {"INCONCLUSIVE", "NOT_APPLICABLE"}
+_DISAGREEMENT_IGNORED_FIELDS = {"target_id", "checked_at", "_run_dir", "run_id"}
+
+
+def _comparable_leaves(row):
+    """Every leaf field of a verdict row, flattened the same way stage 4's
+    facts table renders them, with the fields that always legitimately
+    differ across ports - target_id, checked_at, and the two bookkeeping
+    keys this module tags each row with - stripped first, so a disagreement
+    is never manufactured out of the port number itself."""
+    row = {k: v for k, v in row.items() if k not in _DISAGREEMENT_IGNORED_FIELDS}
+    return dict(_flatten(row))
+
+
+def cross_port_diffs(row_a, row_b):
+    """Every leaf field where two verdict rows for the SAME host disagree,
+    outside target_id/checked_at - except the one pairing this story names:
+    rdap_status INCONCLUSIVE against NOT_APPLICABLE means "never consulted"
+    against "consulted and could not decide", not a genuine disagreement
+    (51 registrable domains carry exactly this pair)."""
+    a = _comparable_leaves(row_a)
+    b = _comparable_leaves(row_b)
+    diffs = []
+    for key in sorted(set(a) | set(b)):
+        va = a.get(key, "absent")
+        vb = b.get(key, "absent")
+        if va == vb:
+            continue
+        if key == "rdap_status" and {va, vb} == _RDAP_EXEMPT_PAIR:
+            continue
+        diffs.append((key, va, vb))
+    return diffs
+
+
+def find_cross_port_disagreements(rows, host):
+    """Every pair of rows sharing `host` (a dark hostname) whose verdicts
+    disagree per `cross_port_diffs` - the disagreement the pipeline's own
+    contradictions guard cannot see, since it compares stage 3 against
+    stage 4 within one joined row, never one port's row against another's.
+    Rows are deduped by target_id first, latest occurrence winning - a
+    target_id repeated because two run directories both judged it is not a
+    second port."""
+    if host is None:
+        return []
+    by_target = {}
+    for row in rows:
+        if row.get("host") == host:
+            by_target[row.get("target_id")] = row
+    members = list(by_target.values())
+    out = []
+    for row_a, row_b in itertools.combinations(members, 2):
+        diffs = cross_port_diffs(row_a, row_b)
+        if diffs:
+            out.append((row_a, row_b, diffs))
+    return out
+
+
+def _render_port_evidence(run_dir, target_id):
+    """The stage 2/3 evidence for ONE port, attributed to its own
+    target_id and never merged with the other port's - "show both and
+    choose neither for the reviewer"."""
+    captures = pipeline_reader.read_captures(run_dir, target_id)
+    state = pipeline_reader.read_state(run_dir, target_id)
+    selected = _select_capture([] if captures is UNKNOWN else captures)
+    layer = selected.get("layer_reached") if selected else "no capture reached far enough to select one"
+    return (
+        '<div class="port">'
+        f'<code>{_e(target_id)}</code> &middot; captures: {_e(_captures_gist(captures))}'
+        f", layer reached: <code>{_e(layer)}</code>"
+        f" &middot; classify: {_e(_state_gist(state))}"
+        "</div>"
+    )
+
+
+def _render_disagreement_block(disagreements):
+    parts = []
+    for row_a, row_b, diffs in disagreements:
+        diff_rows = "".join(
+            f'<tr><td class="k">{_e(k)}</td><td>{_e(va)}</td><td>{_e(vb)}</td></tr>'
+            for k, va, vb in diffs
+        )
+        parts.append(
+            '<div class="caveat danger">'
+            f'<b>Cross-port disagreement between <code>{_e(row_a.get("target_id"))}</code> and '
+            f'<code>{_e(row_b.get("target_id"))}</code>.</b> Each port is internally consistent '
+            "and they disagree only with each other - structurally invisible to the pipeline's "
+            "own contradictions guard. Name-grain judgement stays undecided while this stands, "
+            "so the decision below is unavailable."
+            f'<table><tr><th>field</th><th>{_e(row_a.get("target_id"))}</th>'
+            f'<th>{_e(row_b.get("target_id"))}</th></tr>{diff_rows}</table>'
+            + _render_port_evidence(row_a.get("_run_dir"), row_a.get("target_id"))
+            + _render_port_evidence(row_b.get("_run_dir"), row_b.get("target_id"))
+            + "</div>"
+        )
+    return "".join(parts)
+
+
 def _render_row_li(row):
     host = row.get("host")
     host_part = f" · <code>{_e(host)}</code>" if host is not None else ""
@@ -247,39 +394,49 @@ def _recorded_decision_html(existing):
     )
 
 
-def _decision_bar_html(target_id, host, group_pairs):
+def _decision_bar_html(target_id, host, group_pairs, disabled_reason=None):
     """R07: the decision deck - three equal, unselected decision controls,
     an equally unselected scope choice when this target belongs to a group
     of more than one, and a reason field that is mandatory on reject
     (enforced server-side in server.py; the textarea here has no default
     text of its own). No control here carries `checked` - a preselected
-    control is a decision the human did not make."""
+    control is a decision the human did not make.
+
+    R08: every control carries `disabled` while `disabled_reason` is set -
+    a contradiction or a cross-port disagreement stands above, and the
+    only correct action is a code fix, not a human's guess."""
     host_input = f'<input type="hidden" name="host" value="{_e(host)}">' if host is not None else ""
+    disabled_attr = " disabled" if disabled_reason else ""
     decision_html = "".join(
-        f'<label><input type="radio" name="decision" value="{v}"> {_e(_DECISION_LABELS[v])}</label>'
+        f'<label><input type="radio" name="decision" value="{v}"{disabled_attr}> {_e(_DECISION_LABELS[v])}</label>'
         for v in _DECISION_VERDICTS
     )
     scope_html = ""
     if len(group_pairs) > 1:
         scope_html = (
             '<div class="scope">'
-            '<label><input type="radio" name="scope" value="single"> just this row</label>'
-            f'<label><input type="radio" name="scope" value="group"> the whole group ({len(group_pairs)})</label>'
+            f'<label><input type="radio" name="scope" value="single"{disabled_attr}> just this row</label>'
+            f'<label><input type="radio" name="scope" value="group"{disabled_attr}> the whole group ({len(group_pairs)})</label>'
             "</div>"
         )
+    unavailable_html = (
+        f'<p class="foot"><b>Decision unavailable while a {_e(disabled_reason)} stands above.</b></p>'
+        if disabled_reason else ""
+    )
     return (
         '<div class="deck"><div class="rh"><span class="t">Decision</span>'
         '<span class="c">no default &middot; no auto-advance &middot; undecided until a human '
         "says otherwise</span></div>"
         '<div class="dec"><form method="post" action="/review">'
         f'<input type="hidden" name="target_id" value="{_e(target_id)}">{host_input}'
+        f"{unavailable_html}"
         f'<div class="opts">{decision_html}</div>'
         f"{scope_html}"
-        '<textarea name="reason" placeholder="Reason. Mandatory on reject &mdash; this text is '
+        f'<textarea name="reason"{disabled_attr} placeholder="Reason. Mandatory on reject &mdash; this text is '
         'what becomes a platforms.json fix or a code change."></textarea>'
         f'<div class="foot">recorded as <b>{_CONFIGURED_CONTACT_PHRASE}</b> &middot; keyed on '
         "<code>(target_id, host)</code> &middot; survives a re-run</div>"
-        '<button class="btn save" type="submit">Save decision</button>'
+        f'<button class="btn save" type="submit"{disabled_attr}>Save decision</button>'
         "</form></div></div>"
     )
 
@@ -310,10 +467,23 @@ def _render_evidence_region(rows, selected, decisions_db_path=None):
         )
         deck_html = ""
     else:
-        panel_html = render_target_panel(match["_run_dir"], target_id, host)
+        contradiction_state_, contradiction_codes = contradiction_state(match["_run_dir"], target_id)
+        contradiction_html = _contradiction_block_html(contradiction_state_, contradiction_codes)
+        disagreements = find_cross_port_disagreements(rows, host)
+        disagreement_html = _render_disagreement_block(disagreements)
+
+        decision_disabled_reason = None
+        if contradiction_state_ == "present":
+            decision_disabled_reason = "pipeline contradiction"
+        elif disagreements:
+            decision_disabled_reason = "cross-port disagreement"
+
+        panel_html = contradiction_html + disagreement_html + render_target_panel(match["_run_dir"], target_id, host)
         existing = decisions.read_decision(target_id, host, db_path=decisions_db_path)
         group_pairs = group_members(rows, target_id, host)
-        deck_html = _recorded_decision_html(existing) + _decision_bar_html(target_id, host, group_pairs)
+        deck_html = _recorded_decision_html(existing) + _decision_bar_html(
+            target_id, host, group_pairs, disabled_reason=decision_disabled_reason,
+        )
     return (
         '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
         f'<span class="c"><code>{_e(target_id)}</code></span></div>'
