@@ -100,7 +100,7 @@ _EQUALITY_FILTERS = (
 _TARGET_COLUMNS = (
     "target_id", "host", "port", "authority", "kind", "arm", "snapshot",
     "resolution_status", "liveness", "mcp_state", "framework", "cors_scope",
-    "verdict_takeoverable", "verdict_review", "provenance", "checked_at",
+    "verdict_takeoverable", "verdict_review", "checked_at",
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
     "last_seen_live_reason", "port_count", "domain_class", "paas_zone",
 )
@@ -183,7 +183,7 @@ def ip_keyed_summary(conn):
 
 FILTER_KEYS = (
     "mcp_confidence", "access", "last_seen_live", "last_seen_source",
-    "takeover", "provenance", "arm", "snapshot", "domain_class", "paas_zone",
+    "takeover", "arm", "snapshot", "domain_class", "paas_zone",
     "kind", "host", "dark_reach",
 )
 
@@ -279,18 +279,10 @@ def _apply_filters(filters, now):
         where.append("takeover_code = ?")
         params.append(takeover)
 
-    provenance = filters.get("provenance")
-    if provenance:
-        if provenance == "ABSENT":
-            where.append("provenance IS NULL")
-        else:
-            where.append("provenance = ?")
-            params.append(provenance)
-
     # D107: `access` is NULL by construction on every non-MCP-positive row
     # (derive.py's D04 axis split) - 11,154 of them on the real census, with
     # no option in _ACCESS_OPTIONS able to select them. Same ABSENT idiom as
-    # provenance/last_seen_source just above.
+    # last_seen_source just above.
     access = filters.get("access")
     if access:
         if access == "ABSENT":
@@ -540,15 +532,14 @@ def _e(value):
 
 
 _MCP_CONFIDENCE_OPTIONS = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
-# D107: ABSENT added the same way provenance's/last_seen_source's already
-# work - `access` is NULL on every row that isn't MCP-positive (derive.py's
+# D107: ABSENT added the same way last_seen_source's already works -
+# `access` is NULL on every row that isn't MCP-positive (derive.py's
 # D04 axis split), and none of the four states could select those rows.
 _ACCESS_OPTIONS = ("OPEN", "AUTH_GATED", "DISABLED", "UNREACHED", "ABSENT")
 # D57: PROBE/SEED alone left the NULL-source rows (last_seen_live_reason
-# named, no date at all) with no way to select them - unlike provenance's
-# own "ABSENT" bucket, this axis was short of the full inventory by exactly
-# that count. ABSENT is handled the same way provenance's is: NULL, not a
-# literal value to equality-match.
+# named, no date at all) with no way to select them - this axis was short
+# of the full inventory by exactly that count. ABSENT is handled the same
+# way access's is: NULL, not a literal value to equality-match.
 _LAST_SEEN_SOURCE_OPTIONS = ("PROBE", "SEED", "ABSENT")
 _TAKEOVER_OPTIONS = tuple(TAKEOVER_LABELS.items())
 _KIND_OPTIONS = ("name", "ip")
@@ -570,31 +561,14 @@ def _last_seen_live_options(freeze_date):
 
 
 # D32: name-grain (`inventory_host_derived`) UNION ALL IP-grain
-# (`inventory_ip_host_derived`) restricted to the three plain columns a
+# (`inventory_ip_host_derived`) restricted to the two plain columns a
 # filter dropdown needs - cheap (no CASE re-evaluation, unlike `_select_sql()`)
 # and, unlike the name-only default below, visible to a value that occurs
 # only among IP-keyed rows.
 _FILTER_UNION_SOURCE = (
-    "(SELECT provenance, arm, snapshot FROM inventory_host_derived "
-    "UNION ALL SELECT provenance, arm, snapshot FROM inventory_ip_host_derived)"
+    "(SELECT arm, snapshot FROM inventory_host_derived "
+    "UNION ALL SELECT arm, snapshot FROM inventory_ip_host_derived)"
 )
-
-
-PROVENANCE_COVERAGE_SQL = f"SELECT count(provenance), count(*) FROM {_FILTER_UNION_SOURCE}"
-
-
-def _provenance_label(conn):
-    """D46: the Provenance filter offered a dropdown that, on the real
-    census, cannot narrow anything at all - every row is NULL because the
-    field hasn't landed upstream yet (CLAUDE.md's Upstream dependencies
-    table). The label now states its own coverage rather than letting a
-    reader discover "any value here does nothing" by trial and error."""
-    present, total = conn.execute(PROVENANCE_COVERAGE_SQL).fetchone()
-    if total == 0:
-        return "Provenance"
-    if present == 0:
-        return f"Provenance (0 of {total:,} rows carry a value — can't narrow yet)"
-    return f"Provenance ({present:,} of {total:,} rows carry a value)"
 
 
 # D56: reuses `_select_sql()` (rather than its own hand-rolled union) so
@@ -701,8 +675,8 @@ def _dark_reachability(conn):
 
 
 def _dark_reachability_caveat(conn):
-    """Computed, never hardcoded (same rule D46's _checked_at_caveat/
-    _provenance_label follow), so this stays honest as the census grows.
+    """Computed, never hardcoded (same rule D46's _checked_at_caveat
+    follows), so this stays honest as the census grows.
     Empty when every wide-dark name is reachable (a rollup with no
     multi-port dark/alive split anywhere in it).
 
@@ -737,7 +711,7 @@ def _distinct(conn, expr, source="inventory_host_derived"):
 
 def _apply_axis_suppression(filters, key, values, label, fallback):
     """RV03: general rule for any axis whose options are the DB's OWN
-    current distinct values (provenance/arm/snapshot - never the fixed
+    current distinct values (arm/snapshot - never the fixed
     enum lists like domain_class/paas_zone/mcp_confidence, which render
     every option unconditionally by design, D32) - a loaded population
     holding fewer than two distinct values cannot narrow the result set,
@@ -819,7 +793,7 @@ def _validate_choice(raw, valid_values, label, fallback):
     reject a value outside its own known set the same way (drop the filter,
     say so, never apply it and render a silent zero for what is actually a
     typo). `valid_values` may be a static tuple or a set computed fresh from
-    the DB (arm/snapshot/provenance) - either way this never queries itself,
+    the DB (arm/snapshot) - either way this never queries itself,
     so it stays as cheap as the caller's own lookup."""
     if not raw:
         return "", None
@@ -896,7 +870,6 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     resolved_now = _parse_now(now) if now is not None else census_now(conn)
 
-    provenance_values = _distinct(conn, "provenance", source=_FILTER_UNION_SOURCE) + ["ABSENT"]
     arm_values = _distinct(conn, "arm", source=_FILTER_UNION_SOURCE)
     snapshot_values = _distinct(conn, "snapshot", source=_FILTER_UNION_SOURCE)
     # D32: was `SELECT DISTINCT domain_class FROM ({_select_sql()})` - 9.7s of
@@ -910,9 +883,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     # a typo silently apply as a WHERE clause nothing matches (or, for
     # last_seen_live specifically, silently apply as NO where clause at
     # all - see the module docstring on _validate_choice). Static option
-    # tuples validate against themselves; provenance/arm/snapshot validate
-    # against the DB's own current distinct values, so a filter option this
-    # page never offers can never be "valid" either.
+    # tuples validate against themselves; arm/snapshot validate against the
+    # DB's own current distinct values, so a filter option this page never
+    # offers can never be "valid" either.
     filters["mcp_confidence"], mcp_confidence_note = _validate_choice(
         filters["mcp_confidence"], _MCP_CONFIDENCE_OPTIONS, "MCP confidence value", "all confidence levels")
     filters["access"], access_note = _validate_choice(
@@ -921,8 +894,6 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         filters["last_seen_source"], _LAST_SEEN_SOURCE_OPTIONS, "last-seen source", "all sources")
     filters["takeover"], takeover_note = _validate_choice(
         filters["takeover"], tuple(TAKEOVER_LABELS), "takeover state", "all takeover states")
-    provenance_renders, provenance_note = _apply_axis_suppression(
-        filters, "provenance", provenance_values, "provenance value", "all provenance values")
     arm_renders, arm_note = _apply_axis_suppression(
         filters, "arm", arm_values, "arm", "all arms")
     snapshot_renders, snapshot_note = _apply_axis_suppression(
@@ -967,7 +938,6 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         _select_field("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
         # RV03: rendered only when the axis actually holds >=2 distinct
         # values on this census - see _apply_axis_suppression.
-        _select_field("provenance", _opt_pairs(provenance_values), filters["provenance"], _provenance_label(conn)) if provenance_renders else "",
         _select_field("arm", _opt_pairs(arm_values), filters["arm"], "Arm") if arm_renders else "",
         _select_field("snapshot", _opt_pairs(snapshot_values), filters["snapshot"], "Snapshot") if snapshot_renders else "",
         _select_field("domain_class", _opt_pairs(domain_class_values), filters["domain_class"], "Domain class"),
@@ -1097,7 +1067,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     notes = [n for n in (
         page_note, size_note, zone_note, host_note,
         mcp_confidence_note, access_note, last_seen_source_note, takeover_note,
-        provenance_note, arm_note, snapshot_note, domain_class_note, kind_note,
+        arm_note, snapshot_note, domain_class_note, kind_note,
         last_seen_live_note, dark_reach_note, expand_note,
     ) if n]
     page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)

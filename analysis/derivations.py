@@ -505,6 +505,28 @@ SELECT count(*) FROM per_host WHERE family_count > 1
     return conn.execute(query).fetchone()[0]
 
 
+def source_families_by_host(conn, hosts):
+    """RV20: the SOURCE SET a takeoverable row's `provenance` field used to
+    stand in for, lossily - the same per-family split RV19 already reports
+    for the PaaS-zone watchlist, here keyed by an arbitrary set of hosts
+    (the watcher's own dark rows) instead of by zone. A host absent from the
+    returned dict was never loaded into this census's snapshots at all - the
+    caller must render that as "unknown", never as an empty source set."""
+    if not hosts:
+        return {}
+    placeholders = ", ".join("?" for _ in hosts)
+    query = f"""
+SELECT DISTINCT i.host AS host, {_SOURCE_FAMILY_SQL} AS family
+FROM inventory_derived i, json_each(i.sources) s
+WHERE i.host IN ({placeholders})
+ORDER BY i.host, family
+""".strip()
+    result = {}
+    for host, family in conn.execute(query, list(hosts)).fetchall():
+        result.setdefault(host, []).append(family)
+    return result
+
+
 def _state_meaning_case_sql(state_col):
     """CASE mapping a raw mcp_state to derive.STATE_GLOSS's own text, for
     the drilldown's 4th 'Meaning' column (mockup.html #drill) - a lazy

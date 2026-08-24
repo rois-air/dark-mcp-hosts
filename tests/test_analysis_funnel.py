@@ -898,120 +898,25 @@ def test_fallback_coverage_matches_the_independent_name_grain_query(conn):
     assert f"Coverage first: RDAP has run on {independent} of 21 names" in body
 
 
-# --- D64: the coverage caveat's hand-off is chosen from the live count,
-# never a fixed wording that could point a reader at a filter with nothing
-# to narrow -------------------------------------------------------------------
+# --- RV20: provenance retired as a dashboard axis (a lossy relabeling of
+# the seed's own source set) - the coverage caveat's hand-off and the
+# ?provenance= query param both went with it. See test_analysis_watch_reader
+# for the Sources column that replaced the per-row reachability provenance
+# used to carry. -------------------------------------------------------------
 
-def test_provenance_handoff_names_targets_when_it_can_narrow_over_http(db_path):
-    # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route, follow
-    # the sentence's own claim to /targets, and parse THAT route's own
-    # <select name="provenance"> independently of funnel.py.
-    from analysis import targets as targets_mod
-    c = sqlite3.connect(db_path)
-    try:
-        distinct = targets_mod._distinct(c, "provenance", source=targets_mod._FILTER_UNION_SOURCE)
-        assert len(distinct) >= 1  # this fixture set genuinely has real values
-    finally:
-        c.close()
-
-    srv = _running_server(db_path)
-    try:
-        status, body = _get(srv, "/funnel")
-        assert status == 200
-        caveat = body.split('<div class="caveat danger">')[1].split("</div>")[0]
-        assert 'href="/targets"' in caveat
-        assert "no values yet" not in caveat
-
-        status, targets_body = _get(srv, "/targets")
-        assert status == 200
-        select = targets_body.split('name="provenance"')[1].split("</select>")[0]
-        non_empty_values = re.findall(r'<option value="([^"]+)"', select)
-        assert len(non_empty_values) >= 2
-    finally:
-        srv.shutdown()
-        srv.server_close()
-
-
-FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
-
-
-def test_provenance_handoff_says_no_values_yet_when_the_axis_is_empty_over_http(tmp_path):
-    # analysis_snapshot_d47_rollup carries a provenance KEY on every verdict
-    # but every value is null - the axis exists but has nothing to narrow by,
-    # so the hand-off must say so rather than point at /targets regardless.
-    from analysis import targets as targets_mod
-    db_path = str(tmp_path / "d64_empty.sqlite")
-    load.load_snapshot(FIXTURE_D47, db_path)
-    c = sqlite3.connect(db_path)
-    try:
-        distinct = targets_mod._distinct(c, "provenance", source=targets_mod._FILTER_UNION_SOURCE)
-        assert distinct == []  # confirms this fixture is genuinely the empty case
-    finally:
-        c.close()
-
-    srv = _running_server(db_path)
-    try:
-        status, body = _get(srv, "/funnel")
-        assert status == 200
-        caveat = body.split('<div class="caveat danger">')[1].split("</div>")[0]
-        assert "no values yet" in caveat
-        assert 'href="/targets"' not in caveat
-    finally:
-        srv.shutdown()
-        srv.server_close()
-
-
-# --- D79: /funnel?provenance=<anything> was parsed, discarded and never
-# mentioned when the fallback branch (no watch run) is taken - the last
-# route parameter that rejected silently. Both branches must name it now. --
-
-def test_fallback_branch_names_an_ignored_provenance_over_http(db_path):
-    # VERIFY AGAINST THE RENDERED BYTES: no watch_dir configured at all, so
-    # this hits the "Not configured" fallback (_watch_absence_reason), which
-    # has no per-run provenance filter to apply.
+def test_funnel_route_ignores_a_provenance_query_param_silently(db_path):
+    # The retired param must not resurface as an error or a stray note - a
+    # stale bookmarked ?provenance= is simply not a recognised query param
+    # any more, same as any other unknown key this route never read.
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/funnel?provenance=BOGUS")
         assert status == 200
-        assert "provenance" in body and "BOGUS" in body
-        assert "ignored" in body
+        assert "provenance" not in body.lower()
     finally:
         srv.shutdown()
         srv.server_close()
 
-
-def test_watch_present_branch_also_names_an_unrecognised_provenance_over_http(db_path):
-    # The acceptance criterion is explicit that this must NOT be satisfied
-    # only in the absent-directory case: with WATCH_DIR present, "BOGUS"
-    # doesn't match any of the LATEST run's real provenance values
-    # (CNAME_TARGET / PUBLISHED_LISTING - watch_reader.load_run(WATCH_DIR)
-    # picks 2026-08-17.json, the newest date) and must be rejected the same
-    # way targets.py's _validate_choice rejects any other unknown enum
-    # value, not silently applied as a filter that renders a table of zero
-    # rows.
-    from analysis import server as server_mod
-    srv = server_mod.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent",
-                                  watch_dir=WATCH_DIR)
-    thread = threading.Thread(target=srv.serve_forever, daemon=True)
-    thread.start()
-    try:
-        status, body = _get(srv, "/funnel?provenance=BOGUS")
-        assert status == 200
-        unescaped = html.unescape(body)
-        assert "provenance" in unescaped and "BOGUS" in unescaped
-        assert "isn't a known" in unescaped
-    finally:
-        srv.shutdown()
-        srv.server_close()
-
-
-def test_watch_present_branch_accepts_a_real_provenance_value_unchanged(conn):
-    # A genuinely valid provenance value must keep working exactly as
-    # before - D79 only touches the unrecognised-value path. CNAME_TARGET is
-    # one of the latest (2026-08-17) run's real provenance values.
-    body = funnel.render_body(conn, watch_dir=WATCH_DIR, provenance="CNAME_TARGET")
-    assert "isn't a known" not in html.unescape(body)
-    assert 'value="CNAME_TARGET" selected' in body
 
 
 def test_watch_present_names_both_sources(conn):
@@ -1095,15 +1000,18 @@ def test_watch_present_branch_also_collapses_its_own_caveat(conn):
 def test_collapsed_caveat_summaries_name_the_figure_not_a_bare_label(conn):
     # req2: a collapsed caveat's own summary must name what it qualifies,
     # never the bare word "note" or "caveat". watch_dir=None so the
-    # takeoverable rung takes its fallback branch, which carries its own
-    # collapsed caveat too. (The watcher-present path is watch_reader's own
-    # module and RV06 also applies there - see
-    # test_watch_present_branch_also_collapses_its_own_caveat below and
-    # tests/test_analysis_watch_reader.py's own direct coverage.)
+    # takeoverable rung takes its fallback branch. RV20 retired that rung's
+    # unconditional provenance-handoff caveat, so on this fixture (dark1.example
+    # is takeoverable but NO_DNS - no overstatement candidate, see
+    # test_fallback_overstatement_caveat_absent_when_no_row_qualifies) it now
+    # contributes none - only the dark rung's own two collapsed caveats remain.
+    # (The watcher-present path is watch_reader's own module and RV06 also
+    # applies there - see test_watch_present_branch_also_collapses_its_own_caveat
+    # below and tests/test_analysis_watch_reader.py's own direct coverage.)
     stage_card = _stage_card_html(funnel.render_body(conn, watch_dir=None))
     summaries = re.findall(r"<summary>(.*?)</summary>", stage_card)
     caveat_summaries = [s for s in summaries if "show the query" not in s]
-    assert len(caveat_summaries) >= 3  # 2 dark-rung + 1 takeoverable
+    assert len(caveat_summaries) >= 2  # 2 dark-rung caveats
     for summary in caveat_summaries:
         assert summary.strip().lower() not in ("note", "caveat")
         assert re.search(r"\d", html.unescape(summary)) or "dark" in summary.lower()

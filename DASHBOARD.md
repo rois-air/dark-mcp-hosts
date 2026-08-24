@@ -260,6 +260,11 @@ pointed at it. The peer is adding a provenance field
 guessed) and a derived split of the takeoverable count by it, so the caveat cites
 a live denominator instead of one worked example.
 
+**RV20 amendment:** the "count is a single number, with provenance as a column and
+a filter" plan above shipped, then was retired — see [RV20](#rv20--provenance-retired-as-a-dashboard-axis)
+below. The count itself is unchanged; only `provenance` as a *dashboard* axis is gone,
+replaced by a direct per-row source-set column.
+
 ---
 
 ## The screens
@@ -536,6 +541,58 @@ rung's own number. Every other rung carries a one-line cross-reference
 bar or of D40's ~100-word disclaimer. D08's requirement is amended in `prd.json` to match.
 A regression test (`tests/test_analysis_presentation.py`) now asserts exactly one
 `<div class="strip">` per funnel render, on the seed rung, rather than one per stage.
+
+---
+
+## RV20 — provenance retired as a dashboard axis
+
+`provenance` (`s4_takeover._provenance()`) was added 2026-08-18 (commit `971c37a`) as a
+secondary item at the end of an unrelated commit, justified by exactly one motivating
+name — a Shodan PTR label judged takeoverable since 08-10 whose real MCP service is a
+different name, so registering it would intercept no client. It was never exercised on
+real data (RV22 measures `SCANNER_PTR_LABEL` at zero occurrences across all five frozen
+seeds — the branch it's meant to catch has no reachable input) and it has never appeared
+on a frozen snapshot's takeoverable list.
+
+**Measured: it is a lossy function of `sources` and nothing more.** With
+`SCANNER_PTR_LABEL` unreachable, `_provenance` is pure precedence over the seed's own
+source-family set — `registry` > `censys_web` > everything else:
+
+| `provenance` value | = | source-family combination |
+|---|---|---|
+| `UNKNOWN` (16,374) | = | `censys` 15,442 + `shodan` 528 + `censys+shodan` 404 |
+| `CERT_OR_WEB_PROPERTY` (39,521) | = | `censys_web` 37,846 + `censys+censys_web` 1,048 + `censys+censys_web+shodan` 555 + `censys_web+shodan` 72 |
+| `PUBLISHED_LISTING` (9,764) | = | `registry` 9,308 + `censys_web+registry` 420 + five smaller combinations |
+
+On **2,535 rows** the precedence *discards* a source the row actually carries — a name
+seen by both a registry and `censys_web` reports `PUBLISHED_LISTING` alone, and the
+certificate fact disappears. So `provenance` holds strictly *less* information than the
+`sources` column already sitting on the same row, and RV19's per-source-family
+breakdown (`derivations.paas_zone_by_source_family`) dominates it outright — same defect
+class as the access pane RV04 already retired (a relabeling of a column already present,
+presented as an independent axis).
+
+**Retired, not renamed.** `provenance` also names the artefact-checksum table
+(`load.py`'s `provenance` table — five per-snapshot checksums plus `code_commit`,
+load-bearing for the diff comparability gate, `diff.py`) — an unrelated collision.
+Retiring the dashboard *column/filter/axis* ends the ambiguity for free; the checksum
+table is untouched, and the pipeline's own `_provenance()` keeps executing and writing
+into every new verdict — this story changes no pipeline behaviour, only what this
+dashboard renders. Removed: the `/targets` provenance filter/column
+(`targets._provenance_label`, `PROVENANCE_COVERAGE_SQL`, the `provenance` axis in
+`FILTER_KEYS`/`_TARGET_COLUMNS`/`_FILTER_UNION_SOURCE`), the `/funnel` coverage caveat's
+provenance hand-off (`funnel._provenance_handoff_caveat`, deleted), and the watch page's
+own `provenance` filter/column (`watch_reader.py`).
+
+**The actionability question the field was standing in for doesn't disappear.** Every
+takeoverable/dark row rendered by `watch_reader.render_takeoverable_stage` now carries a
+**Sources** column instead — `derivations.source_families_by_host`, RV19's own
+per-family split, keyed by host and computed by `funnel.py` (which holds the DB
+connection `watch_reader.py` deliberately doesn't) and passed in. A host the watcher
+tracks that no loaded snapshot ever seeded renders `unknown — not in this census load`,
+never a blank cell or a measured zero. RV22 owns whatever comes next for that question
+(distinguishing a scanner-attached name from a published one); this story only removes
+the axis that was never able to answer it.
 
 ---
 

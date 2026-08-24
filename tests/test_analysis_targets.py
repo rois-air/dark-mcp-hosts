@@ -309,27 +309,7 @@ def test_combining_filters_narrows_further_than_either_alone(conn):
     assert combined_total < confirmed_total
 
 
-# --- provenance: ABSENT is a first-class filter value -------------------------
-
-def test_provenance_absent_covers_rows_with_no_verdict_and_rows_with_a_null_provenance(conn):
-    rows, total = targets.query_targets(conn, {"provenance": "ABSENT"}, now=NOW)
-    hosts = _hosts(rows)
-    # gated.example was never sent to stage 4 at all (no verdict row).
-    assert "gated.example" in hosts
-    # dead1.example DID get a verdict (review flag) but provenance is null on it.
-    assert "dead1.example" in hosts
-    # dark1/dark2 carry a real provenance value and must never appear here.
-    assert "dark1.example" not in hosts
-    assert "dark2.example" not in hosts
-
-
-def test_provenance_real_value_never_returns_an_absent_row(conn):
-    rows, total = targets.query_targets(conn, {"provenance": "PUBLISHED_LISTING"}, now=NOW)
-    assert total == 1
-    assert rows[0]["host"] == "dark1.example"
-
-
-# --- last_seen_source: ABSENT is a first-class filter value, like provenance ---
+# --- last_seen_source: ABSENT is a first-class filter value -------------------
 
 def test_last_seen_source_probe_seed_absent_partition_the_full_inventory(conn):
     # D57: PROBE/SEED alone left the NULL-source rows (no ABSENT option) with
@@ -349,7 +329,7 @@ def test_last_seen_source_absent_never_returns_a_row_with_a_real_source(conn):
     assert all(row["last_seen_source"] is None for row in rows)
 
 
-# --- access: ABSENT is a first-class filter value, like provenance/last_seen_source ---
+# --- access: ABSENT is a first-class filter value, like last_seen_source -----
 
 def test_access_options_partition_the_full_inventory(conn):
     # D107: access is NULL by construction on every non-MCP-positive row
@@ -856,7 +836,7 @@ def test_filter_value_containing_a_quote_does_not_widen_the_result_set(conn):
     # A naive f-string WHERE clause built from this value would turn into
     # `arm = '' OR '1'='1'` - true for every row. Parameterised binding must
     # not.
-    rows, total = targets.query_targets(conn, {"provenance": "x' OR '1'='1"}, now=NOW)
+    rows, total = targets.query_targets(conn, {"access": "x' OR '1'='1"}, now=NOW)
     assert (rows, total) == ([], 0)
 
 
@@ -964,7 +944,7 @@ def _direct_ip_survivor_count(conn, key, value, now):
     axes with special semantics) the same rule the UI documents for that
     axis, so this check cannot pass merely by re-running the code under
     test against itself."""
-    if key in ("provenance", "last_seen_source", "access"):
+    if key in ("last_seen_source", "access"):
         if value == "ABSENT":
             return conn.execute(
                 f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} IS NULL"
@@ -1024,7 +1004,6 @@ def test_ip_caveat_clause_flips_with_actual_survival_on_every_select_axis(combin
         "last_seen_live": tuple(targets._LAST_SEEN_LIVE_RANGES) + ("never",),
         "domain_class": classify.DOMAIN_CLASSES,
         "paas_zone": ("workers.dev", "azurecontainerapps.io"),
-        "provenance": ("CERT_OR_WEB_PROPERTY", "PUBLISHED_LISTING", "ABSENT"),
         "arm": ("registry", "censys+censys_web+registry+shodan"),
         "snapshot": ("analysis_snapshot_d06_registry", "analysis_snapshot_d09"),
         "dark_reach": tuple(v for v, _ in targets._DARK_REACH_OPTIONS),
@@ -1053,39 +1032,13 @@ def test_ip_caveat_clause_flips_with_actual_survival_on_every_select_axis(combin
     assert saw_excluded and saw_included
 
 
-def test_provenance_label_states_its_own_coverage(conn):
-    # D46: the dropdown used to say just "Provenance", giving no hint that
-    # (on the real census) picking any option does nothing because every
-    # row is NULL. The fixture here has 2 of 8 rows carrying a value.
-    body = targets.render_body(conn, "", now=NOW)
-    assert "Provenance (2 of 8 rows carry a value)" in body
-
-
-def test_provenance_label_names_zero_coverage_when_nothing_narrows(tmp_path):
-    # A census where the field genuinely hasn't landed on any loaded run -
-    # the label must say the filter can't narrow anything, not just "0".
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
-    conn2 = sqlite3.connect(db_path)
-    try:
-        inventory.ensure_views(conn2)
-        derive.ensure_view(conn2)
-        present, total = conn2.execute(targets.PROVENANCE_COVERAGE_SQL).fetchone()
-        assert present == 0 and total > 0
-        label = targets._provenance_label(conn2)
-        assert label == f"Provenance (0 of {total} rows carry a value — can't narrow yet)"
-    finally:
-        conn2.close()
-
-
 # --- RV03: a filter axis with fewer than 2 distinct loaded values doesn't render ---
 
-def test_provenance_control_is_absent_when_null_on_every_row(tmp_path):
-    # analysis_snapshot_d06_web is a single-run load: provenance is NULL on
-    # every row (never landed upstream for this arm - D46), and a single
-    # snapshot/arm load also gives `arm`/`snapshot` exactly one distinct
-    # value each. All three are the DB-distinct-backed axes RV03 covers, and
-    # none of the three can narrow anything on this fixture.
+def test_arm_and_snapshot_controls_are_absent_when_only_one_value_is_loaded(tmp_path):
+    # analysis_snapshot_d06_web is a single-run load: a single snapshot/arm
+    # load gives `arm`/`snapshot` exactly one distinct value each - the two
+    # DB-distinct-backed axes RV03 covers - and neither can narrow anything
+    # on this fixture.
     db_path = str(tmp_path / "census.sqlite")
     load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
     conn2 = sqlite3.connect(db_path)
@@ -1093,7 +1046,6 @@ def test_provenance_control_is_absent_when_null_on_every_row(tmp_path):
         inventory.ensure_views(conn2)
         derive.ensure_view(conn2)
         body = targets.render_body(conn2, "", now=NOW)
-        assert 'name="provenance"' not in body
         assert 'name="arm"' not in body
         assert 'name="snapshot"' not in body
         # A general data-driven rule, not a special case: every OTHER select
@@ -1105,22 +1057,12 @@ def test_provenance_control_is_absent_when_null_on_every_row(tmp_path):
         conn2.close()
 
 
-def test_provenance_control_appears_with_two_or_more_distinct_values(conn):
-    # The D09 fixture carries 2 distinct real provenance values (see
-    # test_provenance_label_states_its_own_coverage) - the control must
-    # render, with both of them as selectable options.
-    body = targets.render_body(conn, "", now=NOW)
-    select_html = re.search(r'<select name="provenance">(.*?)</select>', body, re.DOTALL).group(1)
-    option_values = [v for v in re.findall(r'<option value="([^"]*)"', select_html) if v]
-    assert set(option_values) == {"PUBLISHED_LISTING", "CERT_OR_WEB_PROPERTY", "ABSENT"}
-
-
 def test_a_stale_bookmarked_value_for_a_suppressed_axis_is_dropped_and_named(tmp_path):
     # RV03 requirement 3: a query string naming a value for a suppressed
     # axis must not apply it - and must report the drop by naming the axis,
-    # the same way an unrecognised value already is - even though
-    # PUBLISHED_LISTING is a perfectly real provenance value elsewhere; it
-    # is not usable here because this census has no second distinct value.
+    # the same way an unrecognised value already is - even though "registry"
+    # is a perfectly real arm value elsewhere (analysis_snapshot_d06_registry);
+    # it is not usable here because this census has no second distinct value.
     db_path = str(tmp_path / "census.sqlite")
     load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
     conn2 = sqlite3.connect(db_path)
@@ -1128,14 +1070,14 @@ def test_a_stale_bookmarked_value_for_a_suppressed_axis_is_dropped_and_named(tmp
         inventory.ensure_views(conn2)
         derive.ensure_view(conn2)
         unfiltered_total = targets.query_targets(conn2, {}, now=NOW)[1]
-        body = targets.render_body(conn2, "provenance=PUBLISHED_LISTING", now=NOW)
+        body = targets.render_body(conn2, "arm=registry", now=NOW)
         unescaped = html.unescape(body)
-        assert "provenance" in unescaped
+        assert "arm" in unescaped
         assert "dropped" in unescaped
-        assert "PUBLISHED_LISTING" in unescaped
+        assert "registry" in unescaped
         assert f"{unfiltered_total} host row" in unescaped
         # Not carried into a link a reader would re-follow.
-        assert "provenance=PUBLISHED_LISTING" not in body
+        assert "arm=registry" not in body
     finally:
         conn2.close()
 
@@ -1429,7 +1371,7 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
     derive.ensure_view(check_conn)
     ground_truth = {}
     for key in (
-        "mcp_confidence", "access", "last_seen_source", "provenance",
+        "mcp_confidence", "access", "last_seen_source",
         "arm", "snapshot", "domain_class", "paas_zone", "kind",
     ):
         for (value,) in check_conn.execute(
@@ -1737,14 +1679,13 @@ def test_render_body_with_malformed_filter_value_says_so_and_drops_the_filter(co
 # matches (the old defect) NOR silently skip the WHERE clause and return
 # everything (last_seen_live's old defect - see the module's
 # _LAST_SEEN_LIVE_RANGES handling before this story). Values chosen here are
-# guaranteed absent from the D09 fixture's own data (arm/snapshot/provenance
-# checked above in this file).
+# guaranteed absent from the D09 fixture's own data (arm/snapshot checked
+# above in this file).
 _ENUM_FILTER_BOGUS = {
     "mcp_confidence": "not-a-real-tier",
     "access": "not-a-real-access",
     "last_seen_source": "not-a-real-source",
     "takeover": "not-a-real-code",
-    "provenance": "not-a-real-provenance",
     "arm": "not-a-real-arm",
     "snapshot": "not-a-real-snapshot",
     "domain_class": "not-a-real-class",
@@ -1849,18 +1790,16 @@ def test_render_body_issues_no_distinct_scan_over_the_full_union(tmp_path):
 
 def test_filter_union_source_surfaces_a_value_seen_only_on_an_ip_keyed_row():
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE inventory_host_derived (provenance TEXT, arm TEXT, snapshot TEXT)")
-    conn.execute("CREATE TABLE inventory_ip_host_derived (provenance TEXT, arm TEXT, snapshot TEXT)")
-    conn.execute("INSERT INTO inventory_host_derived VALUES ('PUBLISHED_LISTING', 'censys_web', 's1')")
-    conn.execute("INSERT INTO inventory_ip_host_derived VALUES ('SCANNER_PTR_LABEL', 'shodan_host', 's0')")
+    conn.execute("CREATE TABLE inventory_host_derived (arm TEXT, snapshot TEXT)")
+    conn.execute("CREATE TABLE inventory_ip_host_derived (arm TEXT, snapshot TEXT)")
+    conn.execute("INSERT INTO inventory_host_derived VALUES ('censys_web', 's1')")
+    conn.execute("INSERT INTO inventory_ip_host_derived VALUES ('shodan_host', 's0')")
     conn.commit()
     try:
-        provenance_values = targets._distinct(conn, "provenance", source=targets._FILTER_UNION_SOURCE)
         arm_values = targets._distinct(conn, "arm", source=targets._FILTER_UNION_SOURCE)
         snapshot_values = targets._distinct(conn, "snapshot", source=targets._FILTER_UNION_SOURCE)
     finally:
         conn.close()
-    assert "SCANNER_PTR_LABEL" in provenance_values
     assert "shodan_host" in arm_values
     assert "s0" in snapshot_values
 

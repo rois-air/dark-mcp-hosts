@@ -1,5 +1,6 @@
 """D14: watch/<date>.json reader - coverage headline, single takeoverable
-count, provenance filter, checked_at ABSENT handling.
+count, RV20 Sources column (per-host source families), checked_at ABSENT
+handling.
 
 Fully offline: reads fixture JSON files from tests/fixtures/watch/, opens no
 socket, no DB connection, and computes no takeover verdict of its own.
@@ -64,7 +65,7 @@ def test_all_dark_rows_includes_both_takeoverable_and_judged_not():
     assert hosts == {"old-gone.example", "old-stale.example", "old-registered.example"}
 
 
-# --- rendering: counts, coverage, caveat, provenance filter --------------------
+# --- rendering: counts, coverage, caveat --------------------------------------
 
 def test_render_shows_the_takeoverable_count_and_watched_total():
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
@@ -136,53 +137,47 @@ def test_takeoverable_count_links_to_the_filtered_targets_view():
     assert '<a href="/targets?takeover=takeoverable">1</a>' in body
 
 
-def test_provenance_filter_narrows_the_table_not_the_headline():
+# --- RV20: provenance retired as a dashboard axis - every dark row still
+# reaches its actionability signal, but now via a Sources column (RV19's
+# per-family source set for that host), never a filter beneath the count. ---
+
+def test_sources_column_shows_the_per_host_family_set():
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
-    unfiltered = watch_reader.render_takeoverable_stage(run, total_names=1000)
-    filtered = watch_reader.render_takeoverable_stage(
-        run, total_names=1000, provenance="PUBLISHED_LISTING")
-
-    # Headline count is identical regardless of the filter.
-    assert "1</a> <small>of 3 dark names judged · 100 watched</small><" in unfiltered
-    assert "1</a> <small>of 3 dark names judged · 100 watched</small><" in filtered
-
-    # The table narrows: only the PUBLISHED_LISTING row survives.
-    assert "old-gone.example" in filtered
-    assert "old-stale.example" not in filtered
-    assert "old-registered.example" not in filtered
-    # Unfiltered table carries all three.
-    assert "old-gone.example" in unfiltered
-    assert "old-stale.example" in unfiltered
-    assert "old-registered.example" in unfiltered
-
-
-# --- RV03: this page's own provenance filter is a different control from
-# targets.py's - it must keep rendering unconditionally, even on a run
-# where every dark row shares the same provenance, unlike the targets
-# table axis RV03 makes conditional on the census having >=2 distinct values.
-
-def test_provenance_filter_still_renders_unconditionally_with_one_distinct_value():
-    run = {
-        "date": "2026-08-20", "names_watched": 10, "dark": 1,
-        "sources": {"solo.example": ["run"]},
-        "takeoverable": [
-            {"host": "solo.example", "resolution_status": "NO_DNS", "rdap_status": "UNREGISTERED",
-             "verdict": {"takeoverable": True, "method": "RDAP_UNREGISTERED", "platform": None,
-                         "confidence": "high", "review": False},
-             "provenance": "PUBLISHED_LISTING", "checked_at": "2026-08-20T00:00:00Z"},
-        ],
-        "dark_not_takeoverable": [],
+    sources_by_host = {
+        "old-gone.example": ["registry"],
+        "old-stale.example": ["censys", "shodan"],
+        "old-registered.example": ["shodan"],
     }
-    assert watch_reader.provenance_options(run) == ["PUBLISHED_LISTING"]
-    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
-    assert 'name="provenance"' in body
+    body = watch_reader.render_takeoverable_stage(
+        run, total_names=1000, sources_by_host=sources_by_host)
+    assert "<td>registry</td>" in body
+    assert "<td>censys, shodan</td>" in body
+    assert "<td>shodan</td>" in body
 
 
-def test_provenance_options_includes_absent_for_rows_missing_it():
+def test_sources_column_names_a_host_missing_from_the_census_load_as_unknown():
+    # The watcher can track a name no loaded snapshot ever seeded - that is a
+    # different fact from "no sources" and must be named as its own reason,
+    # never rendered as a blank or a measured-zero cell.
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
-    assert watch_reader.provenance_options(run) == [
-        "ABSENT", "PUBLISHED_LISTING", "SCANNER_PTR_LABEL",
-    ]
+    body = watch_reader.render_takeoverable_stage(
+        run, total_names=1000, sources_by_host={"old-gone.example": ["registry"]})
+    assert "unknown — not in this census load" in body
+
+
+def test_sources_column_names_unknown_for_every_row_when_sources_by_host_is_absent():
+    run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
+    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
+    assert body.count("unknown — not in this census load") == 3
+
+
+def test_no_provenance_filter_column_or_option_renders_anywhere():
+    run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
+    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
+    assert "provenance" not in body.lower()
+    assert not hasattr(watch_reader, "provenance_options")
+    assert not hasattr(watch_reader, "provenance_cell")
+    assert not hasattr(watch_reader, "filter_rows_by_provenance")
 
 
 def test_render_lists_the_absent_checked_at_row_in_the_table():

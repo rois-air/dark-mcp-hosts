@@ -577,10 +577,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # own latest observation.
             body = targets.render_body(conn, split.query, now=targets.census_now(conn))
         elif tab == "funnel":
-            params = dict(parse_qsl(split.query))
-            body = funnel.render_body(
-                conn, watch_dir=self.server.watch_dir, provenance=params.get("provenance") or None,
-            )
+            body = funnel.render_body(conn, watch_dir=self.server.watch_dir)
         elif tab == "runs":
             body = runs.render_runs_body(conn)
         elif tab == "review":

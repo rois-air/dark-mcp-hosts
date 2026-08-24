@@ -9,9 +9,12 @@ opens no socket. Never write inside snapshots/; this module makes no writes
 at all.
 
 The takeoverable count is a SINGLE headline number (the user's decision
-against the contrary recommendation of this session and the peer) -
-provenance is a column and a filter beneath it, never a split of the
-headline. Coverage (RDAP has run on N of M names) is stated beside the
+against the contrary recommendation of this session and the peer). RV20
+retired `provenance` as a dashboard axis (it was a lossy relabeling of the
+seed's own source set - see DASHBOARD.md); a takeoverable row's actionability
+is read from its SOURCE SET instead (the `sources_by_host` param below, RV19's
+own per-family split, keyed by host), never a split of the headline. Coverage
+(RDAP has run on N of M names) is stated beside the
 count, not folded into it: `total_names` is supplied by the caller (the
 union inventory's distinct hostname count lives in the census DB, which this
 module has no connection to) so a fixture test never needs a live DB.
@@ -66,20 +69,6 @@ def checked_at_cell(row):
     return row.get("checked_at") or "ABSENT"
 
 
-def provenance_cell(row):
-    return row.get("provenance") or "ABSENT"
-
-
-def provenance_options(run):
-    return sorted({provenance_cell(r) for r in all_dark_rows(run)})
-
-
-def filter_rows_by_provenance(rows, provenance):
-    if not provenance:
-        return rows
-    return [r for r in rows if provenance_cell(r) == provenance]
-
-
 def coverage_stats(run, total_names):
     """(names RDAP has actually run on, total names in the census). A dark
     row counts as checked only if it carries an `rdap_status` - some dark
@@ -121,8 +110,8 @@ def _overstatement_caveat_html(dark_rows):
         f" And the count above overstates what is actionable: {named} {verb} been "
         f"judged takeoverable, yet {pronoun} {plural_verb} a resolution_status this "
         f"run does not itself call dark — registering {pronoun} would intercept no "
-        f"client. Filter by <b>provenance</b> below to separate published names from "
-        f"scanner artefacts."
+        f"client. Check the <b>Sources</b> column below to separate published names "
+        f"from scanner artefacts."
     )
 
 
@@ -135,29 +124,31 @@ def _collapsed_caveat_html(summary, body_html):
     return f'<details class="caveat"><summary>{summary}</summary>{body_html}</details>'
 
 
-def _validate_provenance(run, provenance):
-    """D79: an unrecognised `provenance` value must say so and drop the
-    filter, the same rule targets.py's `_validate_choice` already applies to
-    every other enum filter - never apply it as a WHERE-equivalent that
-    silently renders zero rows for what is actually a typo. Returns
-    (provenance, note)."""
-    if not provenance:
-        return provenance, None
-    options = provenance_options(run)
-    if provenance in options:
-        return provenance, None
-    return None, f"provenance={provenance!r} isn't a known value for this run — showing all."
+def _sources_cell(sources_by_host, host):
+    """RV20: what `provenance` was standing in for, reachable directly from
+    the row instead of a retired filter - RV19's per-family source set for
+    this host. A host missing from `sources_by_host` was never loaded into
+    this census's snapshots at all (the watcher can track a name no loaded
+    run ever seeded) - that is a different fact from "no sources", so it is
+    named as its own reason rather than rendered as an empty cell."""
+    if sources_by_host is None or host not in sources_by_host:
+        return "unknown — not in this census load"
+    families = sources_by_host[host]
+    return ", ".join(families) if families else "unknown — not in this census load"
 
 
-def render_takeoverable_stage(run, total_names, provenance=None, composition_html="",
+def render_takeoverable_stage(run, total_names, sources_by_host=None, composition_html="",
                                verdicts_fallback=None):
-    """The mockup's #funnel 'Takeoverable' stage, plus a provenance-filtered
-    drilldown table of every dark record (both takeoverable and judged-not).
+    """The mockup's #funnel 'Takeoverable' stage, plus a drilldown table of
+    every dark record (both takeoverable and judged-not).
 
-    `provenance` narrows the table only - the headline `.big` number and the
-    coverage caveat are always computed from the full, unfiltered run, per
-    the acceptance rule that provenance is a filter beneath the count, never
-    a split of it. `composition_html` (D53: the actual composition STRIP
+    RV20: this table used to carry a `provenance` filter and column - retired
+    as a lossy relabeling of the seed's own source set (DASHBOARD.md). Each
+    row now carries a **Sources** column instead, from `sources_by_host`
+    (funnel.py's own `derivations.source_families_by_host`, since this module
+    has no DB connection of its own) - the reader reaches a row's actionability
+    signal directly rather than through a filter beneath the headline.
+    `composition_html` (D53: the actual composition STRIP
     renders once, on the seed rung, never here - this is funnel.py's one-line
     cross-reference to it) is built and owned in funnel.py since this reader
     has no DB connection to compute a strip from.
@@ -169,8 +160,6 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
     has TWO sources for the coverage question and which one this rung is
     showing: the watcher's run always takes precedence when one exists.
     """
-    provenance, provenance_note = _validate_provenance(run, provenance)
-
     takeoverable = run.get("takeoverable", [])
     dark_rows = all_dark_rows(run)
     dark = run.get("dark", len(dark_rows))
@@ -221,23 +210,9 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
         f'{collapsed_extra}'
         '</div></div></div>'
     )
-    if provenance_note:
-        stage_html += f'<p class="null">{_e(provenance_note)}</p>'
 
-    options = provenance_options(run)
-    opts_html = ['<option value="">any</option>']
-    for value in options:
-        selected = " selected" if value == provenance else ""
-        opts_html.append(f'<option value="{_e(value)}"{selected}>{_e(value)}</option>')
-    filter_html = (
-        '<form class="filters" method="get">'
-        f'<label>Provenance<select name="provenance">{"".join(opts_html)}</select></label>'
-        '<button type="submit">Apply</button></form>'
-    )
-
-    shown_rows = filter_rows_by_provenance(dark_rows, provenance)
     body_rows = []
-    for row in shown_rows:
+    for row in dark_rows:
         verdict = row.get("verdict") or {}
         body_rows.append(
             "<tr>"
@@ -245,16 +220,16 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
             f'<td>{_e(row.get("resolution_status"))}</td>'
             f'<td>{_e(row.get("rdap_status"))}</td>'
             f'<td>{_e(verdict.get("method"))} · {_e(verdict.get("confidence"))}</td>'
-            f'<td>{_e(provenance_cell(row))}</td>'
+            f'<td>{_e(_sources_cell(sources_by_host, row.get("host")))}</td>'
             f'<td>{_e(checked_at_cell(row))}</td>'
             "</tr>"
         )
     table_html = (
         '<div class="watch-rows"><table><thead><tr>'
         "<th>Host</th><th>Resolution</th><th>RDAP</th><th>Verdict</th>"
-        "<th>Provenance</th><th>Checked</th></tr></thead><tbody>"
+        "<th>Sources</th><th>Checked</th></tr></thead><tbody>"
         + "".join(body_rows)
         + "</tbody></table></div>"
     )
 
-    return stage_html + filter_html + table_html
+    return stage_html + table_html

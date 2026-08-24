@@ -818,40 +818,10 @@ _VERDICTS_FALLBACK_CAVEAT = (
 )
 
 
-def _provenance_handoff_caveat(conn):
-    """RV06 MISLEADING-NUMBER: clarifies that the takeoverable count doesn't
-    distinguish published names from scanner artefacts - collapsed with
-    `_overstatement_caveat_html` beside the count in render_body, since the
-    coverage sentence above it (EXEMPT, see `_VERDICTS_FALLBACK_CAVEAT`)
-    already names the rung's own population and needs no collapsing itself.
-
-    D64: mockup.html:229-230 ends this coverage caveat with 'Filter by
-    provenance below...'. Restoring that verbatim would send a reader to
-    /targets' own provenance filter even on a load where it offers nothing
-    to narrow (D46: every row NULL, so only 'any' and 'ABSENT' are
-    selectable there). Checked against the exact same live distinct-value
-    count /targets' own _provenance_label reads, so the branch always
-    matches what /targets can actually do - never a fixed wording picked
-    ahead of the data."""
-    distinct = targets._distinct(conn, "provenance", source=targets._FILTER_UNION_SOURCE)
-    if distinct:
-        return (
-            ' Filter by provenance on <a href="/targets">/targets</a> to '
-            'separate published names from scanner artefacts.'
-        )
-    present, total = conn.execute(targets.PROVENANCE_COVERAGE_SQL).fetchone()
-    return (
-        f' The <code>provenance</code> axis carries no values yet — {_n(present)} '
-        f'of {_n(total)} rows — so there is nothing to filter by on /targets until '
-        'that field lands upstream.'
-    )
-
-
 def _overstatement_caveat_html(hosts):
     """RV06 MISLEADING-NUMBER: qualifies specific named hosts within the
-    takeoverable count, not the count's own population - collapsed alongside
-    `_provenance_handoff_caveat` in render_body, never the exempt coverage
-    sentence above it.
+    takeoverable count, not the count's own population - collapsed beside
+    the count in render_body, never the exempt coverage sentence above it.
 
     D51/D14: the takeoverable count's own most severe caveat, DERIVED from
     `derivations.overstatement_candidates` rather than naming a fixed host -
@@ -1066,11 +1036,11 @@ def _watch_absence_reason(watch_dir):
     return None
 
 
-def _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows):
+def _takeoverable_stage_html(conn, watch_dir, strip_rows):
     total_names = header_counts(conn)["names"]
     reason = _watch_absence_reason(watch_dir)
     if reason:
-        return _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provenance)
+        return _fallback_coverage_stage_html(conn, total_names, reason, strip_rows)
     run = watch_reader.load_run(watch_dir)
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     # D72: this rung's own population is the watcher's dark rows (takeoverable
@@ -1079,13 +1049,17 @@ def _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows):
     # the strip's rather than assumed to match it.
     hosts = sorted({r["host"] for r in watch_reader.all_dark_rows(run) if r.get("host")})
     composition_html = _composition_xref(strip_rows, _host_scoped_composition(conn, hosts))
+    # RV20: `sources_by_host` replaces the retired `provenance` filter - the
+    # per-family source set (RV19) for every host this rung's table renders,
+    # so a takeoverable row's actionability is reachable directly from it.
+    sources_by_host = derivations.source_families_by_host(conn, hosts)
     return watch_reader.render_takeoverable_stage(
-        run, total_names, provenance=provenance, composition_html=composition_html,
+        run, total_names, sources_by_host=sources_by_host, composition_html=composition_html,
         verdicts_fallback=fallback,
     )
 
 
-def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provenance=None):
+def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     """The Takeoverable rung when no watch/<date>.json run exists yet - D41:
     the question is not unmeasured just because the watcher hasn't run.
     Stage 4's own verdict already sits in this snapshot's `verdicts` table
@@ -1104,12 +1078,10 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provena
     never reads the watcher - both fixed here, and the caption instead names
     the table it actually reads.
 
-    D79: `provenance` has no filter to apply here - the in-snapshot verdicts
-    table this rung reads instead of the watcher carries no per-run
-    provenance split (that's `watch_reader.render_takeoverable_stage`'s own
-    filter, over the watcher's rows) - so a `?provenance=` on this branch is
-    named as ignored rather than silently discarded, the one rejection this
-    route was missing."""
+    RV20: this branch renders no per-row table at all (only the count), so
+    the retired `provenance` axis never had anything to reach a row's source
+    set from here - unlike `watch_reader.render_takeoverable_stage`'s own
+    table, which now carries a Sources column instead."""
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     checked = fallback["checked"]
     pct = round(100 * checked / total_names, 1) if total_names else 0.0
@@ -1120,20 +1092,18 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provena
         inconclusive=_n(fallback["inconclusive"]), reason=reason,
     )
     # RV06: the coverage sentence above is EXEMPT (names this rung's own
-    # population, D51) and stays visible; the overstatement/provenance
-    # MISLEADING-NUMBER caveats collapse into one <details> naming the
-    # takeoverable count they qualify, nested inside the same
-    # `<div class="caveat danger">` so `_VERDICTS_FALLBACK_CAVEAT` still
-    # reads as one continuous statement about the rung's coverage.
+    # population, D51) and stays visible; the overstatement caveat
+    # collapses into one <details> naming the takeoverable count it
+    # qualifies, nested inside the same `<div class="caveat danger">` so
+    # `_VERDICTS_FALLBACK_CAVEAT` still reads as one continuous statement
+    # about the rung's coverage.
     takeover = derivations.takeoverable_from_verdicts(conn)
-    extra_caveat_html = (
-        _overstatement_caveat_html(derivations.overstatement_candidates(conn))
-        + _provenance_handoff_caveat(conn)
-    )
-    caveat += _collapsed_caveat_html(
-        f'What the {_n(takeover["takeoverable"])} figure above doesn\'t show',
-        extra_caveat_html,
-    )
+    extra_caveat_html = _overstatement_caveat_html(derivations.overstatement_candidates(conn))
+    if extra_caveat_html:
+        caveat += _collapsed_caveat_html(
+            f'What the {_n(takeover["takeoverable"])} figure above doesn\'t show',
+            extra_caveat_html,
+        )
 
     # D72: this rung's own population is every host stage 4 ever judged
     # (derivations.judged_takeoverable_hosts) - a proper subset of the whole
@@ -1141,14 +1111,6 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provena
     # the strip's rather than assumed to match it.
     hosts = derivations.judged_takeoverable_hosts(conn)
     composition_html = _composition_xref(strip_rows, _host_scoped_composition(conn, hosts))
-    provenance_note = ""
-    if provenance:
-        note_text = (
-            f"provenance={provenance!r} was ignored — this rung has no watcher run to "
-            "filter (see above); it reads this snapshot's own verdicts table directly, "
-            "which this fallback has no per-run provenance filter over."
-        )
-        provenance_note = f'<p class="null">{_e(note_text)}</p>'
     return (
         '<div class="stage"><div class="lab"><div class="t">Takeoverable</div>'
         '<div class="s">read from this snapshot\'s own verdicts, not the watcher'
@@ -1157,11 +1119,11 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provena
         f'{_n(takeover["takeoverable"])}</a> <small>of {_n(takeover["judged"])} '
         'judged</small></div>'
         f'{composition_html}'
-        f'<div class="caveat danger">{caveat}</div>{provenance_note}</div></div>'
+        f'<div class="caveat danger">{caveat}</div></div></div>'
     )
 
 
-def render_body(conn, watch_dir=None, provenance=None):
+def render_body(conn, watch_dir=None):
     """The full `<section id="funnel">` body: stages seed -> mcp_confidence
     -> live/dark -> takeoverable, each stage's own query attached beside it
     in a collapsed `<details>`. RV04: the Access pane that used to sit
@@ -1310,7 +1272,7 @@ def render_body(conn, watch_dir=None, provenance=None):
         _stage_html("Seeded & probed", "every target any run reached", seed_val)
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
         + _stage_html("Live / dark", "narrow definition", dark_val)
-        + _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows)
+        + _takeoverable_stage_html(conn, watch_dir, strip_rows)
         + query_details
     )
     funnel_section = (
