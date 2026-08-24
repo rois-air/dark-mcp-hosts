@@ -184,7 +184,11 @@ def test_platform_fields_come_from_the_injected_platforms_db(tmp_path):
     assert "mechanism: dangling_cname" in block
     assert "mechanism: tenant_slot" in block
     assert "confirmation" in block and "body_fingerprint" in block
-    assert "Error 404 - Web app not found" in block and "matched" in block
+    # F17: "matched" alone is a substring of "not matched" too, so it can
+    # never fail regardless of which verdict actually rendered - assert the
+    # exact phrase and the absence of its negation instead.
+    assert "Error 404 - Web app not found - matched" in block
+    assert "Error 404 - Web app not found - not matched" not in block
     assert "body_confirms_tenant_slot" in block
     assert "host_shape_exception" in block
 

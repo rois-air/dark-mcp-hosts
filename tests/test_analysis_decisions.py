@@ -1,4 +1,3 @@
-import ast
 import json
 import os
 import sqlite3
@@ -167,22 +166,29 @@ def test_unknown_verdict_raises_and_leaves_store_unchanged(tmp_path):
     assert not os.path.exists(jsonl_path)
 
 
-def test_module_writes_only_under_analysis_db():
-    path = os.path.join(HERE, "..", "analysis", "decisions.py")
-    with open(path) as f:
-        source = f.read()
-    tree = ast.parse(source, filename=path)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            for forbidden in ("runs/", "runs\\", "snapshots/", "snapshots\\"):
-                assert forbidden not in node.value, (
-                    f"decisions.py contains a path literal touching {forbidden!r}: {node.value!r}"
-                )
-    # The only paths this module writes to are derived from DB_DIR /
-    # load.DB_DIR ("analysis-db"), never a literal outside it.
-    assert decisions.DB_DIR == "analysis-db"
-    assert decisions.DB_PATH.startswith("analysis-db")
-    assert decisions.JSONL_PATH.startswith("analysis-db")
+def test_module_writes_only_under_analysis_db(tmp_path, monkeypatch):
+    # F19: the old version of this guard only grepped decisions.py's own
+    # source text for two literal path strings - it never observed an
+    # actual write, so it could not see that write_decision() writes
+    # wherever a caller's db_path points it. Prove the real property
+    # instead, by listing the filesystem: a write with an explicit db_path
+    # in one directory, run from a DIFFERENT working directory, must leave
+    # every new file confined to the directory derived from that db_path -
+    # nothing appears in the cwd, and nothing appears anywhere else.
+    cwd_dir = tmp_path / "cwd"
+    target_dir = tmp_path / "elsewhere" / "data"
+    cwd_dir.mkdir()
+    target_dir.mkdir(parents=True)
+    monkeypatch.chdir(cwd_dir)
+
+    db_path = str(target_dir / "census.sqlite")
+    decisions.write_decision(
+        "t11", None, "unknown", "", "alice", "2026-08-22T10:00:00Z", "run-a",
+        db_path=db_path,
+    )
+
+    assert sorted(os.listdir(target_dir)) == ["census.sqlite", "decisions.jsonl"]
+    assert os.listdir(cwd_dir) == []
 
 
 def _repo_analysis_db_listing():

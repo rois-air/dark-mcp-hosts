@@ -145,31 +145,40 @@ def test_review_route_over_http_shows_both_queue_totals_with_grain(tmp_path):
 # --- AC2: smallest group first, read by document position ---
 
 def test_groups_render_smallest_first_by_document_position(tmp_path):
+    # F18: the old fixture labelled its 1/3/40-row groups Alpha/Beta/Gamma -
+    # alphabetical order that happens to already match size order, so a
+    # regression to sorting by label instead of by count would render
+    # identically and this test would stay green. Labels below are chosen so
+    # alphabetical order is the exact REVERSE of size order: "Zulu" (1 row)
+    # sorts last alphabetically but must render first; "Alpha" (40 rows)
+    # sorts first alphabetically but must render last.
     runs_root = str(tmp_path / "runs")
     rows = []
     for i in range(40):
         rows.append(_verdict_row(
             f"gamma{i}.example:443", f"gamma{i}.example", "RESOLVES",
-            "PROVIDER_FINGERPRINT", "GammaCo", "low", review_flag=True,
+            "PROVIDER_FINGERPRINT", "Alpha40Co", "low", review_flag=True,
         ))
     for i in range(3):
         rows.append(_verdict_row(
             f"beta{i}.example:443", f"beta{i}.example", "RESOLVES",
-            "PROVIDER_FINGERPRINT", "BetaCo", "low", review_flag=True,
+            "PROVIDER_FINGERPRINT", "Mike3Co", "low", review_flag=True,
         ))
     rows.append(_verdict_row(
         "alpha0.example:443", "alpha0.example", "RESOLVES",
-        "PROVIDER_FINGERPRINT", "AlphaCo", "low", review_flag=True,
+        "PROVIDER_FINGERPRINT", "Zulu1Co", "low", review_flag=True,
     ))
     _write_run(runs_root, "2026-08-22-order-run", rows)
 
     body = review.render_body(runs_root)
 
-    pos_alpha = body.index("AlphaCo &#183; RESOLVES") if "AlphaCo &#183; RESOLVES" in body \
-        else body.index("AlphaCo")
-    pos_beta = body.index("BetaCo")
-    pos_gamma = body.index("GammaCo")
-    assert pos_alpha < pos_beta < pos_gamma, "expected document order: 1-group, 3-group, 40-group"
+    # Alphabetically: Alpha40Co < Mike3Co < Zulu1Co - the opposite of the
+    # expected size order (1, 3, 40), so the two orderings are distinguishable.
+    pos_smallest = body.index("Zulu1Co")
+    pos_middle = body.index("Mike3Co")
+    pos_largest = body.index("Alpha40Co")
+    assert pos_smallest < pos_middle < pos_largest, \
+        "expected document order: 1-group, 3-group, 40-group"
 
 
 # --- AC3: an unlisted platform still groups correctly (grouping is computed, not enumerated) ---

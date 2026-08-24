@@ -111,7 +111,11 @@ def test_platform_row_reads_the_run_associated_database_not_the_package_copy(tmp
     block = _extract_stage_block(body, "Takeover judge")
 
     assert run_fingerprint in block
-    assert "matched" in block
+    # F17: "matched" alone cannot fail - it is a substring of "not matched"
+    # too, so an inverted match/no-match verdict would stay green. Assert
+    # the exact rendered phrase instead, and that its negation is absent.
+    assert f"{run_fingerprint} - matched" in block
+    assert f"{run_fingerprint} - not matched" not in block
     # the real package copy's own Azure App Service fingerprint must never
     # leak into a render served from a differing run-associated database
     assert "404 Web Site not found" not in block

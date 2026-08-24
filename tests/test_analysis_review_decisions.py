@@ -227,7 +227,14 @@ def test_rendered_page_carries_no_email_address(tmp_path):
     runs_root = str(tmp_path / "runs")
     _write_run(runs_root, "2026-08-22-run", [_verdict_row(_TARGET, _HOST)])
 
-    os.environ["DARKHOSTS_REVIEWER_CONTACT"] = "reallyaperson@realcompany.example"
+    # F20: a ".example" domain is exactly what _REAL_ADDRESS_RE excludes by
+    # design (so tests/docs can show a placeholder shape), so the
+    # findall()-based half of this guard could never fire regardless of
+    # what the code rendered. Assembled from parts at runtime, with a
+    # domain the pattern does NOT exclude, so it both actually matches the
+    # guard and is never a literal real-shaped address committed to the tree.
+    _user, _domain, _tld = "reallyaperson", "realcompany", "com"
+    os.environ["DARKHOSTS_REVIEWER_CONTACT"] = f"{_user}@{_domain}.{_tld}"
     try:
         # GET rendering (no decision saved yet).
         get_body = review.render_body(runs_root, selected=(_TARGET, _HOST))

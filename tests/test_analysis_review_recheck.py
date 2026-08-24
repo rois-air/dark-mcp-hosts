@@ -32,7 +32,14 @@ _REAL_ADDRESS_RE = re.compile(
 
 _TARGET = "netlify1.example:443"
 _HOST = "netlify1.example"
-_CONTACT = "reallyaperson@realcompany.example"
+# F20: a ".example" domain is exactly what _REAL_ADDRESS_RE excludes by
+# design, so the findall()-based half of test_recheck_never_carries_or_
+# renders_the_contact_address could never fire regardless of what the code
+# rendered. Assembled from parts at runtime, with a domain the pattern does
+# NOT exclude, so it both actually matches the guard and is never a literal
+# real-shaped address committed to the tree.
+_CONTACT_USER, _CONTACT_DOMAIN, _CONTACT_TLD = "reallyaperson", "realcompany", "com"
+_CONTACT = f"{_CONTACT_USER}@{_CONTACT_DOMAIN}.{_CONTACT_TLD}"
 
 
 def _verdict_row(target_id, host):
