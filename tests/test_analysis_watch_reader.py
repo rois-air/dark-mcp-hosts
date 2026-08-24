@@ -103,6 +103,33 @@ def test_overstatement_caveat_derived_when_a_row_has_the_shape():
     assert "<div class=\"big\">" in stage_html
 
 
+# --- RV06: misleading-number caveats collapse beside the count they
+# qualify, even on the watcher-present path (the "Coverage first" sentence
+# itself is EXEMPT per D51 and stays open) ---------------------------------
+
+def test_overstatement_and_precedence_caveats_collapse_beside_the_count():
+    run = watch_reader.load_run(WATCH_OVERSTATEMENT_DIR, date="2026-08-19")
+    body = watch_reader.render_takeoverable_stage(
+        run, total_names=1000, verdicts_fallback={"checked": 5})
+    assert "<div class=\"caveat danger\">" in body
+    assert '<details class="caveat">' in body
+    before_summary, rest = body.split("<summary>", 1)
+    summary, after_summary = rest.split("</summary>", 1)
+    assert "figure above doesn't show" in summary
+    assert "overstates what is actionable" not in before_summary
+    assert "overstates what is actionable" in after_summary
+    assert "takes precedence" in after_summary
+    # The coverage-first sentence names this rung's own population and is
+    # EXEMPT (D51) - it must stay outside the collapsed <details>.
+    assert "Coverage first" in before_summary
+
+
+def test_no_extra_details_rendered_when_neither_caveat_applies():
+    run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
+    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
+    assert '<details class="caveat">' not in body
+
+
 def test_takeoverable_count_links_to_the_filtered_targets_view():
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
     body = watch_reader.render_takeoverable_stage(run, total_names=1000)

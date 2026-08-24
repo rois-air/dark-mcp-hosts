@@ -126,6 +126,15 @@ def _overstatement_caveat_html(dark_rows):
     )
 
 
+def _collapsed_caveat_html(summary, body_html):
+    """RV06 MISLEADING-NUMBER: collapses a caveat next to the figure it
+    qualifies. Mirrors funnel.py's helper of the same name and shape - not
+    imported from there, since funnel.py itself imports this module and a
+    reverse import would be circular; this module stays stdlib-only either
+    way (glob + json + os + html + re)."""
+    return f'<details class="caveat"><summary>{summary}</summary>{body_html}</details>'
+
+
 def _validate_provenance(run, provenance):
     """D79: an unrecognised `provenance` value must say so and drop the
     filter, the same rule targets.py's `_validate_choice` already applies to
@@ -179,6 +188,25 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
             "the figure above, from the watcher's own run, takes precedence."
         )
 
+    # RV06: the "Coverage first" sentence names this rung's OWN population
+    # (EXEMPT, D51 - "coverage is the honest headline") and stays open. The
+    # overstatement caveat (which of the takeoverable names are actually
+    # actionable) and the cross-source precedence note (which of two RDAP
+    # coverage figures to trust) are both MISLEADING-NUMBER clarifications -
+    # collapsed into one <details> naming the count they qualify, nested
+    # inside the same `<div class="caveat danger">` so the coverage sentence
+    # still reads as one continuous statement. Same treatment funnel.py's own
+    # fallback branch (`_fallback_coverage_stage_html`) gives this identical
+    # prose when no watcher run exists.
+    extra_caveat_html = f'{_overstatement_caveat_html(dark_rows)}{precedence_note}'
+    collapsed_extra = (
+        _collapsed_caveat_html(
+            f"What the {len(takeoverable):,} figure above doesn't show",
+            extra_caveat_html,
+        )
+        if extra_caveat_html else ""
+    )
+
     stage_html = (
         '<div class="stage">'
         '<div class="lab"><div class="t">Takeoverable</div>'
@@ -189,8 +217,8 @@ def render_takeoverable_stage(run, total_names, provenance=None, composition_htm
         f'{composition_html}'
         '<div class="caveat danger">'
         f'<b>Coverage first: RDAP has run on {checked:,} of {total:,} names — {pct}%.</b> '
-        f'For {absent_pct}% of this inventory there is no registration data at all. '
-        f'{_overstatement_caveat_html(dark_rows)}{precedence_note}'
+        f'For {absent_pct}% of this inventory there is no registration data at all.'
+        f'{collapsed_extra}'
         '</div></div></div>'
     )
     if provenance_note:

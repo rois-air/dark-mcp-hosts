@@ -30,6 +30,7 @@ FIXTURE_D76_OPEN_DEFINITION = os.path.join(HERE, "fixtures", "analysis_snapshot_
 FIXTURE_D106_PAAS_SOURCES = os.path.join(HERE, "fixtures", "analysis_snapshot_d106_paas_sources")
 FIXTURE_RV04_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_rv04_extra")
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
+WATCH_OVERSTATEMENT_DIR = os.path.join(HERE, "fixtures", "watch_overstatement")
 
 
 @pytest.fixture
@@ -1070,12 +1071,34 @@ def test_stage_card_has_no_bare_visible_caveat_left_uncollapsed(conn):
     assert stage_card.count('<details class="caveat">') >= 2  # the two dark-rung caveats
 
 
+def test_watch_present_branch_also_collapses_its_own_caveat(conn):
+    # RV06 gap found by verification: the watcher-PRESENT branch delegates
+    # to watch_reader.render_takeoverable_stage, a module this story's own
+    # diff never touched - its overstatement caveat and cross-source
+    # precedence note used to sit as open, always-visible prose inside the
+    # coverage `<div class="caveat danger">`. Same misleading-number class
+    # the fallback branch already collapses; asserted here at the level a
+    # reader actually sees (through funnel.render_body, watcher configured
+    # and present), not just inside watch_reader's own unit tests.
+    body = funnel.render_body(conn, watch_dir=WATCH_OVERSTATEMENT_DIR)
+    stage_card = _stage_card_html(body)
+    assert '<div class="caveat">' not in stage_card
+    takeoverable_section = stage_card[stage_card.index("Takeoverable</div>"):]
+    assert '<details class="caveat">' in takeoverable_section
+    assert "overstates what is actionable" in takeoverable_section
+    summary = re.search(r"<summary>(.*?)</summary>", takeoverable_section).group(1)
+    assert "overstates what is actionable" not in summary
+    assert re.search(r"\d", html.unescape(summary))
+
+
 def test_collapsed_caveat_summaries_name_the_figure_not_a_bare_label(conn):
     # req2: a collapsed caveat's own summary must name what it qualifies,
     # never the bare word "note" or "caveat". watch_dir=None so the
     # takeoverable rung takes its fallback branch, which carries its own
-    # collapsed caveat too (the watcher-present path is watch_reader's own
-    # module, out of this story's scope).
+    # collapsed caveat too. (The watcher-present path is watch_reader's own
+    # module and RV06 also applies there - see
+    # test_watch_present_branch_also_collapses_its_own_caveat below and
+    # tests/test_analysis_watch_reader.py's own direct coverage.)
     stage_card = _stage_card_html(funnel.render_body(conn, watch_dir=None))
     summaries = re.findall(r"<summary>(.*?)</summary>", stage_card)
     caveat_summaries = [s for s in summaries if "show the query" not in s]
