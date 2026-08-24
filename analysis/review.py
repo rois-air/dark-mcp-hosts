@@ -793,6 +793,35 @@ def _stage_dict_html(value, empty_message):
     return _kv_table(_flatten(value))
 
 
+_DERIVED_STAGE3_LABEL = (
+    '<span class="pill g">derived from stage 2 captures - not a 03_state.json field</span>'
+)
+
+
+def _render_classify_stage(state, captures):
+    if state is UNKNOWN:
+        return '<p class="null">UNKNOWN - no 03_state.json for this run.</p>'
+    if state is None:
+        return '<p class="null">Stage 3 never classified this target.</p>'
+    html = _kv_table(_flatten(state))
+    host = state.get("host")
+    dns = None
+    if host is not None and captures is not UNKNOWN:
+        for host_seen, dns_seen in _host_dns_pairs(captures):
+            if host_seen == host:
+                dns = dns_seen
+                break
+    if dns is not None:
+        html += (
+            f"<h4>CNAME chain and final status {_DERIVED_STAGE3_LABEL}</h4>"
+            "<table>"
+            f'<tr><td class="k">final status</td><td>{_e(dns.get("status"))}</td></tr>'
+            f'<tr><td class="k">cname chain</td><td>{_e(_cname_chain_text(dns))}</td></tr>'
+            "</table>"
+        )
+    return html
+
+
 def _is_truncated(body):
     """Whether the pipeline's own BODY_SNIPPET_MAX cap (config.py) is the
     reason this body ends where it does - the judge in s4_takeover.py only
@@ -866,11 +895,56 @@ def _discriminating_body_html(selected_capture):
     )
 
 
+def _cname_chain_text(dns):
+    chain = dns.get("cname_chain") or []
+    return " -> ".join(chain) if chain else "none"
+
+
+def _addr_text(dns, key):
+    addrs = dns.get(key) or []
+    return ", ".join(addrs) if addrs else "none"
+
+
+def _host_dns_pairs(captures):
+    """One representative dns dict per host, in first-seen order - every
+    capture for a host carries the same dns dict (s2_probe.py resolves a
+    host once and reuses it), so rendering one block per capture would only
+    repeat the identical chain once per path probed."""
+    seen = set()
+    pairs = []
+    for c in captures:
+        host = c.get("host")
+        dns = c.get("dns")
+        if host in seen or dns is None:
+            continue
+        seen.add(host)
+        pairs.append((host, dns))
+    return pairs
+
+
+def _dns_blocks_html(captures):
+    pairs = _host_dns_pairs(captures)
+    if not pairs:
+        return ""
+    return "".join(
+        '<div class="dns">'
+        f'<h4>DNS - <code>{_e(host)}</code></h4>'
+        "<table>"
+        f'<tr><td class="k">status</td><td>{_e(dns.get("status"))}</td></tr>'
+        f'<tr><td class="k">cname chain</td><td>{_e(_cname_chain_text(dns))}</td></tr>'
+        f'<tr><td class="k">a</td><td>{_e(_addr_text(dns, "a"))}</td></tr>'
+        f'<tr><td class="k">aaaa</td><td>{_e(_addr_text(dns, "aaaa"))}</td></tr>'
+        "</table></div>"
+        for host, dns in pairs
+    )
+
+
 def _render_captures_stage(captures):
     if captures is UNKNOWN:
         return '<p class="null">UNKNOWN - no 02_captures.jsonl for this run.</p>'
     if not captures:
         return '<p class="null">No captures recorded for this host.</p>'
+    dns_html = _dns_blocks_html(captures)
     summary_rows = "".join(
         f'<tr><td><code>{_e(c.get("probe_mode"))}</code></td>'
         f'<td><code>{_e(c.get("host"))}{_e(c.get("path"))}</code></td>'
@@ -893,7 +967,7 @@ def _render_captures_stage(captures):
         "</details>"
         for c in captures
     )
-    return table + detail_blocks
+    return dns_html + table + detail_blocks
 
 
 _RUN_PLATFORMS_FILE = "platforms.json"
@@ -1038,17 +1112,50 @@ def _stage4_html(verdict_row, captures, platforms_db, platforms_db_path=None,
     return facts_html + inputs_html + platform_html
 
 
+_NARRATION_CAVEAT_OPEN = (
+    '<div class="caveat"><b>Narration only. Never a reason for a verdict.</b> '
+)
+
+
+def _narration_block_html(llm_fields):
+    """R22: stage 6's joined output row carries the candidate's own `llm`
+    sub-object inline with every deterministic field - the only place on
+    the panel an LLM-sourced value could render without the narration
+    label stage 5 already carries. Called only when llm_fields is a
+    non-empty dict; the caller renders nothing for None/UNKNOWN/empty."""
+    return (
+        _NARRATION_CAVEAT_OPEN
+        + "These fields are stage 5's judgment layer, carried onto the "
+        "joined output row - they may explain the facts above, never "
+        "change them.</div>"
+        + _kv_table(_flatten(llm_fields))
+    )
+
+
+def _render_output_stage(candidate):
+    if candidate is UNKNOWN:
+        return '<p class="null">UNKNOWN - no candidates row for this run.</p>'
+    if candidate is None:
+        return '<p class="null">This target never became an output row.</p>'
+    llm_fields = candidate.get("llm")
+    rest = {k: v for k, v in candidate.items() if k != "llm"}
+    html = _kv_table(_flatten(rest))
+    if llm_fields:
+        html += _narration_block_html(llm_fields)
+    return html
+
+
 def _stage5_html(llm_row):
     if llm_row is UNKNOWN or llm_row is None:
         return (
-            '<div class="caveat"><b>Narration only. Never a reason for a '
-            "verdict.</b> Stage 5 did not run for this target - there is no "
+            _NARRATION_CAVEAT_OPEN
+            + "Stage 5 did not run for this target - there is no "
             f"{pipeline_reader.LLM_FILE} row to narrate, so this states that "
             "plainly rather than rendering an empty box.</div>"
         )
     return (
-        '<div class="caveat"><b>Narration only. Never a reason for a '
-        "verdict.</b> The fields below are stage 5's judgment layer - they "
+        _NARRATION_CAVEAT_OPEN
+        + "The fields below are stage 5's judgment layer - they "
         "may explain the facts above, never change them.</div>"
         + _kv_table(_flatten(llm_row))
     )
@@ -1161,7 +1268,7 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
                         _stage_dict_html(seed, "This target has no seed row in this run.")),
         _stage_details(2, "Captures", _captures_gist(captures), _render_captures_stage(captures)),
         _stage_details(3, "Classify", _state_gist(state),
-                        _stage_dict_html(state, "Stage 3 never classified this target.")),
+                        _render_classify_stage(state, captures)),
         _stage_details(4, "Takeover judge", _verdict_gist(verdict_row),
                         _stage4_html(verdict_row, captures_for_stage4, platforms_db,
                                      platforms_db_path, platforms_db_digest, show_provenance),
@@ -1170,6 +1277,6 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
                         "absent for this run" if llm_row is UNKNOWN or llm_row is None else "present",
                         _stage5_html(llm_row)),
         _stage_details(6, "Output row", _candidate_gist(candidate),
-                        _stage_dict_html(candidate, "This target never became an output row.")),
+                        _render_output_stage(candidate)),
     )
     return '<div class="panel">' + discriminating_html + "".join(stages) + "</div>"
