@@ -407,11 +407,21 @@ def _review_link(target_id, host):
 
 
 def _render_row_li(row):
+    """R29: whether THIS row carries the not-adjudicable framing is decided
+    by this row's own host, never by whether every other row sharing its
+    group also has a null host - a mixed group must show both treatments
+    side by side in the same list."""
     host = row.get("host")
-    host_part = f" · <code>{_e(host)}</code>" if host is not None else ""
     link = _review_link(row.get("target_id"), host)
+    if host is None:
+        return (
+            f'<li><a href="{link}"><code>{_e(row.get("target_id"))}</code></a>'
+            f' · {_e(row.get("run_id"))} <span class="pill">unadjudicated by construction</span>'
+            " — nothing has been asked about this pair.</li>"
+        )
     return (
-        f'<li><a href="{link}"><code>{_e(row.get("target_id"))}</code>{host_part}</a>'
+        f'<li><a href="{link}"><code>{_e(row.get("target_id"))}</code>'
+        f' · <code>{_e(host)}</code></a>'
         f' · {_e(row.get("run_id"))}</li>'
     )
 
