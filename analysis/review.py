@@ -25,6 +25,7 @@ import html as html_lib
 import itertools
 import json
 import os
+from urllib.parse import urlencode
 
 from darkhosts.config import BODY_SNIPPET_MAX as _BODY_SNIPPET_MAX
 from darkhosts.platforms import PLATFORMS as _DEFAULT_PLATFORMS
@@ -386,10 +387,25 @@ def _render_disagreement_block(disagreements):
     return "".join(parts)
 
 
+def _review_link(target_id, host):
+    """R13: the query string a queue row/group links to - `host` omitted
+    entirely when it is None, so a host-NULL pair round-trips as an
+    absent host param rather than as an empty string or the text "None"
+    (both of which the GET handler would read as a real, wrong, host)."""
+    params = {"target": target_id}
+    if host is not None:
+        params["host"] = host
+    return f"/review?{urlencode(params)}"
+
+
 def _render_row_li(row):
     host = row.get("host")
     host_part = f" · <code>{_e(host)}</code>" if host is not None else ""
-    return f'<li><code>{_e(row.get("target_id"))}</code>{host_part} · {_e(row.get("run_id"))}</li>'
+    link = _review_link(row.get("target_id"), host)
+    return (
+        f'<li><a href="{link}"><code>{_e(row.get("target_id"))}</code>{host_part}</a>'
+        f' · {_e(row.get("run_id"))}</li>'
+    )
 
 
 _HOST_NULL_GROUP_BODY = (
@@ -406,6 +422,12 @@ _HOST_NULL_GROUP_BODY = (
 
 
 def _render_group_html(group):
+    # R13: the header is navigable to a representative member (the
+    # group's first row) so a queue with no per-row list (host-NULL
+    # groups) is still reachable by clicking, not only by hand-typing a
+    # query string.
+    representative = group["rows"][0]
+    header_link = _review_link(representative.get("target_id"), representative.get("host"))
     if group["is_host_null"]:
         body_html = _HOST_NULL_GROUP_BODY
     else:
@@ -413,7 +435,7 @@ def _render_group_html(group):
         body_html = f'<ul class="grp-rows">{rows_html}</ul>'
     return (
         '<div class="grp">'
-        f'<div class="hd"><span>{_e(group["label"])}</span>'
+        f'<div class="hd"><a href="{header_link}"><span>{_e(group["label"])}</span></a>'
         f'<span class="n">{group["count"]}</span></div>'
         f"{body_html}"
         "</div>"

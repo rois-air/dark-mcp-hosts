@@ -70,7 +70,7 @@ def _extract_group_block(body, label_prefix):
     from the match, never by a page-wide substring search - the registry
     status string legitimately appears elsewhere on the page, on rows
     where it is a real lookup result."""
-    marker = f'<div class="hd"><span>{label_prefix}'
+    marker = f'<span>{label_prefix}'
     hd_start = body.index(marker)
     start = body.rindex('<div class="grp">', 0, hd_start)
     pos = start
@@ -204,7 +204,7 @@ def test_unlisted_platform_still_groups_with_the_right_count(tmp_path):
 
     body = review.render_body(runs_root)
     match = re.search(
-        rf'<span>{re.escape(platform_name)} . RESOLVES</span><span class="n">(\d+)</span>',
+        rf'<span>{re.escape(platform_name)} . RESOLVES</span></a><span class="n">(\d+)</span>',
         body,
     )
     assert match, body
@@ -230,7 +230,7 @@ def test_group_header_count_matches_its_own_row_list(tmp_path):
     body = review.render_body(runs_root)
 
     groups = re.findall(
-        r'<div class="grp"><div class="hd"><span>.*?</span>'
+        r'<div class="grp"><div class="hd"><a href="[^"]*"><span>.*?</span></a>'
         r'<span class="n">(\d+)</span></div><ul class="grp-rows">(.*?)</ul></div>',
         body, flags=re.DOTALL,
     )
@@ -274,8 +274,16 @@ def test_host_null_group_has_no_lookup_or_relookup_control(tmp_path):
     body = review.render_body(runs_root)
     block = _extract_group_block(body, "No dark name")
 
+    # R13: the group header now carries an <a> navigating to a
+    # representative member - navigation, not a decision control. The
+    # ban on lookup/decision controls applies to everything past the
+    # header (the group's body), which must still carry none.
+    header_end = block.index("</div>") + len("</div>")
+    header_html, body_html = block[:header_end], block[header_end:]
+    assert "<button" not in header_html and "<form" not in header_html \
+        and "<input" not in header_html, header_html
     for tag in ("<a ", "<a>", "<button", "<form", "<input"):
-        assert tag not in block, (tag, block)
+        assert tag not in body_html, (tag, body_html)
 
 
 def test_host_null_rows_counted_once_and_absent_from_other_groups(tmp_path):

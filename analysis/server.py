@@ -589,6 +589,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return 400, "a target and one of confirmed/rejected/unknown are required"
 
         rows = review.load_verdict_rows(self.server.runs_dir)
+        # R13: refuse a pair that matches no loaded verdict row, before
+        # anything is written - a crafted request naming a nonexistent
+        # pair must not create a decision with a NULL run id that R09's
+        # staleness check can never resolve against.
+        if not any(r.get("target_id") == target_id and r.get("host") == host for r in rows):
+            return 400, "no verdict row matches this target/host pair"
+
         pairs = review.group_members(rows, target_id, host) if scope == "group" else [(target_id, host)]
 
         reviewer = decisions.configured_reviewer()
