@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ApiResponse Status="OK" xmlns="http://api.namecheap.com/xml.response">
+  <Errors />
+  <RequestedCommand>namecheap.domains.getList</RequestedCommand>
+  <CommandResponse Type="namecheap.domains.getList">
+    <DomainGetListResult>
+      <Domain ID="1001" Name="held.example" User="acquireuser" Created="01/01/2026"
+              Expires="01/01/2027" IsExpired="false" IsLocked="false"
+              AutoRenew="false" WhoisGuard="ENABLED"/>
+      <Domain ID="1002" Name="also-held.example" User="acquireuser" Created="02/02/2026"
+              Expires="02/02/2027" IsExpired="false" IsLocked="false"
+              AutoRenew="false" WhoisGuard="ENABLED"/>
+    </DomainGetListResult>
+    <Paging>
+      <TotalItems>2</TotalItems>
+      <CurrentPage>1</CurrentPage>
+      <PageSize>20</PageSize>
+    </Paging>
+  </CommandResponse>
+  <Server>SERVER1</Server>
+  <GMTTimeDifference>+0:00</GMTTimeDifference>
+  <ExecutionTime>0.01</ExecutionTime>
+</ApiResponse>

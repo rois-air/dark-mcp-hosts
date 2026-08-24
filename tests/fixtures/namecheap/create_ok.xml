@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ApiResponse Status="OK" xmlns="http://api.namecheap.com/xml.response">
+  <Errors />
+  <RequestedCommand>namecheap.domains.create</RequestedCommand>
+  <CommandResponse Type="namecheap.domains.create">
+    <DomainCreateResult Domain="gone.example" Registered="true"
+                        ChargedAmount="12.98" DomainID="55001" OrderID="66001"
+                        TransactionID="77001" WhoisguardEnable="true"
+                        NonRealTimeDomain="false"/>
+  </CommandResponse>
+  <Server>SERVER1</Server>
+  <GMTTimeDifference>+0:00</GMTTimeDifference>
+  <ExecutionTime>1.20</ExecutionTime>
+</ApiResponse>

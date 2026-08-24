@@ -1,8 +1,12 @@
-"""acquire.py skeleton (T36): approvals contract, deterministic order, and
-the per-run log. No registrar/platform client exists yet - these tests
-assert the shape and the safety property (a purchase path is unreachable),
-not any real acquisition, entirely offline.
+"""acquire.py: approvals contract, deterministic order, per-run log (T36),
+and the Namecheap domain lane - reconcile, quote, caps, purchase (T37).
+
+Every test injects a FakeRegistrar instead of a real NamecheapClient, so
+nothing here ever reaches the network; NamecheapClient's own XML-parsing
+correctness is covered separately in test_namecheap.py against recorded
+fixtures.
 """
+import datetime
 import json
 
 import pytest
@@ -16,6 +20,35 @@ def _write_approvals(tmp_path, rows):
     return str(path)
 
 
+class FakeRegistrar:
+    """held: domains getList already reports. quotes: domain -> quote dict,
+    default {tld_supported: True, available: True, price: 10.0} for anything
+    not listed. create_error, if set, is raised by every create() call.
+    """
+
+    def __init__(self, held=(), quotes=None, create_error=None, get_list_error=None):
+        self.held = set(held)
+        self.quotes = quotes or {}
+        self.create_calls = []
+        self.create_error = create_error
+        self.get_list_error = get_list_error
+
+    def get_list(self):
+        if self.get_list_error:
+            raise self.get_list_error
+        return self.held
+
+    def quote(self, domain):
+        return self.quotes.get(
+            domain, {"tld_supported": True, "available": True, "price": 10.0})
+
+    def create(self, domain, years, contact):
+        self.create_calls.append((domain, years, contact))
+        if self.create_error:
+            raise self.create_error
+        return {"charged_amount": self.quote(domain).get("price")}
+
+
 def test_one_row_per_approval_each_status_from_the_vocabulary(tmp_path, monkeypatch):
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     approvals = _write_approvals(tmp_path, [
@@ -23,7 +56,7 @@ def test_one_row_per_approval_each_status_from_the_vocabulary(tmp_path, monkeypa
         {"domain": "a.example"},
         {"platform": "vercel", "slot": "foo-bar"},
     ])
-    out_path = acquire.main(approvals, dry_run=True)
+    out_path = acquire.main(approvals, dry_run=True, registrar_client=FakeRegistrar())
     written = json.load(open(out_path))
     assert len(written["rows"]) == 3
     for row in written["rows"]:
@@ -37,7 +70,7 @@ def test_rows_are_processed_in_deterministic_domain_slot_order(tmp_path, monkeyp
         {"platform": "railway", "slot": "abc"},
         {"domain": "apple.example"},
     ])
-    out_path = acquire.main(approvals, dry_run=True)
+    out_path = acquire.main(approvals, dry_run=True, registrar_client=FakeRegistrar())
     written = json.load(open(out_path))
     ordered = [acquire._sort_key(r) for r in written["rows"]]
     assert ordered == sorted(ordered)
@@ -47,37 +80,30 @@ def test_rows_are_processed_in_deterministic_domain_slot_order(tmp_path, monkeyp
 def test_dry_run_is_the_default_and_never_reaches_a_purchase_path(tmp_path, monkeypatch):
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     approvals = _write_approvals(tmp_path, [{"domain": "gone.example"}])
-    out_path = acquire.main(approvals)  # no dry_run kwarg - must default True
+    registrar = FakeRegistrar()
+    out_path = acquire.main(approvals, registrar_client=registrar)  # no dry_run kwarg
     written = json.load(open(out_path))
     assert written["dry_run"] is True
     assert written["rows"][0]["status"] == "DRY_RUN"
+    assert registrar.create_calls == []
 
 
-def test_explicit_live_flag_still_cannot_purchase_or_claim_without_a_client(tmp_path, monkeypatch):
-    """No registrar/platform client exists yet, so even opting into --live
-    must never come back PURCHASED or CLAIMED - there is nothing behind the
-    flag to reach that path with."""
+def test_platform_row_still_has_no_client_and_cannot_claim(tmp_path, monkeypatch):
+    """T40/T41 haven't landed yet - a platform row must still never come back
+    CLAIMED, live flag or not."""
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
-    approvals = _write_approvals(tmp_path, [
-        {"domain": "gone.example"},
-        {"platform": "vercel", "slot": "foo-bar"},
-    ])
-    out_path = acquire.main(approvals, dry_run=False)
+    approvals = _write_approvals(tmp_path, [{"platform": "vercel", "slot": "foo-bar"}])
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=FakeRegistrar())
     written = json.load(open(out_path))
-    assert written["dry_run"] is False
-    statuses = {r["domain"]: r["status"] for r in written["rows"] if "domain" in r}
-    assert statuses["gone.example"] == "REGISTRAR_ERROR"
-    platform_row = next(r for r in written["rows"] if r.get("platform") == "vercel")
-    assert platform_row["status"] == "PLATFORM_ERROR"
-    for row in written["rows"]:
-        assert row["status"] not in ("PURCHASED", "CLAIMED")
+    assert written["rows"][0]["status"] == "PLATFORM_ERROR"
 
 
 def test_two_runs_same_date_produce_two_files_second_time_suffixed(tmp_path, monkeypatch):
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     approvals = _write_approvals(tmp_path, [{"domain": "a.example"}])
-    first = acquire.main(approvals, dry_run=True)
-    second = acquire.main(approvals, dry_run=True)
+    registrar = FakeRegistrar()
+    first = acquire.main(approvals, dry_run=True, registrar_client=registrar)
+    second = acquire.main(approvals, dry_run=True, registrar_client=registrar)
     assert first != second
     written = sorted((tmp_path / "acquire").glob("*.json"))
     assert len(written) == 2, [p.name for p in written]
@@ -89,7 +115,7 @@ def test_approvals_may_be_a_bare_list_or_wrapped_in_a_dict(tmp_path, monkeypatch
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     path = tmp_path / "wrapped.json"
     path.write_text(json.dumps({"approvals": [{"domain": "a.example"}]}))
-    out_path = acquire.main(str(path), dry_run=True)
+    out_path = acquire.main(str(path), dry_run=True, registrar_client=FakeRegistrar())
     written = json.load(open(out_path))
     assert len(written["rows"]) == 1
 
@@ -102,3 +128,101 @@ def test_acquire_dir_is_gitignored():
         ["git", "-C", str(repo), "check-ignore", "--no-index", "acquire/2026-01-01.json"],
         capture_output=True, text=True)
     assert result.returncode == 0, "acquire/ is not gitignored"
+
+
+# --- T37: reconcile, quote, caps, purchase ----------------------------------
+
+def test_already_held_domain_is_skipped_no_create_attempted(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    approvals = _write_approvals(tmp_path, [{"domain": "held.example"}])
+    registrar = FakeRegistrar(held={"held.example"})
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=registrar)
+    written = json.load(open(out_path))
+    assert written["rows"][0]["status"] == "ALREADY_HELD"
+    assert registrar.create_calls == []
+
+
+def test_quote_above_domain_cap_logs_exceeded_domain_cap(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    monkeypatch.setattr(acquire, "ACQUIRE_MAX_PRICE_PER_DOMAIN", 20.0)
+    approvals = _write_approvals(tmp_path, [{"domain": "pricey.example"}])
+    registrar = FakeRegistrar(quotes={
+        "pricey.example": {"tld_supported": True, "available": True, "price": 999.0}})
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=registrar)
+    written = json.load(open(out_path))
+    assert written["rows"][0]["status"] == "EXCEEDED_DOMAIN_CAP"
+    assert registrar.create_calls == []
+
+
+def test_run_cap_binds_mid_list_later_rows_still_evaluated(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    monkeypatch.setattr(acquire, "ACQUIRE_MAX_PRICE_PER_DOMAIN", 100.0)
+    monkeypatch.setattr(acquire, "ACQUIRE_MAX_SPEND_PER_RUN", 15.0)
+    # Alphabetical processing order: a < b < c.
+    approvals = _write_approvals(tmp_path, [
+        {"domain": "a.example"},
+        {"domain": "b.example"},
+        {"domain": "c.example"},
+    ])
+    registrar = FakeRegistrar(quotes={
+        "a.example": {"tld_supported": True, "available": True, "price": 10.0},
+        "b.example": {"tld_supported": True, "available": True, "price": 10.0},
+        "c.example": {"tld_supported": True, "available": True, "price": 5.0},
+    })
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=registrar)
+    by_domain = {r["domain"]: r["status"] for r in json.load(open(out_path))["rows"]}
+    assert by_domain["a.example"] == "PURCHASED"        # spends 10, total now 10
+    assert by_domain["b.example"] == "EXCEEDED_RUN_CAP"  # 10+10=20 > 15 cap
+    assert by_domain["c.example"] == "PURCHASED"        # 10+5=15 <= 15 cap - still evaluated
+    assert {c[0] for c in registrar.create_calls} == {"a.example", "c.example"}
+
+
+def test_unsupported_tld_logs_tld_unsupported(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    approvals = _write_approvals(tmp_path, [{"domain": "gone.invalidtld"}])
+    registrar = FakeRegistrar(quotes={
+        "gone.invalidtld": {"tld_supported": False, "available": False, "price": None}})
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=registrar)
+    written = json.load(open(out_path))
+    assert written["rows"][0]["status"] == "TLD_UNSUPPORTED"
+    assert registrar.create_calls == []
+
+
+def test_dry_run_quotes_for_real_but_never_creates(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    approvals = _write_approvals(tmp_path, [{"domain": "gone.example"}])
+    registrar = FakeRegistrar(quotes={
+        "gone.example": {"tld_supported": True, "available": True, "price": 12.98}})
+    out_path = acquire.main(approvals, dry_run=True, registrar_client=registrar)
+    written = json.load(open(out_path))
+    row = written["rows"][0]
+    assert row["status"] == "DRY_RUN"
+    assert row["price"] == 12.98  # the quote still ran
+    assert registrar.create_calls == []
+
+
+def test_successful_purchase_logs_price_expires_at_privacy_and_autorenew(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    approvals = _write_approvals(tmp_path, [{"domain": "gone.example"}])
+    registrar = FakeRegistrar(quotes={
+        "gone.example": {"tld_supported": True, "available": True, "price": 12.98}})
+    now = datetime.date(2026, 8, 25)
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=registrar, now=now)
+    written = json.load(open(out_path))
+    row = written["rows"][0]
+    assert row["status"] == "PURCHASED"
+    assert row["price"] == 12.98
+    assert row["expires_at"] == "2027-08-25"
+    assert row["whois_privacy"] == "ON"
+    assert row["auto_renew"] == "OFF"
+    assert registrar.create_calls == [("gone.example", 1, acquire._registrant_contact())]
+
+
+def test_reconcile_failure_errors_every_domain_row_without_quoting(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    approvals = _write_approvals(tmp_path, [{"domain": "gone.example"}])
+    registrar = FakeRegistrar(get_list_error=RuntimeError("registrar unreachable"))
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=registrar)
+    written = json.load(open(out_path))
+    assert written["rows"][0]["status"] == "REGISTRAR_ERROR"
+    assert registrar.create_calls == []

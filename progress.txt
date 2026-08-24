@@ -3962,3 +3962,81 @@ Added: acquire.py, tests/test_acquire.py. Modified: .gitignore.
 READY_FOR_VERIFICATION: T36
 
 VERIFIED_PASS: T36 — all 5 acceptance criteria checked against actual code (acquire.py, tests/test_acquire.py, .gitignore) and re-run pytest (511 passed, 4 skipped, offline, 7.73s). Confirmed: PURCHASED/CLAIMED never assigned anywhere (grep), --live cannot reach a purchase/claim path since no client exists yet; T<HHMMSS> collision handling matches watch.py exactly; acquire/ gitignored and test_no_gitignored_file_is_tracked green; acquire.py is root-level (not under darkhosts/) and detection-only guard tests (test_detection_only.py, all 21 acquire+detection tests) pass. prd.json T36 passes set to true.
+
+## T37 - Namecheap lane: reconcile, quote, caps, purchase
+
+### What was implemented
+acquire.py's domain lane is now real, behind an injected registrar client -
+no live calls in tests, ever:
+
+- `NamecheapClient` (acquire.py): a thin wrapper over the Namecheap XML API
+  (`namecheap.domains.getList` / `.check` / `.create`, plus
+  `namecheap.users.getPricing` for the standard-TLD price that `.check`
+  itself doesn't carry). Takes an injected `http_client` exposing
+  `.get(url, params=...) -> .text`; real usage passes an `httpx.Client()`
+  (built lazily in `_default_registrar_client()`, only when there's at least
+  one domain row to process).
+- `main()` now reconciles once at startup via `registrar.get_list()` (the
+  registrar is source of truth) before processing any row; a reconcile
+  failure marks `held=None` and every domain row logs REGISTRAR_ERROR rather
+  than risking a purchase against an unknown held-set.
+- `_process_domain_row`: ALREADY_HELD -> quote -> TLD_UNSUPPORTED /
+  UNAVAILABLE -> EXCEEDED_DOMAIN_CAP -> EXCEEDED_RUN_CAP (a running `spent`
+  total threaded across the sorted row list; a row that doesn't fit is
+  skipped, not a stop, so later rows still get evaluated) -> DRY_RUN or
+  create() -> PURCHASED (records `price`, `expires_at` = now + HOLD_YEARS,
+  `whois_privacy: "ON"`, `auto_renew: "OFF"`).
+- Auto-renew off needs no explicit API call - it's simply never turned on,
+  which is Namecheap's own default for a freshly created domain. WHOIS
+  privacy on is `AddFreeWhoisguard=yes&WGEnabled=yes` on `domains.create`.
+- Registrant contact fields come from the existing `REGISTRANT_*` env vars
+  (T36), fanned out to all four Namecheap contact roles (Registrant/Tech/
+  Admin/AuxBilling) since a real `domains.create` requires all four.
+- `_process_platform_row` is the old T36 skeleton, untouched: no platform
+  client exists yet (T40/T41), so a platform row still only ever logs
+  DRY_RUN or PLATFORM_ERROR, live flag or not.
+- TLD_UNSUPPORTED detection is a documented substring heuristic
+  (`_UNSUPPORTED_TLD_RE`), not a pinned Namecheap error code - no verified
+  sample of the real code was available, and a wrong guess risks
+  mis-sorting a transient error as TLD_UNSUPPORTED. Anything that doesn't
+  match falls through to REGISTRAR_ERROR, the safe direction to be wrong.
+
+### Files changed
+- `acquire.py` - `NamecheapClient`, `NamecheapError`, `_is_unsupported_tld`,
+  `_registrant_contact`, `_default_registrar_client`, `_process_domain_row`,
+  `_process_platform_row`; `main()` gained `registrar_client=` and `now=`
+  injection points and the reconcile step.
+- `tests/test_namecheap.py` (new) - `NamecheapClient` against 8 recorded XML
+  fixtures under `tests/fixtures/namecheap/` (getList, check
+  available/unavailable/premium/unsupported-TLD-error/other-error,
+  getPricing, create). Verifies premium price skips the getPricing round
+  trip, unsupported-TLD is distinguished from any other registrar error,
+  and create() fans registrant fields out to all four contact roles.
+- `tests/test_acquire.py` - existing T36 tests now inject a `FakeRegistrar`
+  (previously main() needed no client at all); replaced the T36 test whose
+  premise ("no client exists yet") T37 makes false with
+  `test_platform_row_still_has_no_client_and_cannot_claim` (platform-only);
+  added the 7 T37 acceptance-criteria tests (ALREADY_HELD,
+  EXCEEDED_DOMAIN_CAP, EXCEEDED_RUN_CAP-binds-mid-list, TLD_UNSUPPORTED,
+  dry-run-quotes-but-never-creates, PURCHASED-with-all-fields,
+  reconcile-failure-errors-every-row).
+
+### Learnings
+- Real Namecheap `domains.check` only returns a price for premium names
+  (`PremiumRegistrationPrice`); a standard available name needs a second call
+  to `namecheap.users.getPricing`. Encapsulated inside `NamecheapClient.quote()`
+  so `acquire.py`'s row logic sees one price regardless of which path filled it.
+- `tests/test_detection_only.py`'s tree-wide action-verb scan
+  (`test_only_acquire_py_may_call_resource_acquiring_verbs`) only exempts
+  filename == "acquire.py"; since NamecheapClient lives inside acquire.py
+  (not a separate module) this was moot here, but it's why the client wasn't
+  split out to its own root-level file - a separate `namecheap.py` would have
+  needed its own vocabulary care and bought nothing (ponytail: one file,
+  single consumer).
+- `tests/test_no_network_at_import.py::test_import_makes_no_network_call` is
+  order-dependent when run BY ITSELF (fails on a `socket.socket` monkeypatch
+  interacting with `dns.query`'s annotation evaluation on first import) but
+  passes cleanly as part of the full `pytest` run (525 passed, 4 skipped) -
+  pre-existing behavior, unrelated to this story, not touched.
+
+READY_FOR_VERIFICATION: T37

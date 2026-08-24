@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ApiResponse Status="ERROR" xmlns="http://api.namecheap.com/xml.response">
+  <Errors>
+    <Error Number="2011169">TLD is invalid or not supported for this command</Error>
+  </Errors>
+  <RequestedCommand>namecheap.domains.check</RequestedCommand>
+  <Server>SERVER1</Server>
+  <GMTTimeDifference>+0:00</GMTTimeDifference>
+  <ExecutionTime>0.01</ExecutionTime>
+</ApiResponse>

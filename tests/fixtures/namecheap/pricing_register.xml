@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ApiResponse Status="OK" xmlns="http://api.namecheap.com/xml.response">
+  <Errors />
+  <RequestedCommand>namecheap.users.getPricing</RequestedCommand>
+  <CommandResponse Type="namecheap.users.getPricing">
+    <UserGetPricingResult>
+      <ProductType Name="DOMAIN">
+        <ProductCategory Name="REGISTER">
+          <Product Name="example">
+            <Price Duration="1" DurationType="YEAR" Price="12.98"
+                   RegularPrice="14.98" YourPrice="12.98" CouponPrice=""
+                   Currency="USD"/>
+          </Product>
+        </ProductCategory>
+      </ProductType>
+    </UserGetPricingResult>
+  </CommandResponse>
+  <Server>SERVER1</Server>
+  <GMTTimeDifference>+0:00</GMTTimeDifference>
+  <ExecutionTime>0.02</ExecutionTime>
+</ApiResponse>
