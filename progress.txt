@@ -4203,3 +4203,106 @@ VERIFIED_PASS: T24 — all 9 acceptance criteria checked against actual code (da
 READY_FOR_VERIFICATION: T39
 
 VERIFIED_PASS: T39 — all 5 acceptance criteria checked against actual code (watch.py held_names/_platform_suffix/_HELD_DOMAIN_STATUSES/_HELD_PLATFORM_STATUSES, main()'s held/active split before DNS resolution, _report's HELD line and RESOLVED exclusion) and by re-running pytest myself, not the implementer's notes. pytest: 530 passed, 4 skipped, offline, ~8s — matches implementer's count. tests/test_watch.py: 17 passed (14 functions, one parametrized x4), including all 3 new T39 tests: test_a_purchased_domain_is_held_not_resolved (a PURCHASED gone.example is HELD, names_judged=0, zero RDAP calls, "RESOLVED" absent from _report output, "0 resolved"/"HELD"+host present), test_a_claimed_tenant_slot_is_held (a CLAIMED vercel slot foo-bar resolves via _platform_suffix off platforms.json's literal '*.vercel.app' pattern to foo-bar.vercel.app, held, zero client calls), test_a_name_the_real_owner_fixed_still_reports_resolved (no acquire log at all — the pre-T39 RESOLVED path is unchanged, held==[]). Diffed tests/test_watch.py against parent commit bf35df7: all 11 pre-existing tests survive with only additive DARKHOSTS_ACQUIRE_DIR env-isolation added to _run/the bare-resolver-failure test — no assertions altered, no regressions. held_names() only reads acquire/*.json via freeze.rows (read-only) and never imports or calls into acquire.py — confirmed by grep. Detection-only guard holds: grep for register/claim/purchase/provision/buy verb-calls in watch.py returns nothing, and tests/test_detection_only.py's tree-wide scan (outside darkhosts/ and tests/) covers watch.py and passes as part of the full suite. Set prd.json T39 passes:true.
+
+## T40 - Vercel lane: claim the slot, prove you got it, proxy to the sinkhole
+
+### What was implemented
+- `acquire.VercelClient` - Vercel REST API (create_project, list_domains,
+  attach_domain, deploy_placeholder, delete_project) over an INJECTED
+  http_client, same shape as `NamecheapClient`: real usage passes an
+  `httpx.Client`, tests drive it with recorded JSON fixtures
+  (`tests/fixtures/vercel/`) and never touch the network.
+- `acquire._claim_vercel_slot(row, vercel_client, live_client)` - the claim
+  procedure from ACQUIRE.md "Tenant slots" in order: create the project
+  named for the slot; for a bare tenant-slot row, require the returned
+  domains list to contain the EXACT target hostname (`<slot>.vercel.app`) -
+  Vercel can hand back `<label>-<yourteam>.vercel.app` instead and still
+  return success; for a `custom_domain` row (the dangling CUSTOM DOMAIN
+  mechanism, `claim_custom_domain: true` in ACQUIRE.md's terms) attach that
+  domain directly instead, no alias ambiguity to check; then deploy the
+  placeholder (`_vercel_rewrite_config` - a server-side `vercel.json`
+  rewrite, not a redirect, to `ACQUIRE_SINKHOLE_URL/vercel/<slot>/$1`); then
+  `_live_check` GETs the target hostname itself - the one step that proves a
+  real hold rather than a project that quietly got a different alias. Any
+  failure deletes the project and returns `CLAIM_FAILED` with a `reason`;
+  full success returns `CLAIMED` with `project_id`/`hostname`/`vercel_json`.
+- `acquire._process_platform_rows` (async) - a per-platform `TokenBucket`
+  (same primitive stage 4 uses to pace RDAP per registry) paces real Vercel
+  claims, keyed by platform name so a future platform (Railway, T41) gets
+  its own independent pace. `main()` now splits `approved` into domain and
+  platform indices, runs the platform half through
+  `asyncio.run(_process_platform_rows(...))` (accepting injectable
+  `platform_time_fn`/`platform_sleep_fn` so tests never sleep on real time),
+  and merges results back into the original `_sort_key` order. Every other
+  platform row - `--dry-run`, no injected/default client, or a platform this
+  lane doesn't claim (Railway) - falls straight through to the pre-existing
+  `_process_platform_row` DRY_RUN/PLATFORM_ERROR path untouched, and a
+  default `VercelClient`/`httpx.Client()` is only ever constructed when a
+  real (non-dry-run) Vercel row is actually present - so `--dry-run` and a
+  Vercel-free approvals list never build a network client at all.
+
+### Files changed
+- `acquire.py` - `ACQUIRE_PLATFORM_CLAIM_RATE`, `VercelError`, `VercelClient`,
+  `_default_vercel_client`, `_vercel_rewrite_config`, `_live_check`,
+  `_claim_vercel_slot`, `_process_platform_rows`, `main()`'s
+  `vercel_client`/`live_client`/`platform_time_fn`/`platform_sleep_fn`
+  params and the domain/platform split+merge.
+- `tests/test_vercel_client.py` (new) - VercelClient's JSON-parsing
+  correctness against `tests/fixtures/vercel/*.json`, mirroring
+  `test_namecheap.py`'s FakeHTTP pattern.
+- `tests/test_vercel_claim.py` (new) - the claim procedure end to end via
+  `acquire.main()`, `FakeVercelClient`/`FakeLiveClient` injected: a different
+  alias deletes+CLAIM_FAILED; exact match + successful live check is
+  CLAIMED; a successful create with a failed live check still deletes+
+  CLAIM_FAILED (deploy already ran); the custom-domain path attaches instead
+  of checking domains; the generated `vercel.json` rewrites to
+  `ACQUIRE_SINKHOLE_URL` with the slot in the destination path; the rate
+  limiter paces 3 successive claims on an injected clock (2 waits at the
+  configured min interval, first is free); `--dry-run` issues zero Vercel
+  calls and never even constructs a default client.
+- `tests/test_acquire.py` - `test_platform_row_still_has_no_client_and_cannot_claim`
+  now uses `platform: "railway"` (T41 hasn't landed) instead of `"vercel"` -
+  the old fixture would otherwise have made `main()` build a real,
+  un-injected `VercelClient`/`httpx.Client` and reach the network under
+  `dry_run=False`.
+
+### Learnings
+- `TokenBucket` (`darkhosts/util_net.py`) is async-only (`async with`), and
+  every existing `acquire.main()` call in the test suite is a plain
+  synchronous call (no `asyncio.run` at the call site, unlike `watch.main`).
+  Kept that contract: `main()` stays sync, and wraps only the platform-row
+  loop in one `asyncio.run(_process_platform_rows(...))` internally - so the
+  per-platform bucket's pacing is real and testable without disturbing the
+  domain lane's calling convention at all.
+- The exact-match domains check and the live GET are NOT redundant, despite
+  first appearances - ACQUIRE.md is explicit that "only step 4 [the GET]
+  distinguishes a real hold from a project that quietly got a different
+  alias." The domains-list check is a necessary filter (catches Vercel
+  handing back an unrelated alias outright); the live GET is what actually
+  proves the hostname currently, really proxies to the sinkhole (catches a
+  domain object that's listed but not yet actually serving through this
+  project). Both gate `CLAIMED`; either failing deletes the project.
+- `_live_check` is intentionally a `ponytail:`-flagged simplification:
+  "proxies to the sinkhole" is checked as "GET returns 200", not by matching
+  a slot-identifying marker - because the sinkhole itself is a different,
+  not-yet-built branch (ACQUIRE.md "Out of scope: Sinkhole serving") with no
+  defined response contract yet to assert against.
+- Left `ALREADY_HELD` unreachable for the Vercel lane (it already was,
+  pre-T40) - none of T40's acceptance criteria test it, and wiring it against
+  `watch.held_names()` would need its own care for the `custom_domain` case
+  (`held_names()` currently derives a held platform name as
+  `<slot><platform-suffix>`, which is wrong for a custom-domain claim). Real
+  reconciliation for reruns is better scoped as its own story than bolted on
+  here speculatively.
+- `python -m pytest -q`: 545 passed, 4 skipped, offline, ~8s (530 before this
+  story + 8 test_vercel_claim + 7 test_vercel_client = 545, exactly). The
+  lone `test_no_network_at_import.py` failure in isolation (unrelated
+  `dns.query` type-annotation/socket collision) reproduces identically
+  before this story's changes too, per the same note in every prior story's
+  entry back through T24.
+- `tests/test_detection_only.py`: 14/14 still pass unchanged - `VercelClient`
+  and `_claim_vercel_slot` live entirely in `acquire.py`, the one file the
+  tree-wide verb scan exempts; no acquiring verb call was introduced in
+  `darkhosts/`, `watch.py`, or anywhere else outside `acquire.py`.
+
+READY_FOR_VERIFICATION: T40

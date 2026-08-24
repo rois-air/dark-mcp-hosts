@@ -113,10 +113,11 @@ def test_dry_run_is_the_default_and_never_reaches_a_purchase_path(tmp_path, monk
 
 
 def test_platform_row_still_has_no_client_and_cannot_claim(tmp_path, monkeypatch):
-    """T40/T41 haven't landed yet - a platform row must still never come back
-    CLAIMED, live flag or not."""
+    """T41 (Railway) hasn't landed yet - a Railway row must still never come
+    back CLAIMED, live flag or not. Vercel (T40) now has a real claim path -
+    see tests/test_vercel_claim.py."""
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
-    approvals = _write_approvals(tmp_path, [{"platform": "vercel", "slot": "foo-bar"}])
+    approvals = _write_approvals(tmp_path, [{"platform": "railway", "slot": "foo-bar"}])
     out_path = acquire.main(approvals, dry_run=False, registrar_client=FakeRegistrar())
     written = json.load(open(out_path))
     assert written["rows"][0]["status"] == "PLATFORM_ERROR"

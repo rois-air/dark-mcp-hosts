@@ -8,8 +8,10 @@ taken by someone else first. Design: ACQUIRE.md.
 The domain lane (T37) is real: NamecheapClient below drives
 namecheap.domains.getList/check/create over an INJECTED HTTP client, so
 production runs really reconcile/quote/cap/buy and tests never touch the
-network. The tenant-slot lane (Vercel/Railway, T40/T41) has no client yet, so
-a platform row still only ever logs DRY_RUN or PLATFORM_ERROR.
+network. The Vercel tenant-slot lane (T40) is real too: VercelClient drives
+the create/list-domains/attach-domain/deploy calls over its own injected HTTP
+client. Railway (T41) has no client yet, so a non-Vercel platform row still
+only ever logs DRY_RUN or PLATFORM_ERROR.
 
 acquire.py is the ONE file in this tree CLAUDE.md permits to spend money or
 create provider resources; darkhosts/ and every other root-level file stay
@@ -21,7 +23,9 @@ domain for itself: s4_takeover._registrable_domain is a documented heuristic,
 not a public-suffix lookup, and must not be load-bearing for a purchase.
 """
 import argparse
+import asyncio
 import datetime
+import json
 import os
 import re
 import xml.etree.ElementTree as ET
@@ -29,6 +33,7 @@ import xml.etree.ElementTree as ET
 import httpx
 
 from darkhosts.util_io import write_stage
+from darkhosts.util_net import TokenBucket
 from freeze import rows
 from watch import watched_names
 
@@ -56,6 +61,10 @@ ACQUIRE_MAX_PRICE_PER_DOMAIN = float(os.environ.get("ACQUIRE_MAX_PRICE_PER_DOMAI
 ACQUIRE_MAX_SPEND_PER_RUN = float(os.environ.get("ACQUIRE_MAX_SPEND_PER_RUN", "200"))
 ACQUIRE_SINKHOLE_IP = os.environ.get("ACQUIRE_SINKHOLE_IP")
 ACQUIRE_SINKHOLE_URL = os.environ.get("ACQUIRE_SINKHOLE_URL")
+# No money changes hands claiming a tenant slot, so ACQUIRE_MAX_*_CAP has
+# nothing to bind - a per-platform TokenBucket paces creation instead (same
+# primitive stage 4 uses to pace RDAP per registry). Volume is unbounded.
+ACQUIRE_PLATFORM_CLAIM_RATE = float(os.environ.get("ACQUIRE_PLATFORM_CLAIM_RATE", "1"))
 NAMECHEAP_API_USER = os.environ.get("NAMECHEAP_API_USER")
 NAMECHEAP_API_KEY = os.environ.get("NAMECHEAP_API_KEY")
 NAMECHEAP_USERNAME = os.environ.get("NAMECHEAP_USERNAME")
@@ -205,6 +214,140 @@ def _default_registrar_client():
                            client_ip=NAMECHEAP_CLIENT_IP)
 
 
+class VercelError(Exception):
+    pass
+
+
+class VercelClient:
+    """Vercel REST API, over an INJECTED http_client (an httpx.Client-shaped
+    object exposing .request(method, url, headers=, json=) -> a response with
+    .status_code and .json()) so tests drive every call with recorded
+    fixtures and never reach the network. Real usage passes an httpx.Client.
+    """
+
+    BASE_URL = "https://api.vercel.com"
+
+    def __init__(self, http_client, token):
+        self._http = http_client
+        self._token = token
+
+    def _call(self, method, path, json_body=None):
+        resp = self._http.request(method, f"{self.BASE_URL}{path}",
+                                  headers={"Authorization": f"Bearer {self._token}"},
+                                  json=json_body)
+        if resp.status_code == 204:
+            return {}
+        data = resp.json()
+        if resp.status_code >= 400:
+            message = (data.get("error") or {}).get("message") or f"HTTP {resp.status_code}"
+            raise VercelError(message)
+        return data
+
+    def create_project(self, name):
+        return self._call("POST", "/v9/projects", {"name": name})
+
+    def list_domains(self, project_id):
+        """The hostnames Vercel actually assigned this project - checked for
+        an EXACT match on the target, because a create can succeed while
+        handing back a different alias (e.g. <label>-<yourteam>.vercel.app)."""
+        data = self._call("GET", f"/v9/projects/{project_id}/domains")
+        return [d["name"] for d in data.get("domains", [])]
+
+    def attach_domain(self, project_id, domain):
+        """The dangling-custom-domain mechanism: attach an approved domain
+        already CNAME'd at Vercel to a fresh project."""
+        return self._call("POST", f"/v10/projects/{project_id}/domains", {"name": domain})
+
+    def deploy_placeholder(self, project_id, name, vercel_json):
+        """A single vercel.json file, deployed as-is - the server-side
+        rewrite that proxies the target hostname to the sinkhole."""
+        files = [{"file": "vercel.json", "data": json.dumps(vercel_json)}]
+        return self._call("POST", "/v13/deployments",
+                          {"name": name, "project": project_id, "target": "production",
+                           "files": files})
+
+    def delete_project(self, project_id):
+        return self._call("DELETE", f"/v9/projects/{project_id}")
+
+
+def _default_vercel_client():
+    return VercelClient(httpx.Client(), token=VERCEL_TOKEN)
+
+
+def _vercel_rewrite_config(slot):
+    """vercel.json: a server-side REWRITE, not a redirect, so an MCP POST
+    arrives at the sinkhole intact instead of being dropped. The slot travels
+    in the destination PATH, so the sinkhole identifies the source without
+    trusting forwarded headers."""
+    return {"rewrites": [{"source": "/(.*)",
+                          "destination": f"{ACQUIRE_SINKHOLE_URL}/vercel/{slot}/$1"}]}
+
+
+def _live_check(live_client, hostname):
+    """The one step that distinguishes a real hold from a project that
+    quietly got a different alias: GET the target hostname itself and
+    confirm it actually proxies to the sinkhole.
+
+    ponytail: "proxies to the sinkhole" is checked as "GET returns 200" -
+    sinkhole serving is a different, not-yet-built branch (ACQUIRE.md "out of
+    scope"), so its response contract doesn't exist yet either. Tighten this
+    once it does (e.g. assert a slot-identifying body/header) instead of
+    trusting any 200.
+    """
+    try:
+        resp = live_client.get(f"https://{hostname}/")
+    except Exception:
+        return False
+    return resp.status_code == 200
+
+
+def _claim_vercel_slot(row, vercel_client, live_client):
+    """Claim procedure (ACQUIRE.md "Tenant slots"): create the project named
+    for the whole target label; require the returned domains to contain the
+    EXACT target hostname; deploy the placeholder; GET the target hostname
+    and confirm it proxies to the sinkhole. Any step failing deletes the
+    project and reports CLAIM_FAILED.
+
+    A `custom_domain` row is the other supported mechanism - the dangling
+    CUSTOM DOMAIN, `claim_custom_domain: true` in ACQUIRE.md's terms - same
+    code path, but there is no alias ambiguity to check: we already know
+    which domain we attached, so it skips straight to the placeholder.
+    """
+    result = dict(row)
+    slot = row["slot"]
+    custom_domain = row.get("custom_domain")
+    hostname = custom_domain or f"{slot}.vercel.app"
+    project = None
+    try:
+        project = vercel_client.create_project(slot)
+        project_id = project["id"]
+        if custom_domain:
+            vercel_client.attach_domain(project_id, custom_domain)
+        else:
+            domains = vercel_client.list_domains(project_id)
+            if hostname not in domains:
+                raise VercelError(
+                    f"exact match failed: {hostname!r} not in returned domains {domains}")
+        vercel_json = _vercel_rewrite_config(slot)
+        vercel_client.deploy_placeholder(project_id, slot, vercel_json)
+        if not _live_check(live_client, hostname):
+            raise VercelError("live GET did not confirm the sinkhole proxy")
+        result["status"] = "CLAIMED"
+        result["project_id"] = project_id
+        result["hostname"] = hostname
+        result["vercel_json"] = vercel_json
+        return result
+    except Exception as exc:
+        if project is not None:
+            try:
+                vercel_client.delete_project(project["id"])
+            except Exception:
+                pass
+        result["status"] = "CLAIM_FAILED"
+        result["reason"] = str(exc)
+        return result
+
+
 def _sinkhole_records(domain, observed_names):
     """Apex plus every observed name under `domain`, as (host_label, ip)
     pairs for set_hosts - which REPLACES the whole record set, so every
@@ -290,14 +433,38 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_name
 
 
 def _process_platform_row(row, dry_run):
-    """No platform client exists yet (T40/T41) - this is the seam that work
-    hangs its real claim logic on."""
+    """The fallback for every platform row that isn't a real, live Vercel
+    claim: --dry-run (no client is ever exercised in a dry run), and any
+    other platform (Railway/T41 has no client yet)."""
     result = dict(row)
     result["status"] = "DRY_RUN" if dry_run else "PLATFORM_ERROR"
     return result
 
 
-def main(approvals_path, dry_run=True, registrar_client=None, now=None):
+async def _process_platform_rows(platform_rows, dry_run, vercel_client, live_client,
+                                  rate, time_fn, sleep_fn):
+    """A live Vercel row is paced through a per-platform TokenBucket, keyed
+    on `row["platform"]` so a future platform (Railway, T41) gets its own
+    independent pace rather than sharing Vercel's. Every other row (dry-run,
+    no client, or a platform this lane doesn't claim) falls straight through
+    to the old DRY_RUN/PLATFORM_ERROR path and never touches a bucket.
+    """
+    buckets = {}
+    results = []
+    for row in platform_rows:
+        if row.get("platform") == "vercel" and vercel_client is not None and not dry_run:
+            bucket = buckets.setdefault(
+                "vercel", TokenBucket(rate, time_fn=time_fn, sleep_fn=sleep_fn))
+            async with bucket:
+                results.append(_claim_vercel_slot(row, vercel_client, live_client))
+        else:
+            results.append(_process_platform_row(row, dry_run))
+    return results
+
+
+def main(approvals_path, dry_run=True, registrar_client=None, now=None,
+         vercel_client=None, live_client=None,
+         platform_time_fn=None, platform_sleep_fn=None):
     repo = os.path.dirname(os.path.abspath(__file__))
     # Overridable so a test can run against a fixture approvals file and a
     # tmpdir log, same knob shape as DARKHOSTS_WATCH_DIR.
@@ -320,14 +487,30 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None):
     # the whole census - watched_names() walks every snapshot on disk.
     observed_names = watched_names(snapshot_root) if (domain_rows and not dry_run) else {}
 
+    has_vercel_rows = any(r.get("platform") == "vercel" for r in approved if "domain" not in r)
+    if has_vercel_rows and not dry_run:
+        if vercel_client is None:
+            vercel_client = _default_vercel_client()
+        if live_client is None:
+            live_client = httpx.Client()
+
     spent = [0.0]
-    processed = []
-    for row in approved:
+    processed = [None] * len(approved)
+    platform_indices, platform_rows = [], []
+    for i, row in enumerate(approved):
         if "domain" in row:
-            processed.append(_process_domain_row(row, dry_run, registrar_client, held,
-                                                  spent, now, observed_names))
+            processed[i] = _process_domain_row(row, dry_run, registrar_client, held,
+                                               spent, now, observed_names)
         else:
-            processed.append(_process_platform_row(row, dry_run))
+            platform_indices.append(i)
+            platform_rows.append(row)
+
+    if platform_rows:
+        platform_results = asyncio.run(_process_platform_rows(
+            platform_rows, dry_run, vercel_client, live_client,
+            ACQUIRE_PLATFORM_CLAIM_RATE, platform_time_fn, platform_sleep_fn))
+        for i, result in zip(platform_indices, platform_results):
+            processed[i] = result
 
     today = now.isoformat()
     out_path = os.path.join(acquire_dir, f"{today}.json")
