@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from analysis import decisions
+from analysis import decisions, review
 
 HERE = os.path.dirname(__file__)
 
@@ -255,6 +255,43 @@ def test_read_decision_on_a_readonly_db_file_returns_none_not_raise(tmp_path):
         assert decisions.read_history("t11", None, db_path=db_path) == []
     finally:
         os.chmod(db_path, 0o644)
+
+
+def test_review_route_renders_rather_than_raising_against_a_readonly_db(tmp_path):
+    """R18/AC3, route-rendering half: a GET of /review must not blow up just
+    because the decisions db it's pointed at is unwritable - `read_decision`
+    being safe in isolation (the unit test above) doesn't prove the render
+    path that calls it end-to-end never raises."""
+    db_path = _db(tmp_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    os.chmod(db_path, 0o444)
+
+    runs_root = str(tmp_path / "runs")
+    run_dir = os.path.join(runs_root, "2026-08-22-run")
+    os.makedirs(run_dir, exist_ok=True)
+    target_id, host = "netlify1.example:443", "netlify1.example"
+    with open(os.path.join(run_dir, "04_verdicts.json"), "w") as f:
+        json.dump([{
+            "target_id": target_id, "host": host, "resolution_status": "RESOLVES",
+            "rdap_status": "NOT_APPLICABLE", "judged_host": host, "provenance": "UNKNOWN",
+            "checked_at": "2026-08-22T00:00:00Z",
+            "verdict": {
+                "takeoverable": False, "method": "PROVIDER_FINGERPRINT",
+                "platform": "Netlify", "confidence": "low", "review": True,
+            },
+        }], f)
+
+    try:
+        body = review.render_body(
+            runs_root, selected=(target_id, host), decisions_db_path=db_path,
+        )
+    finally:
+        os.chmod(db_path, 0o644)
+
+    assert f"<code>{target_id}</code>" in body
 
 
 def test_failed_export_append_leaves_no_committed_row(tmp_path):
