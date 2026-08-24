@@ -16,6 +16,13 @@ line, and a line is only ever json.loads'd once a cheap substring check
 shows the requested target_id could be on it - the file is never held whole
 in memory, and JSON is never parsed for a line that cannot match.
 
+R19: a run's candidates.json (10-17MB in the loaded arms) is looked up once
+per target by the review queue, so it is cached in-process per run
+directory rather than re-parsed on every `read_candidate` call. The cache
+key folds in the file's own (mtime_ns, size), so a re-run of the pipeline
+that rewrites the file is picked up on the next call rather than served
+stale - no cache file is ever written beside the data.
+
 Two "we don't know" sentinels, never collapsed into a real answer:
 - A whole missing file (05_llm.json most commonly, since neither loaded arm
   carries one; also 02/03/04 lacking) reads UNKNOWN, never as if the stage
@@ -126,6 +133,35 @@ def _candidates_path(run_dir):
     return None
 
 
+_CANDIDATES_CACHE = {}  # path -> ((mtime_ns, size), {target: row})
+
+
+def _candidates_index(path):
+    """The whole file parsed once per (path, mtime_ns, size) identity, into
+    a target-keyed index - first row wins a duplicate target, matching the
+    pre-cache linear-scan behaviour. Re-fetched whenever the file's own
+    identity changes, so a re-run of the pipeline is picked up rather than
+    served a stale index."""
+    stat = os.stat(path)
+    identity = (stat.st_mtime_ns, stat.st_size)
+    cached = _CANDIDATES_CACHE.get(path)
+    if cached is not None and cached[0] == identity:
+        return cached[1]
+    with open(path) as f:
+        doc = json.load(f)
+    index = {}
+    for candidate in doc.get("candidates", []):
+        target = candidate.get("target")
+        if target is None or target in index:
+            continue
+        row = dict(candidate)
+        if "contradictions" not in row:
+            row["contradictions"] = UNKNOWN
+        index[target] = row
+    _CANDIDATES_CACHE[path] = (identity, index)
+    return index
+
+
 def read_candidate(run_dir, target_id):
     """UNKNOWN if no candidates.json exists at all under the run directory
     (out/candidates.json or, failing that, candidates.json directly). If the
@@ -136,19 +172,7 @@ def read_candidate(run_dir, target_id):
     path = _candidates_path(run_dir)
     if path is None:
         return UNKNOWN
-    with open(path) as f:
-        doc = json.load(f)
-    row = None
-    for candidate in doc.get("candidates", []):
-        if candidate.get("target") == target_id:
-            row = candidate
-            break
-    if row is None:
-        return None
-    row = dict(row)
-    if "contradictions" not in row:
-        row["contradictions"] = UNKNOWN
-    return row
+    return _candidates_index(path).get(target_id)
 
 
 def read_target(run_dir, target_id):
