@@ -553,13 +553,26 @@ def _censys_names(host, service):
 
 def _censys_evidenced_paths(service):
     """Where Censys saw MCP on this service, for stage 2 to knock on. Only
-    paths of endpoints that carry their OWN response-level evidence, and never
-    a bare "/" (stage 2 probes that anyway) - so a path is a probe hint here,
-    never the thing that made this a target."""
+    paths of endpoints that carry their OWN response-level evidence - so a
+    path is a probe hint here, never the thing that made this a target.
+
+    "/" used to be dropped here on the grounds that "stage 2 probes that
+    anyway". That was true while seed paths and PRIMARY_PATHS shared one queue
+    with one break-on-first-hit; T33 split them, so seed paths are now walked
+    exhaustively while the defaults short-circuit. Root is PRIMARY_PATHS[2],
+    which means an earlier guess hitting first skips it - and root is where
+    Censys reports MCP evidence 4,743 times against 504 at "/mcp", so the
+    single most-evidenced path was the one being demoted to a guess. Keeping
+    it costs at most one request on a target that would have skipped root, and
+    nothing at all on one that would have reached it.
+
+    An empty path is still dropped: it is not a probeable path, and treating
+    it as root would launder a malformed record into a request.
+    """
     return _dedup([
         endpoint.get("path")
         for endpoint in (service.get("endpoints") or [])
-        if isinstance(endpoint, dict) and endpoint.get("path") not in (None, "", "/")
+        if isinstance(endpoint, dict) and endpoint.get("path") not in (None, "")
         and _censys_endpoint_evidence(endpoint)
     ])
 

@@ -585,8 +585,14 @@ def test_censys_host_with_no_usable_name_is_an_ip_target_shaped_like_shodans(tmp
     censys_target, shodan_target = censys_targets[0], shodan_targets[0]
     assert censys_target["target_id"] == shodan_target["target_id"] == "203.0.113.71:443"
     assert set(censys_target) == set(shodan_target)
-    for key in ("authority", "port", "kind", "connect_ips", "paths", "aliases"):
+    for key in ("authority", "port", "kind", "connect_ips", "aliases"):
         assert censys_target[key] == shodan_target[key], key
+    # `paths` is deliberately NOT compared for equality: this asserts identical
+    # SHAPE, and the two sources carry different information. A Shodan banner
+    # names no path at all; a Censys record names the paths it saw evidence on,
+    # which here is root. Both are lists of str - that is the shape contract.
+    assert shodan_target["paths"] == []
+    assert censys_target["paths"] == ["/"]
     assert censys_target["kind"] == "ip"
     assert censys_target["connect_ips"] == []
 
@@ -720,8 +726,12 @@ def test_censys_mcp_classification_is_carried_on_the_matched_target_too(tmp_path
 
     rec = next(t for t in targets if t["target_id"] == "one.example:8443")
     assert rec["meta"]["censys_mcp_endpoint"] is True
-    # ...and the path Censys saw it at rides along for stage 2 to knock on.
-    assert rec["paths"] == ["/mcp"]
+    # ...and every path Censys saw it at rides along for stage 2 to knock on,
+    # root included: this service carries evidence at BOTH "/" and "/mcp", and
+    # "/" is no longer dropped (see _censys_evidenced_paths - it is where
+    # Censys reports evidence most often, and since T33 seed paths are walked
+    # exhaustively while root-as-a-guess gets skipped on an earlier hit).
+    assert rec["paths"] == ["/", "/mcp"]
 
 
 def test_censys_path_alone_is_never_evidence(tmp_path):
@@ -919,3 +929,44 @@ def test_t24_fixture_carries_no_real_host_identifiers():
             assert (name.endswith(".example") or name == "localhost"
                     or name.endswith(allowed)
                     or ipaddress.ip_address(name) in net), name
+
+
+def test_censys_service_evidenced_only_at_root_yields_root_as_a_probe_hint():
+    """The population the root-hint fix exists for.
+
+    Before it, a service whose ONLY evidenced endpoint was "/" produced an
+    empty `paths` list, so root was left to PRIMARY_PATHS - where it sits third
+    and is skipped whenever an earlier guess hits. Root is where Censys reports
+    MCP evidence most often (4,743 endpoints against 504 at "/mcp"), so that
+    was the single most-evidenced path being demoted to a guess.
+    """
+    targets = adapters.censys_export(T24_CENSYS_FIXTURE)
+    by_id = {t["target_id"]: t for t in targets}
+
+    # These two carry evidence at "/" and nowhere else; before the fix both
+    # produced an empty `paths` list.
+    assert by_id["shared.example:443"]["paths"] == ["/"]
+    assert by_id["six.example:443"]["paths"] == ["/"]
+    # A service evidenced at both keeps both, root first as Censys ordered it.
+    assert by_id["one.example:8443"]["paths"] == ["/", "/mcp"]
+    # A service evidenced only at "/mcp" is unaffected - root is a hint here,
+    # never an assumption.
+    assert by_id["three.example:80"]["paths"] == ["/mcp"]
+
+
+def test_censys_empty_endpoint_path_is_still_dropped(tmp_path):
+    """An empty path is not root and must not be laundered into one.
+
+    Stage 2's RFC 9728 harvest has been observed probing a literal "" (10
+    captures in snapshot 2026-08-16, 13 in 2026-08-13), which records under a
+    path that matches nothing and is invisible to any root-coverage check.
+    The adapter must not add to that.
+    """
+    record = _censys_host(
+        ip="203.0.113.90", dns_names=["empty.example"],
+        endpoints=[_censys_endpoint("203.0.113.90", 443, path="",
+                                    endpoint_type="MCP")],
+    )
+    targets = _censys(tmp_path, [record])
+    assert targets, "an MCP-classified endpoint must still yield a target"
+    assert targets[0]["paths"] == []

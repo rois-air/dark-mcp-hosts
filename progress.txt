@@ -3755,3 +3755,40 @@ the PRD description exactly. git diff f2b1007..17e26e1 touches only README.md
 (prose), s2_probe.py (docstring only, no code lines), and progress.txt — no
 probe/control-flow change. No /tmp or scratchpad content vendored.
 pytest: 495 passed, 4 skipped, 6.94s, offline.
+
+## T24 - Censys as a second seed source, alongside Shodan (not replacing it)
+
+### What was implemented
+Nothing new — this story's implementation (`adapters.censys_export`, the
+shared `filter_usable_names` helper, `--seed-censys` CLI wiring, and the
+`tests/fixtures/t24_reference/censys_hosts.jsonl` fixture) was already
+present on `main` (commit 9ed2ea7 and follow-ups), an ancestor of HEAD, but
+`prd.json` still had `passes:false` for T24. Verified it fully meets the
+story rather than re-implementing.
+
+### Files changed
+None. Verification only.
+
+### Learnings
+- Confirmed each of the 9 acceptance criteria against live code + existing
+  tests in `tests/test_s1_seed.py` (~35 Censys-specific tests) and
+  `tests/test_cli.py` (T24 section, lines 142-179):
+  AC1 matched_services-only selection, AC2 case-insensitive header map
+  lookup (`_` and `-` folded), AC3 merge_targets collapsing a name seen by
+  both sources into one target/shared meta, AC4 no-usable-name -> ip target
+  shaped identically to shodan_export's, AC5 observed_at = the matched
+  service's own scan_time, AC6 both adapters call the single
+  `filter_usable_names` helper (no duplicated suffix lists), AC7
+  `--seed-censys` participates in cli.py's "at least one of" check, AC8
+  fixture scrubbed to 203.0.113.0/24 / .example only (grepped for any IP
+  outside TEST-NET-3 and any non-.example hostname — only hit was a
+  synthetic cloud-PTR-style name built from a scrubbed IP, expected), AC9
+  `_censys_endpoint_evidence` treats `endpoint.http` as optional so an
+  MCP-classified endpoint with no `http` sub-object still yields a target.
+- `python3 -m pytest -q`: 495 passed, 4 skipped (pre-existing golden-fixture
+  skips, unrelated), offline, 6.4s.
+- Shodan path untouched: `shodan_export` itself has no diff in this
+  lineage relative to its pre-T24 behaviour, and its existing tests are
+  still green in the same run.
+
+READY_FOR_VERIFICATION: T24
