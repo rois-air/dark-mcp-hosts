@@ -103,6 +103,45 @@ def test_outbound_primitive_confined_to_its_stage(primitive, allowed_files):
     assert not offenders, f"{primitive!r} used outside {allowed_files}: {offenders}"
 
 
+ACQUIRE_FILE = "acquire.py"
+
+
+def _tree_python_files():
+    """Every tracked .py file outside darkhosts/ (covered above) and tests/
+    (whose own source deliberately contains verb-shaped strings as negative
+    controls, see test_action_verb_scan_would_fail_if_one_were_added)."""
+    tracked = subprocess.run(
+        ["git", "-C", str(REPO_DIR), "ls-files", "*.py"],
+        capture_output=True, text=True, check=True).stdout.split()
+    return [REPO_DIR / p for p in tracked
+            if not p.startswith("darkhosts/") and not p.startswith("tests/")]
+
+
+def _flagged_outside_acquire(filename, text):
+    """A resource-acquiring verb call is allowed in exactly one file in the
+    whole tree: root-level acquire.py, the only module CLAUDE.md permits to
+    spend money or create provider resources."""
+    if filename == ACQUIRE_FILE:
+        return []
+    return _flagged_actions(text)
+
+
+def test_only_acquire_py_may_call_resource_acquiring_verbs():
+    for path in _tree_python_files():
+        offenders = _flagged_outside_acquire(path.name, path.read_text())
+        assert not offenders, f"{path} acquires outside acquire.py: {offenders}"
+
+
+def test_tree_scan_would_fail_outside_acquire_py_but_pass_inside_it():
+    # Proves the tree-wide check isn't vacuously passing: the same call that
+    # must be caught anywhere else in the tree is explicitly allowed once the
+    # filename is acquire.py.
+    text = "await namecheap.register_domain(domain)"
+    assert _flagged_outside_acquire("watch.py", text) == ["register_domain("]
+    assert _flagged_outside_acquire("freeze.py", text) == ["register_domain("]
+    assert _flagged_outside_acquire("acquire.py", text) == []
+
+
 def test_no_port_scanning_or_brute_force_primitives():
     banned = re.compile(r"\b(socket\.connect|nmap|masscan|paramiko|ftplib)\b")
     for path in _source_files():

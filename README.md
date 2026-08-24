@@ -12,9 +12,10 @@ adjudicates the facts themselves.
 
 ## Detection-only boundary
 
-This tool **never registers, claims, purchases, or provisions** any domain,
-bucket, app, or provider resource — not even to "confirm" a finding. The
-entire active network footprint, end to end, is:
+The **`darkhosts/` pipeline never registers, claims, purchases, or
+provisions** any domain, bucket, app, or provider resource — not even to
+"confirm" a finding. The entire active network footprint of the pipeline,
+end to end, is:
 
 - the MCP probe (stage 2) — a GET/POST per candidate host/path, exactly the
   requests an MCP client would make;
@@ -26,10 +27,17 @@ entire active network footprint, end to end, is:
 
 No brute forcing, no port scanning, no exploitation, no authentication
 attempts, no MCP tool calls. `tests/test_detection_only.py` enforces this at
-the source level: it fails if any stage calls a resource-acquiring verb
-(register/claim/purchase/provision/buy) as an action, or if an outbound
-primitive (HTTP client, DNS resolution, `claude` subprocess) leaks outside
-the stage that owns it.
+the source level: it fails if any module under `darkhosts/` calls a
+resource-acquiring verb (register/claim/purchase/provision/buy) as an
+action, or if an outbound primitive (HTTP client, DNS resolution, `claude`
+subprocess) leaks outside the stage that owns it.
+
+Acquisition is a separate, approvals-gated tool: root-level `acquire.py` is
+the **only** file anywhere in the tree permitted to spend money or create a
+provider resource, driven only by an approvals file and defaulting to
+`--dry-run`. `tests/test_detection_only.py` enforces that boundary too, by
+scanning every other tracked file for the same resource-acquiring verbs. See
+`ACQUIRE.md` for the design.
 
 Every outbound request carries a User-Agent identifying this as security
 research **with a contact address** (`config.user_agent_for(contact)`,

@@ -39,11 +39,16 @@ verdict; live rows are tracked, not dropped.
 
 ## Hard rules (do not violate to make a test pass)
 
-- **Detection only.** NEVER register, claim, purchase, or provision any domain, bucket,
-  app, or provider resource — not even in a test to "confirm" a finding. The entire active
-  footprint is: the MCP probe (stage 2) + at most one HTTP GET per dark candidate (stage 4).
-  No brute forcing, no port scanning, no exploitation, no auth attempts. A source-level test
-  (`test_detection_only`) enforces this.
+- **The pipeline never acquires.** No module under `darkhosts/` registers, claims,
+  purchases, or provisions any domain, bucket, app, or provider resource — not even in a
+  test to "confirm" a finding. The entire active footprint of `darkhosts/` is: the MCP
+  probe (stage 2) + at most one HTTP GET per dark candidate (stage 4). No brute forcing,
+  no port scanning, no exploitation, no auth attempts. `tests/test_detection_only.py`
+  proves this by scanning `darkhosts/` for resource-acquiring verbs used as actions.
+  Root-level `acquire.py` is the **only** file in the whole tree permitted to spend money
+  or create provider resources — driven only by an approvals file, defaulting to
+  `--dry-run` — and the same test file enforces that too, by scanning everywhere else.
+  See `ACQUIRE.md`.
 - **Always identifiable.** Every outbound request carries a User-Agent naming this as
   non-malicious security research. `config.user_agent_for(contact)` is the only way to build
   one and it still rejects any contact without an `@`, but it deliberately does **not**

@@ -3792,3 +3792,79 @@ None. Verification only.
   still green in the same run.
 
 READY_FOR_VERIFICATION: T24
+
+---
+
+## T35 - Narrow the detection-only invariant: the PIPELINE never acquires, acquire.py may
+
+### Verification plan (one sentence per acceptance criterion)
+- pytest green: run the full suite after the doc/test changes.
+- CLAUDE.md and README.md both state the narrowed rule: grep both files for
+  the old repo-wide "never registers" wording and confirm it's gone, replaced
+  by wording scoped to `darkhosts/` plus an `acquire.py` carve-out.
+- Existing darkhosts/-scoped test still fails on an added verb: unchanged,
+  `test_no_resource_acquiring_verbs_used_as_actions` still scans
+  `PACKAGE_DIR` (darkhosts/) exactly as before.
+- New test fails for a verb added to a non-acquire.py root file: exercised
+  via a negative-control unit test on the extracted `_flagged_outside_acquire`
+  helper (acquire.py doesn't exist yet, so there's no real file to plant a
+  verb in for a live end-to-end check).
+- New test passes for a verb in acquire.py: same negative-control test,
+  asserting `_flagged_outside_acquire("acquire.py", text) == []`.
+- No acquire.py implementation exists: confirmed no `acquire.py` file was
+  created by this story.
+
+### What was implemented
+- `CLAUDE.md` hard rule #1 rewritten from "Detection only. NEVER register,
+  claim, purchase, or provision..." (a whole-repo claim) to "The pipeline
+  never acquires" — scoped to `darkhosts/`, naming `acquire.py` as the one
+  file in the tree permitted to spend money or create provider resources,
+  pointing at `ACQUIRE.md`.
+- `README.md`'s "Detection-only boundary" section split the same way: the
+  existing footprint description now explicitly says "The `darkhosts/`
+  pipeline never registers..." and a new paragraph names `acquire.py` as the
+  approvals-gated exception, defaulting to `--dry-run`, enforced by the same
+  test file scanning "every other tracked file."
+- `tests/test_detection_only.py` — added `_tree_python_files()` (git
+  ls-files scoped to `*.py`, excluding `darkhosts/` — already covered by the
+  existing test — and `tests/` — whose own source deliberately contains
+  verb-shaped strings as negative-control fixtures, which would otherwise
+  self-flag), `_flagged_outside_acquire(filename, text)` (returns `[]`
+  unconditionally when `filename == "acquire.py"`, else delegates to the
+  existing `_flagged_actions`), a real-filesystem test
+  `test_only_acquire_py_may_call_resource_acquiring_verbs` asserting no
+  currently-tracked file outside `darkhosts/`/`tests/` contains a flagged
+  verb (true today, since `acquire.py` doesn't exist yet and `watch.py`/
+  `freeze.py`/`analysis/*.py` don't call any), and a negative-control test
+  `test_tree_scan_would_fail_outside_acquire_py_but_pass_inside_it` proving
+  the same fabricated `register_domain(` call is flagged for `watch.py`/
+  `freeze.py` but explicitly allowed for `acquire.py` — the only way to
+  exercise the acquire.py-is-permitted branch before that file exists.
+- No `acquire.py` file created — this story is docs + tests only, per its
+  explicit requirement.
+
+### Files changed
+Modified: CLAUDE.md, README.md, tests/test_detection_only.py.
+
+### Learnings
+- `ACQUIRE.md` (already in the tree, written in an earlier design pass) had
+  already spelled out the exact replacement wording for CLAUDE.md's hard
+  rule #1 under "The boundary change" — used it near-verbatim rather than
+  re-deriving new phrasing, since the story is explicitly about ratifying
+  that already-agreed design, not inventing a new one.
+- The tree-wide guard can't get a true end-to-end filesystem assertion yet
+  (there's nothing at `acquire.py` to plant a verb in without violating "no
+  acquire.py implementation exists yet"), so the acquire.py-permitted branch
+  is proven via the extracted `_flagged_outside_acquire` helper directly —
+  same shape as the existing `test_action_verb_scan_would_fail_if_one_were_added`
+  negative control, which the story explicitly asked to be matched.
+- `tests/` had to be excluded from the tree scan, not just `darkhosts/`:
+  `test_detection_only.py` itself contains literal strings like
+  `"await client.register_domain(name)"` as fixtures, which the ACTION_VERB_RE
+  regex matches on text content alone (it doesn't parse Python, just greps).
+  Scanning `tests/` too would make the guard fail against its own negative
+  controls.
+- `python -m pytest -q`: 504 passed, 4 skipped (pre-existing skips,
+  unrelated to this story), 9.91s, fully offline.
+
+READY_FOR_VERIFICATION: T35
