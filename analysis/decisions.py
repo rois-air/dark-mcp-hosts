@@ -157,6 +157,22 @@ def write_decision(
     return new_id
 
 
+def decision_store_stamp(conn):
+    """R14: a monotonic property of the store itself, for callers (the page
+    cache) that cannot trust the db file's mtime/size to move on a write -
+    under WAL, a long-lived reader connection elsewhere in the process
+    blocks the checkpoint that would otherwise update the main file. `id`
+    is AUTOINCREMENT and never reused, even across a supersede (which is an
+    UPDATE on the old row plus an INSERT of a new one), so its maximum only
+    ever grows, once per successful `write_decision` call. Returns 0 before
+    the table exists or before any decision has been recorded."""
+    try:
+        row = conn.execute("SELECT MAX(id) FROM review_decision").fetchone()
+    except sqlite3.OperationalError:
+        return 0
+    return row[0] or 0
+
+
 def read_decision(target_id, host, db_path=None):
     """The live (non-superseded) decision for (target_id, host), or None -
     the console's read side of the store, used to show a reviewer their own

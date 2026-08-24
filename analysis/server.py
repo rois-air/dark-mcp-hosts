@@ -476,11 +476,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         tab = _ROUTES.get(split.path)
         if tab is None:
             return 404, "not found"
-        cache_key = self.server.cache_key(self.path)
+        # R14: only the review route's key needs a live connection to check
+        # currency (its cache stamp is a query, not a stat) - every other
+        # route must still reach a cache hit without ever touching the DB
+        # (test_unchanged_get_is_served_without_touching_the_database).
+        conn = self.server.get_conn() if tab == "review" else None
+        cache_key = self.server.cache_key(self.path, conn)
         cached = self.server.cached_page(cache_key)
         if cached is not None:
             return 200, cached
-        conn = self.server.get_conn()
+        if conn is None:
+            conn = self.server.get_conn()
         data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
         if tab == "targets":
             # D30: never let this default to the wall clock - the census is
@@ -672,7 +678,7 @@ class DashboardServer(http.server.ThreadingHTTPServer):
         self._page_cache = {}
         self._page_cache_lock = threading.Lock()
 
-    def cache_key(self, path):
+    def cache_key(self, path, conn=None):
         """Every GET route is a pure function of (path+query, DB, on-disk
         inputs the renderers read directly). Rendering `/` costs ~5s of CPU
         in 26 aggregate queries over a frozen 1.25GB census, so a browser
@@ -685,7 +691,18 @@ class DashboardServer(http.server.ThreadingHTTPServer):
 
         ponytail: directory mtime catches snapshots/watch files being added
         or removed, not one being edited in place. Reload the census (which
-        rewrites the DB) or restart the server if that matters."""
+        rewrites the DB) or restart the server if that matters.
+
+        R14: the db_path stat above is NOT sufficient to catch a recorded
+        review decision. `decisions.write_decision` commits under WAL, but
+        `get_conn`'s per-thread reader (D44) is held open for the server's
+        whole life, so it is never the last connection closed and a
+        checkpoint never runs - the main file's mtime/size never move. Only
+        `/review` renders decision state, so only its key gains a second,
+        independent stamp: `review_decision`'s own monotonic row id high
+        watermark, read fresh through `conn` on every call. Every other
+        route's stamp is untouched, so a decision write cannot evict their
+        cached pages."""
         stamps = []
         for target in (self.db_path, self.snapshots_root, self.watch_dir, self.runs_dir):
             if target is None:
@@ -697,7 +714,10 @@ class DashboardServer(http.server.ThreadingHTTPServer):
                 stamps.append("absent")
                 continue
             stamps.append((st.st_mtime_ns, st.st_size))
-        return (path, tuple(stamps))
+        review_stamp = None
+        if conn is not None and path.startswith("/review"):
+            review_stamp = decisions.decision_store_stamp(conn)
+        return (path, tuple(stamps), review_stamp)
 
     def cached_page(self, key):
         if key is None:
