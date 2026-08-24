@@ -1058,7 +1058,7 @@
         "Running with no explicit spend flag never reaches a purchase path.",
         "acquire/ appears in .gitignore and test_no_gitignored_file_is_tracked stays green."
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T37",

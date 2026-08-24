@@ -3960,3 +3960,5 @@ Added: acquire.py, tests/test_acquire.py. Modified: .gitignore.
   11.37s, fully offline, no hangs.
 
 READY_FOR_VERIFICATION: T36
+
+VERIFIED_PASS: T36 — all 5 acceptance criteria checked against actual code (acquire.py, tests/test_acquire.py, .gitignore) and re-run pytest (511 passed, 4 skipped, offline, 7.73s). Confirmed: PURCHASED/CLAIMED never assigned anywhere (grep), --live cannot reach a purchase/claim path since no client exists yet; T<HHMMSS> collision handling matches watch.py exactly; acquire/ gitignored and test_no_gitignored_file_is_tracked green; acquire.py is root-level (not under darkhosts/) and detection-only guard tests (test_detection_only.py, all 21 acquire+detection tests) pass. prd.json T36 passes set to true.
