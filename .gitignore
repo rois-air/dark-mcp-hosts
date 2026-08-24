@@ -25,6 +25,10 @@ runs/
 # Watch runs are census output, same as snapshots - they do not travel with the code.
 watch/
 
+# Acquire runs are per-run purchase/claim logs - real domains, real prices,
+# same reason watch/ and snapshots/ are ignored.
+acquire/
+
 # Per-target takeover findings: real third-party hostnames, ownership attribution
 # and timelines. Same reason FINDINGS.md is a pointer - census results do not
 # travel with the code.

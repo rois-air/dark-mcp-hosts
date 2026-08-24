@@ -3880,3 +3880,83 @@ its negative control test_tree_scan_would_fail_outside_acquire_py_but_pass_insid
 proves a fabricated register_domain( call is flagged for watch.py/freeze.py
 but allowed for acquire.py. Confirmed no acquire.py file exists in the tree.
 Full pytest: 504 passed, 4 skipped, 10.92s, offline, no hangs.
+
+## T36 - acquire.py skeleton: approvals contract, deterministic order, per-run log
+
+### Verification plan (one sentence per acceptance criterion)
+- pytest green, all offline: run the full suite; the new tests use only
+  tmp_path + env-var redirection, no network, no subprocess, no sleeping.
+- Fixture approvals -> one log row per approval, each status in the
+  vocabulary: `test_one_row_per_approval_each_status_from_the_vocabulary`
+  asserts `len(rows) == len(approvals)` and every `row["status"] in
+  acquire.ALL_STATUSES`.
+- Two runs same date -> two files, second T-suffixed, first not overwritten:
+  `test_two_runs_same_date_produce_two_files_second_time_suffixed` runs
+  `main()` twice and asserts on `glob("*.json")` plus re-reads the first
+  file's content.
+- No explicit spend flag never reaches a purchase path: `dry_run=True` is
+  main()'s default (asserted by calling it with no kwarg at all) and
+  `test_explicit_live_flag_still_cannot_purchase_or_claim_without_a_client`
+  proves even `dry_run=False` cannot produce PURCHASED/CLAIMED, because no
+  registrar/platform client exists yet - `_process_row` has no code path
+  that can reach either status today.
+- acquire/ gitignored and test_no_gitignored_file_is_tracked stays green:
+  added `acquire/` to `.gitignore` next to `watch/`; `test_acquire_dir_is_
+  gitignored` calls `git check-ignore` directly, and the full suite's
+  `test_no_gitignored_file_is_tracked` passed unchanged.
+
+### What was implemented
+- Root-level `acquire.py`, sibling to `watch.py`/`freeze.py`, outside
+  `darkhosts/`. Reads an approvals JSON (`--approvals`, or
+  `DARKHOSTS_APPROVALS`) via `freeze.rows(path, "approvals")` - reused
+  as-is rather than reinventing the list-or-dict unwrap freeze.py already
+  has. Each row carries an explicit `domain` or explicit `platform`+`slot`;
+  acquire.py never derives a registrable domain itself.
+- `_sort_key` orders rows by `domain`, or `platform:slot` when there is no
+  domain - a `ponytail:` comment on it names the deferred upgrade (impact
+  ordering by strongest observed mcp_state or a human rank) per the story's
+  explicit instruction.
+- `_process_row` is the seam future stories hang real logic on: `dry_run`
+  (the default, via `--dry-run`'s absence / no `--live` flag) always logs
+  `DRY_RUN`; a `--live` run logs `REGISTRAR_ERROR` for a domain row or
+  `PLATFORM_ERROR` for a platform row, unconditionally, because no registrar
+  or platform client exists yet (T37/T40) - the flag cannot reach a purchase
+  or claim path in this codebase state, not just "won't by policy".
+- `main()` writes `acquire/<date>.json` via `util_io.write_stage`, with the
+  identical `T<HHMMSS>`-suffix-on-collision handling as `watch.py`, and the
+  same `DARKHOSTS_ACQUIRE_DIR` env-var redirect pattern as
+  `DARKHOSTS_WATCH_DIR` for test isolation.
+- `DOMAIN_STATUSES` / `PLATFORM_STATUSES` / `ALL_STATUSES` - the closed
+  12-status vocabulary from ACQUIRE.md, verbatim.
+- Config: `ACQUIRE_MAX_PRICE_PER_DOMAIN`, `ACQUIRE_MAX_SPEND_PER_RUN`,
+  `ACQUIRE_SINKHOLE_IP`, `ACQUIRE_SINKHOLE_URL`, and env-var-only constants
+  for Namecheap/Vercel/Railway credentials and the ICANN registrant contact
+  fields - all read via `os.environ.get`, no literal value in the tree.
+  Kept acquire-local (in `acquire.py`, not `darkhosts/config.py`) since
+  `darkhosts/config.py` is pipeline config and acquire.py is deliberately
+  outside that package - ACQUIRE.md offered either location.
+- `.gitignore`: added `acquire/`, mirroring the existing `watch/` entry.
+- `tests/test_acquire.py`: 7 new tests, all via `tmp_path` +
+  `monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", ...)`, no network/subprocess.
+
+### Files changed
+Added: acquire.py, tests/test_acquire.py. Modified: .gitignore.
+
+### Learnings
+- No registrar/platform client parameters were added to `_process_row` or
+  `main()` even as placeholders - ponytail: a parameter nobody can supply
+  yet is speculative complexity, not a seam; T37/T40 can add the parameter
+  the same day they add the code that uses it.
+- `freeze.rows()` already unwraps a bare list or a dict wrapping one, which
+  is exactly the "approvals JSON path" shape the story asks for - reused
+  directly instead of writing a second unwrap helper.
+- `tests/test_detection_only.py`'s tree-wide guard already explicitly
+  permits `acquire.py` to call a resource-acquiring verb (T35), but this
+  skeleton makes no such call at all yet - `test_no_resource_acquiring_
+  verbs_used_as_actions`, `test_only_acquire_py_may_call_resource_acquiring_
+  verbs`, and `test_no_real_contact_address_anywhere_in_the_tree` all pass
+  unchanged.
+- `python -m pytest -q`: 511 passed, 4 skipped (pre-existing, unrelated),
+  11.37s, fully offline, no hangs.
+
+READY_FOR_VERIFICATION: T36
