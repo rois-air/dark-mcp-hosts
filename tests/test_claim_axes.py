@@ -174,6 +174,16 @@ def test_resolving_platform_not_found_body_is_vacant_not_live():
     assert classified["occupied1.example:443"]["vacancy"] == claim_axes.OCCUPIED
 
 
+# --- RV25: every ladder tier has its own single-source-of-truth prose -----
+
+def test_every_vacancy_state_has_ladder_prose():
+    assert set(claim_axes.VACANCY_PROSE) == set(claim_axes.VACANCY_STATES)
+
+
+def test_every_claim_tier_has_ladder_prose():
+    assert set(claim_axes.CLAIM_TIER_PROSE) == set(claim_axes.CLAIMABILITY_TIERS)
+
+
 def test_claim_tenant_slot_flip_changes_every_row_on_that_platform():
     before = {r["target_id"]: r["claimability"]
               for r in claim_axes.classify_rows(ROWS, PLATFORMS_DB)

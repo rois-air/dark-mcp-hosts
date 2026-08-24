@@ -33,6 +33,28 @@ VACANCY_STATES = (
     VACANT_PLATFORM_NOT_FOUND, OCCUPIED, UNKNOWN,
 )
 
+# RV25: the one-sentence definition of each vacancy state, read by the
+# claimable-endpoints page's ladder so it can never describe a tier
+# differently from the branches in vacancy_state() below that assign it.
+VACANCY_PROSE = {
+    VACANT_NAME_ABSENT:
+        "the name itself doesn't resolve (NO_DNS) - there is no DNS record pointing anywhere",
+    VACANT_DANGLING_RESOURCE:
+        "the name resolves to a CNAME whose target no longer answers (DANGLING_CNAME) - "
+        "the resource behind the name is gone, not the name itself",
+    VACANT_DEAD_RECORD:
+        "the name still resolves but nothing behind it accepts a connection "
+        "(DEAD_A_RECORD) - registered and dark",
+    VACANT_PLATFORM_NOT_FOUND:
+        "the name resolves and something answers, but the platform's own not-found body "
+        "confirmed no app is deployed to it - resolving, but nothing is served",
+    OCCUPIED:
+        "a resolving name answered coherently - an MCP handshake, or a body that is not "
+        "the platform's not-found page - so nothing here is vacant",
+    UNKNOWN:
+        "the evidence on this row could not settle vacancy either way",
+}
+
 # The field that PROVES each vacant state - never the same evidence twice,
 # because the two namespaces (DNS vs. an HTTP body) cannot be conflated.
 VACANCY_EVIDENCE_FIELD = {
@@ -160,6 +182,35 @@ CLAIMABILITY_TIERS = (
     CLAIM_DOCUMENTED_FALSE, CLAIM_UNCONFIRMED, CLAIM_NOT_APPLICABLE_OCCUPIED,
     CLAIM_UNKNOWN,
 )
+
+# RV25: the one-sentence definition of each claim mechanism/tier, read by
+# the claimable-endpoints page so its per-mechanism sections can never
+# describe a tier differently from takeover_tier() below, which assigns it.
+CLAIM_TIER_PROSE = {
+    CLAIM_BUY_DOMAIN:
+        "the registrable domain itself is unregistered (RDAP 404) - purchasable outright, "
+        "no platform mechanism involved",
+    CLAIM_CLAIMABLE:
+        "a documented platform mechanism - a claimable tenant slot or custom domain - "
+        "applies, and nothing on this row unsettles it",
+    CLAIM_EXCLUDED_PROVIDER_ID:
+        "the name equals a provider-ASSIGNED identifier - re-registering the same "
+        "resource under a different account yields a different id, so this exact name "
+        "can never be re-claimed",
+    CLAIM_DOCUMENTED_FALSE:
+        "the platform's own claim_tenant_slot/claim_custom_domain fields are both "
+        "documented false - nothing to claim by this mechanism",
+    CLAIM_UNCONFIRMED:
+        "a mechanism might apply, but nothing here confirms it - an undocumented field, "
+        "an inconclusive body, or a dark-name platform match not yet resolved to a "
+        "mechanism",
+    CLAIM_NOT_APPLICABLE_OCCUPIED:
+        "vacancy was never established - a resolving name answered coherently, so there "
+        "is nothing to claim",
+    CLAIM_UNKNOWN:
+        "vacancy could not be settled from this row's own evidence, so no claim question "
+        "can be answered yet",
+}
 
 # Reasons that leave the CLAIM question open even once vacancy is settled -
 # a resolving name whose not-found body confirmed vacancy but whose

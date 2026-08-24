@@ -17,7 +17,7 @@ import threading
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlsplit
 
-from . import chat, decisions, funnel, load, recheck, review, runs, targets
+from . import chat, claimable, decisions, funnel, load, recheck, review, runs, targets
 
 DEFAULT_PORT = 8765
 
@@ -31,6 +31,7 @@ NAV = (
     ("runs", "Runs"),
     ("drill", "Drilldown &amp; chat"),
     ("review", "Review"),
+    ("claimable", "Claimable"),
 )
 
 _STYLE = """
@@ -445,6 +446,7 @@ _ROUTES = {
     "/runs": "runs",
     "/drill": "drill",
     "/review": "review",
+    "/claimable": "claimable",
 }
 
 # D110: every route answers GET/HEAD; only /drill also takes POST (the chat
@@ -586,6 +588,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = review.render_body(
                 self.server.runs_dir, selected=selected, decisions_db_path=self.server.db_path,
             )
+        elif tab == "claimable":
+            body = claimable.render_body(self.server.runs_dir)
         else:
             params = dict(parse_qsl(split.query))
             snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
