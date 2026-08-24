@@ -132,7 +132,9 @@ def test_action_verb_scan_would_fail_if_one_were_added():
 # (module name, {allowed source filenames}) for each bounded outbound primitive.
 _ALLOWED = {
     "httpx.AsyncClient(": {"s2_probe.py", "s4_takeover.py"},
-    "client.get(": {"s2_probe.py", "s4_takeover.py", "rdap.py"},
+    # recheck.py: R10's one reviewer-triggered GET, sync (this console has
+    # no event loop) - deliberately httpx.Client(), not AsyncClient().
+    "client.get(": {"s2_probe.py", "s4_takeover.py", "rdap.py", "recheck.py"},
     "client.post(": {"s2_probe.py"},
     "client.stream(": {"s2_probe.py"},
     # send() is the actual outbound I/O behind the T14 streaming ladder
@@ -225,7 +227,7 @@ def test_tree_scan_would_fail_outside_acquire_py_but_pass_inside_it():
 # both - its two legitimate callers (s5_llm.py, chat.py) already have a
 # named exception, same shape as httpx/dns above.
 _BANNED_IMPORT_MODULES = {
-    "httpx": {"s2_probe.py", "s4_takeover.py", "cli.py"},
+    "httpx": {"s2_probe.py", "s4_takeover.py", "cli.py", "recheck.py"},
     "requests": set(),
     "aiohttp": set(),
     "urllib.request": set(),
@@ -238,7 +240,7 @@ _BANNED_IMPORT_MODULES = {
     "subprocess": {"s5_llm.py", "chat.py"},
 }
 _BANNED_CALL_MODULES = {
-    "httpx": {"s2_probe.py", "s4_takeover.py"},
+    "httpx": {"s2_probe.py", "s4_takeover.py", "recheck.py"},
     "requests": set(),
     "aiohttp": set(),
     "urllib.request": set(),

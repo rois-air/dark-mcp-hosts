@@ -4,9 +4,10 @@ A single stdlib process serving every screen (Funnel / Targets / Runs /
 Drilldown & chat) over the live census.sqlite. Binds 127.0.0.1 ONLY - every
 page is full of real hostnames, so this must never be reachable off-box.
 
-stdlib only: http.server + sqlite3. No other outbound socket is opened here;
-the `claude` subprocess the chat (D15/D16) shells out to is this layer's one
-exception to "no network path", wired up in do_POST (D27).
+stdlib only: http.server + sqlite3. Two outbound exceptions to "no network
+path", both wired up in do_POST: the `claude` subprocess the chat (D15/D16)
+shells out to (D27), and the review console's one reviewer-triggered GET
+per host (R10, analysis/recheck.py) - never issued from a GET handler.
 """
 import html
 import http.server
@@ -16,7 +17,7 @@ import threading
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlsplit
 
-from . import chat, decisions, funnel, load, review, runs, targets
+from . import chat, decisions, funnel, load, recheck, review, runs, targets
 
 DEFAULT_PORT = 8765
 
@@ -580,6 +581,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_error(exc)
 
     def _handle_review_post(self, params):
+        """POST /review carries two distinct actions on one route, told
+        apart by `action` (R07's decision form omits it - "decision" is
+        the default so the existing form and every existing test keep
+        working unchanged): "recheck" (R10) issues the one permitted live
+        GET; anything else saves a decision."""
+        if params.get("action") == "recheck":
+            return self._handle_recheck_post(params)
+        return self._handle_decision_post(params)
+
+    def _handle_recheck_post(self, params):
+        """R10: the console's one outbound action. One host, one GET,
+        through the server's single persistent throttle - never issued
+        while rendering a GET, never batched, never retried on failure."""
+        target_id = params.get("target_id")
+        host = params.get("host")
+        if not target_id or not host:
+            return 400, "a target and a host are required to re-check"
+
+        rows = review.load_verdict_rows(self.server.runs_dir)
+        if not any(r.get("target_id") == target_id and r.get("host") == host for r in rows):
+            return 400, "no verdict row matches this target/host pair"
+
+        checked_at = self.server.now_fn()
+        try:
+            result = recheck.recheck_host(
+                host, decisions.configured_reviewer(),
+                throttle=self.server.recheck_throttle, transport=self.server.recheck_transport,
+            )
+            outcome = {**result, "checked_at": checked_at}
+        except recheck.RecheckError as exc:
+            outcome = {"error": str(exc), "checked_at": checked_at}
+
+        conn = self.server.get_conn()
+        data = banner_data(self.server.db_path, self.server.snapshots_root, conn=conn)
+        body = review.render_body(
+            self.server.runs_dir, selected=(target_id, host), decisions_db_path=self.server.db_path,
+            recheck_outcome=outcome,
+        )
+        page = render_page("review", render_banner(data), body)
+        return 200, page
+
+    def _handle_decision_post(self, params):
         """R07: POST /review saves one decision (or one per row in a
         group), server-side-enforced independent of the form - a crafted
         request bypassing the UI is refused exactly like a click would be.
@@ -760,7 +803,7 @@ class DashboardServer(http.server.ThreadingHTTPServer):
 
 
 def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=None,
-                run_fn=None, runs_dir=None, now_fn=None):
+                run_fn=None, runs_dir=None, now_fn=None, recheck_transport=None):
     """Build (but do not start) the server. Binds 127.0.0.1 ONLY - there is
     no parameter to change the host, on purpose. `run_fn`, if given,
     replaces chat.py's subprocess call - the test seam that lets a test
@@ -770,7 +813,13 @@ def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=
     `watch_dir`, handled in review.discover_run_dirs rather than here.
     `now_fn` (R07), if given, replaces the wall clock a saved decision is
     timestamped with - the test seam that lets a decision-save test assert
-    on a fixed `ts` instead of sleeping on real time."""
+    on a fixed `ts` instead of sleeping on real time. `recheck_transport`
+    (R10), if given, replaces the real httpx transport the review
+    console's one live GET is sent through - an `httpx.MockTransport` in
+    tests, so R10's control never touches a real socket under pytest. The
+    throttle itself (`analysis.recheck.HostRecheckThrottle`) is always
+    real and always one instance for the server's whole life - a fresh
+    throttle per request would defeat the point of it."""
     db_path = db_path or load.DB_PATH
     if not os.path.exists(db_path):
         raise MissingDatabaseError(db_path)
@@ -783,6 +832,8 @@ def make_server(port=DEFAULT_PORT, db_path=None, snapshots_root=None, watch_dir=
     server.runs_dir = runs_dir
     server.run_fn = run_fn
     server.now_fn = now_fn or _default_now
+    server.recheck_transport = recheck_transport
+    server.recheck_throttle = recheck.HostRecheckThrottle()
     return server
 
 

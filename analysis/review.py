@@ -538,7 +538,34 @@ def _decision_bar_html(target_id, host, group_pairs, disabled_reason=None):
     )
 
 
-def _render_evidence_region(rows, selected, decisions_db_path=None):
+def _recheck_control_html(target_id, host, outcome=None):
+    """R10: the console's one permitted outbound action - a single form
+    whose one submit button issues exactly one live GET to `host`,
+    server-side (`server._handle_recheck_post`), never on render. Labelled
+    as live AT THE CONTROL, before it is pressed - not after. `outcome`,
+    when given, is the ephemeral result of the POST that produced this
+    render (never persisted - a re-check is a look, not a decision)."""
+    outcome_html = ""
+    if outcome is not None:
+        if outcome.get("error"):
+            outcome_html = f'<p class="caveat"><b>Live re-check failed:</b> {_e(outcome["error"])}</p>'
+        else:
+            outcome_html = (
+                f'<p class="caveat"><b>Live re-check</b> at {_e(outcome["checked_at"])}: GET '
+                f'{_e(outcome["url"])} returned HTTP {_e(outcome["status_code"])}.</p>'
+            )
+    return (
+        '<div class="recheck"><form method="post" action="/review">'
+        f'<input type="hidden" name="target_id" value="{_e(target_id)}">'
+        f'<input type="hidden" name="host" value="{_e(host)}">'
+        '<input type="hidden" name="action" value="recheck">'
+        '<button class="btn" type="submit">Issue one live GET to this host now</button>'
+        "</form>"
+        f"{outcome_html}</div>"
+    )
+
+
+def _render_evidence_region(rows, selected, decisions_db_path=None, recheck_outcome=None):
     """The mockup's right-hand `Evidence` region: a placeholder until a row
     is selected, and the six-stage panel (`render_target_panel`) plus the
     decision deck (R07) once one is. `selected` is a (target_id, host)
@@ -585,8 +612,10 @@ def _render_evidence_region(rows, selected, decisions_db_path=None):
 
             existing = decisions.read_decision(target_id, host, db_path=decisions_db_path)
             group_pairs = group_members(rows, target_id, host)
-            deck_html = _recorded_decision_html(existing) + _decision_bar_html(
-                target_id, host, group_pairs, disabled_reason=decision_disabled_reason,
+            deck_html = (
+                _recheck_control_html(target_id, host, recheck_outcome)
+                + _recorded_decision_html(existing)
+                + _decision_bar_html(target_id, host, group_pairs, disabled_reason=decision_disabled_reason)
             )
     return (
         '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
@@ -595,12 +624,14 @@ def _render_evidence_region(rows, selected, decisions_db_path=None):
     )
 
 
-def render_body(runs_dir, selected=None, decisions_db_path=None):
+def render_body(runs_dir, selected=None, decisions_db_path=None, recheck_outcome=None):
     """The /review page body: the mockup's two-column `.cols` layout - a
     collapsible queue region on the left, an evidence panel on the right
     that renders `render_target_panel` plus the decision deck (R07) for
     `selected` (a (target_id, host) pair) once a row is picked, and a
-    placeholder before that.
+    placeholder before that. `recheck_outcome` (R10) is the ephemeral
+    result of a live re-check POST that produced this render, shown once
+    and never persisted - the next GET of this same target renders none.
     """
     rows = load_verdict_rows(runs_dir)
     if not rows:
@@ -650,7 +681,7 @@ def render_body(runs_dir, selected=None, decisions_db_path=None):
         )
     )
 
-    evidence_html = _render_evidence_region(rows, selected, decisions_db_path)
+    evidence_html = _render_evidence_region(rows, selected, decisions_db_path, recheck_outcome)
 
     return (
         '<div class="cols">'
