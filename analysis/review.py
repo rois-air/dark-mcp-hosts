@@ -27,9 +27,9 @@ import json
 import os
 from urllib.parse import urlencode
 
+from darkhosts.capture_selection import mcp_seen as _mcp_seen, select_capture as _select_capture
 from darkhosts.config import BODY_SNIPPET_MAX as _BODY_SNIPPET_MAX
 from darkhosts.platforms import PLATFORMS as _DEFAULT_PLATFORMS
-from darkhosts.stages.s4_takeover import mcp_seen as _mcp_seen, select_capture as _select_capture
 
 from . import decisions, pipeline_reader
 
@@ -669,8 +669,9 @@ def render_body(runs_dir, selected=None, decisions_db_path=None):
 # Two of stage 4's inputs are never written to 04_verdicts.json: which
 # capture the judge would point a human at, and whether ANY capture for this
 # host ever showed an MCP handshake (a single true there outranks a platform
-# fingerprint outright). Both are IMPORTED from stage 4 itself
-# (darkhosts.stages.s4_takeover.select_capture / mcp_seen) rather than
+# fingerprint outright). Both are IMPORTED from stage 4's own rule
+# (darkhosts.capture_selection.select_capture / mcp_seen, re-exported as
+# darkhosts.stages.s4_takeover.select_capture / mcp_seen) rather than
 # re-implemented here, so the console's pick can never drift from the rule
 # stage 4's own confirmation lane (always a GET to a host's root path) is
 # faithful to. The judge's actual if/elif branch is NOT re-derivable from
