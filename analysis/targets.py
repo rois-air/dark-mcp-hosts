@@ -197,7 +197,72 @@ def ip_keyed_summary(conn):
 FILTER_KEYS = (
     "mcp_confidence", "mcp_state", "last_seen_live", "last_seen_source",
     "takeover", "arm", "snapshot", "domain_class", "paas_zone",
-    "kind", "host", "dark_reach",
+    "kind", "host", "dark_reach", "review",
+)
+
+# RV23: `verdict_review` collapses to three states a reader needs to tell
+# apart - the judge deferred (1), the judge answered (0), and no verdict was
+# ever in scope for this row (NULL, e.g. a live host or an IP-keyed target).
+# Named rather than a raw boolean+NULL so "answered" and "out_of_scope" (both
+# NULL-adjacent in the raw column) can never be conflated - that conflation
+# is exactly what this story exists to prevent.
+_REVIEW_STATE_CASE = """CASE
+    WHEN verdict_review = 1 THEN 'deferred'
+    WHEN verdict_review = 0 THEN 'answered'
+    ELSE 'out_of_scope'
+END"""
+
+_REVIEW_STATE_ORDER = ("deferred", "answered", "out_of_scope")
+
+_REVIEW_LABELS = {
+    "deferred": "deferred - the judge refused to guess",
+    "answered": "answered - the judge reached a verdict",
+    "out_of_scope": "out of scope - no verdict was ever in scope",
+}
+
+# Same shape as `_FILTER_UNION_SOURCE` above - both host-grain halves, cheap
+# (a single column, no CASE re-evaluation over the takeover_code computation)
+# and visible to a value that occurs only among IP-keyed rows.
+_REVIEW_FILTER_UNION_SOURCE = (
+    "(SELECT verdict_review FROM inventory_host_derived "
+    "UNION ALL SELECT verdict_review FROM inventory_ip_host_derived)"
+)
+
+
+def _review_state_values(conn):
+    """RV03: the axis's own DB-driven distinct values (like arm/snapshot),
+    not a hardcoded 3-tuple - a census where every row is out_of_scope (no
+    stage-4 verdict has landed at all) must suppress this control, the same
+    rule `_apply_axis_suppression` already enforces for arm/snapshot."""
+    rows = conn.execute(
+        f"SELECT DISTINCT {_REVIEW_STATE_CASE} FROM {_REVIEW_FILTER_UNION_SOURCE}"
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def _ordered_review_options(values):
+    present = set(values)
+    return [(v, _REVIEW_LABELS[v]) for v in _REVIEW_STATE_ORDER if v in present]
+
+
+_REVIEW_DEFERRAL_NOTE = (
+    '<p class="null">Deferred means stage 4 had no basis to judge: the A '
+    "record is dead, no provider fingerprint matched, and RDAP could not say "
+    "whether the domain is still registered - so it declined to guess rather "
+    "than produce a false verdict.</p>"
+)
+
+# RV23 requirement: reconcile with review.py's own queue, or say why not.
+# review.py reads runs/ - the LIVE pipeline's own run directories, which can
+# be mid-write and are a different vintage from the frozen, checksummed
+# snapshots this page loads - so the two counts are never lined up here, and
+# that is stated rather than left for a reader to discover as a silent
+# mismatch.
+_REVIEW_RECONCILIATION_NOTE = (
+    '<p class="null">This count is over the loaded census snapshots, not '
+    "over runs/ - the live pipeline's own run directories, which review.py's "
+    "queues read directly and can be mid-write. The two are different "
+    "vintages and are not reconciled here.</p>"
 )
 
 # D92: the ONLY way to select the exact rows `_dark_reachability_caveat`
@@ -329,6 +394,14 @@ def _apply_filters(filters, now):
     dark_reach = filters.get("dark_reach")
     if dark_reach == "hidden":
         where.append(_HIDDEN_DARK_WHERE)
+
+    review = filters.get("review")
+    if review == "deferred":
+        where.append("verdict_review = 1")
+    elif review == "answered":
+        where.append("verdict_review = 0")
+    elif review == "out_of_scope":
+        where.append("verdict_review IS NULL")
 
     last_seen_live = filters.get("last_seen_live")
     if last_seen_live == "never":
@@ -479,7 +552,7 @@ def takeover_cell(takeover_code):
     return TAKEOVER_LABELS[takeover_code]
 
 
-def takeover_cell_html(takeover_code, takeover_port=None, port=None):
+def takeover_cell_html(takeover_code, takeover_port=None, port=None, verdict_review=None):
     """D42: the mockup's own targets table pills exactly ONE of the five
     takeover states - `takeoverable` (red, the actionable one) - and the
     `kind=ip` fragment inside the n/a cell (grey); the other three states
@@ -492,7 +565,14 @@ def takeover_cell_html(takeover_code, takeover_port=None, port=None):
     codes above) can say WHICH port it came from when that differs from the
     port the rest of the row (mcp_confidence/mcp_state) represents - the
     row's takeover verdict is a per-host maximum, not necessarily read off
-    the same port as its state, and a reader must be able to tell."""
+    the same port as its state, and a reader must be able to tell.
+
+    RV23: stage 4 sets `takeoverable=False` on a row it deferred exactly as
+    it does on a row it genuinely judged not-takeoverable (`_REVIEW_VERDICT`),
+    so both land in the `not_takeoverable` branch above and were, before this,
+    visually identical. `verdict_review` breaks that tie on the row itself -
+    not only in the filter - so "judged, not takeoverable" never silently
+    stands in for "stage 4 had no basis to judge at all"."""
     port_note = (
         f' <span class="n">(port {takeover_port})</span>'
         if takeover_port is not None and takeover_port != port else ""
@@ -502,7 +582,10 @@ def takeover_cell_html(takeover_code, takeover_port=None, port=None):
     if takeover_code == "ip_na":
         return '<td class="gloss">n/a — <span class="pill m">kind=ip</span></td>'
     if takeover_code == "not_takeoverable":
-        return f'<td class="gloss">{_e(TAKEOVER_LABELS[takeover_code])}{port_note}</td>'
+        review_note = (
+            ' <span class="pill m">deferred</span>' if verdict_review == 1 else ""
+        )
+        return f'<td class="gloss">{_e(TAKEOVER_LABELS[takeover_code])}{port_note}{review_note}</td>'
     return f'<td class="gloss">{_e(TAKEOVER_LABELS[takeover_code])}</td>'
 
 
@@ -1014,6 +1097,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     arm_values = _distinct(conn, "arm", source=_FILTER_UNION_SOURCE)
     snapshot_values = _distinct(conn, "snapshot", source=_FILTER_UNION_SOURCE)
+    review_values = _review_state_values(conn)
     # D32: was `SELECT DISTINCT domain_class FROM ({_select_sql()})` - 9.7s of
     # a 9.81s render, re-evaluating the classify.domain_class CASE per row to
     # rediscover five values that are statically fixed. classify.DOMAIN_CLASSES
@@ -1054,6 +1138,11 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     filters["dark_reach"], dark_reach_note = _validate_choice(
         filters["dark_reach"], tuple(v for v, _ in _DARK_REACH_OPTIONS),
         "dark reachability value", "all rows")
+    # RV23: same RV03 data-driven suppression as arm/snapshot - a census
+    # where stage 4 has never judged a single row (every value out_of_scope)
+    # cannot narrow anything on this axis.
+    review_renders, review_note = _apply_axis_suppression(
+        filters, "review", review_values, "review state", "all rows")
 
     rows, total = query_targets(conn, filters, page=page, page_size=page_size, now=resolved_now)
     port_total = probe_target_total(conn, filters, resolved_now)
@@ -1094,6 +1183,9 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         # can't be typed wrong.
         _select_field("paas_zone", _opt_pairs(sorted(classify.PAAS_ZONES)), filters["paas_zone"], "Zone"),
         _select_field("dark_reach", _DARK_REACH_OPTIONS, filters["dark_reach"], "Dark reachability"),
+        # RV23: rendered only when stage 4 has judged at least one row on
+        # this census (>=2 distinct states, RV03) - see _review_state_values.
+        _select_field("review", _ordered_review_options(review_values), filters["review"], "Review") if review_renders else "",
         f'<label>Host contains<input name="host" value="{_e(filters["host"])}" placeholder="e.g. herenow"></label>',
         '<label>Rows per page<input type="number" name="page_size" '
         f'min="{MIN_PAGE_SIZE}" max="{MAX_PAGE_SIZE}" value="{page_size}"></label>',
@@ -1141,7 +1233,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             f'<td>{confidence_cell}</td><td>{mcp_state_cell}</td><td>{probe_result_cell}</td>'
             f'<td{last_seen_cls}>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'
             f'<td>{_e(row["last_seen_source"]) or "—"}</td>'
-            f'{takeover_cell_html(row["takeover_code"], row["takeover_port"], row["port"])}'
+            f'{takeover_cell_html(row["takeover_code"], row["takeover_port"], row["port"], row["verdict_review"])}'
             f'<td>{_e(_bare_date(row["checked_at"])) or "—"}</td>'
             f'<td>{_e(row["arm"])}</td></tr>'
         )
@@ -1219,9 +1311,12 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         page_note, size_note, zone_note, host_note,
         mcp_confidence_note, mcp_state_note, last_seen_source_note, takeover_note,
         arm_note, snapshot_note, domain_class_note, kind_note,
-        last_seen_live_note, dark_reach_note, expand_note,
+        last_seen_live_note, dark_reach_note, expand_note, review_note,
     ) if n]
     page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
+    review_notes_html = (
+        _REVIEW_DEFERRAL_NOTE + _REVIEW_RECONCILIATION_NOTE if review_renders else ""
+    )
 
     if rows:
         showing_start = (page - 1) * page_size + 1
@@ -1314,6 +1409,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         '<section id="targets"><h2>Every probed target '
         '<span class="n">host grain · expand a row for its ports</span></h2>'
         f"{form_html}"
+        f"{review_notes_html}"
         f"{page_note_html}"
         f"{pager_html}"
         f"{table_html}"

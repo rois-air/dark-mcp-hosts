@@ -1082,6 +1082,15 @@ def _direct_ip_survivor_count(conn, key, value, now):
         # that by construction, so this excludes every IP row unconditionally,
         # the same way domain_class/paas_zone already do.
         return 0
+    if key == "review":
+        # RV23: stage 4 never judges an IP-keyed row (it has no domain to
+        # take over), so verdict_review is NULL on every IP row - out_of_scope
+        # includes all of them, deferred/answered exclude all of them.
+        column = {"deferred": "verdict_review = 1", "answered": "verdict_review = 0",
+                  "out_of_scope": "verdict_review IS NULL"}[value]
+        return conn.execute(
+            f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {column}"
+        ).fetchone()[0]
     return conn.execute(
         f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} = ?", (value,)
     ).fetchone()[0]
@@ -1111,6 +1120,7 @@ def test_ip_caveat_clause_flips_with_actual_survival_on_every_select_axis(combin
         "arm": ("registry", "censys+censys_web+registry+shodan"),
         "snapshot": ("analysis_snapshot_d06_registry", "analysis_snapshot_d09"),
         "dark_reach": tuple(v for v, _ in targets._DARK_REACH_OPTIONS),
+        "review": targets._REVIEW_STATE_ORDER,
     }
     assert set(axis_values) == set(targets.FILTER_KEYS) - {"host"}, (
         "this test must drive every select axis, not a subset"
@@ -1520,6 +1530,13 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
     for dark_reach_value, _label in targets._DARK_REACH_OPTIONS:
         ground_truth[("dark_reach", dark_reach_value)] = _ground_truth_orphans_hidden(
             check_conn, {"dark_reach": dark_reach_value}
+        )
+    # RV23: the 13th select axis - review is a CASE over verdict_review, not
+    # a plain column equality, so it's driven the same way `takeover` is
+    # above rather than folded into the plain-equality loop.
+    for review_value in targets._REVIEW_STATE_ORDER:
+        ground_truth[("review", review_value)] = _ground_truth_orphans_hidden(
+            check_conn, {"review": review_value}
         )
     check_conn.close()
 
@@ -2095,3 +2112,151 @@ def test_targets_route_survives_a_non_numeric_page_end_to_end(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- RV23: the review filter axis ------------------------------------------
+#
+# The committed D09 fixture already carries exactly the three review states
+# this story needs, with no new fixture required: dead1.example carries a
+# real stage-4 verdict (takeoverable=False) with review=True (deferred);
+# dark1.example/dark2.example each carry review=False (answered); the other
+# five host rows (multi/gated/stale/listed.example, the 203.0.113.9 IP row)
+# were never sent to stage 4 at all (verdict_review IS NULL, out_of_scope).
+# 1 + 2 + 5 = 8, the fixture's own total host-grain row count.
+
+def test_review_deferred_selects_exactly_the_verdict_review_one_row(conn):
+    rows, total = targets.query_targets(conn, {"review": "deferred"}, now=NOW)
+    assert total == 1
+    assert _hosts(rows) == ["dead1.example"]
+    # Reconciled directly against the raw column, not just against the
+    # derived CASE this story adds.
+    direct = conn.execute(
+        "SELECT count(*) FROM ("
+        "SELECT verdict_review FROM inventory_host_derived "
+        "UNION ALL SELECT verdict_review FROM inventory_ip_host_derived"
+        ") WHERE verdict_review = 1"
+    ).fetchone()[0]
+    assert total == direct
+
+
+def test_review_answered_excludes_null_verdict_review_rows(conn):
+    # AC2's own failure mode: conflating "answered" with "never asked" is
+    # exactly what a two-state boolean would have done.
+    rows, total = targets.query_targets(conn, {"review": "answered"}, now=NOW)
+    assert total == 2
+    assert _hosts(rows) == ["dark1.example", "dark2.example"]
+    assert all(r["verdict_review"] == 0 for r in rows)
+    assert not any(r["verdict_review"] is None for r in rows)
+
+
+def test_review_out_of_scope_is_every_row_with_no_stage4_verdict_at_all(conn):
+    rows, total = targets.query_targets(conn, {"review": "out_of_scope"}, now=NOW)
+    assert all(r["verdict_review"] is None for r in rows)
+    # The three states partition the table exactly.
+    deferred_total = targets.query_targets(conn, {"review": "deferred"}, now=NOW)[1]
+    answered_total = targets.query_targets(conn, {"review": "answered"}, now=NOW)[1]
+    unfiltered_total = targets.query_targets(conn, {}, now=NOW)[1]
+    assert deferred_total + answered_total + total == unfiltered_total == 8
+
+
+def test_review_unselected_is_unconstrained(conn):
+    assert targets.query_targets(conn, {"review": ""}, now=NOW)[1] == \
+        targets.query_targets(conn, {}, now=NOW)[1]
+
+
+def test_review_unrecognised_value_is_dropped_and_named_like_every_other_axis(conn):
+    unfiltered_total = targets.query_targets(conn, {}, now=NOW)[1]
+    body = targets.render_body(conn, "review=bogus", now=NOW)
+    unescaped = html.unescape(body)
+    assert "'bogus'" in unescaped
+    assert "review state" in unescaped
+    assert f"{unfiltered_total} host row" in unescaped
+    # Not carried into a link a reader would re-follow.
+    assert "review=bogus" not in body
+
+
+def test_review_control_is_absent_when_the_fixture_has_only_one_state(tmp_path):
+    # analysis_snapshot_d06_web ships an empty 04_verdicts.json - every row's
+    # verdict_review is NULL, so only 'out_of_scope' is a realised state and
+    # RV03 says the control must not render at all.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_WEB, db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        assert targets._review_state_values(conn2) == ["out_of_scope"]
+        body = targets.render_body(conn2, "", now=NOW)
+        assert 'name="review"' not in body
+    finally:
+        conn2.close()
+
+
+def test_review_stale_bookmarked_value_is_dropped_and_named_when_axis_suppressed(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE_WEB, db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        unfiltered_total = targets.query_targets(conn2, {}, now=NOW)[1]
+        body = targets.render_body(conn2, "review=deferred", now=NOW)
+        unescaped = html.unescape(body)
+        assert "review" in unescaped
+        assert "dropped" in unescaped
+        assert f"{unfiltered_total} host row" in unescaped
+        assert "review=deferred" not in body
+    finally:
+        conn2.close()
+
+
+def test_review_deferred_row_carries_a_deferred_badge_the_takeover_cell_alone_cannot_show(conn):
+    # Before this story dead1.example (deferred) and dark2.example (a real
+    # not-takeoverable verdict) were BOTH "judged, not takeoverable" - visually
+    # identical, because stage 4 sets takeoverable=False on a deferral too.
+    body = targets.render_body(conn, "", now=NOW)
+    dead_idx = body.find("dead1.example")
+    dead_row = body[dead_idx:body.find("</tr>", dead_idx)]
+    assert "deferred" in dead_row
+    dark2_idx = body.find("dark2.example")
+    dark2_row = body[dark2_idx:body.find("</tr>", dark2_idx)]
+    assert "deferred" not in dark2_row
+
+
+def test_takeover_cell_html_appends_a_deferred_pill_only_when_verdict_review_is_one():
+    assert "deferred" not in targets.takeover_cell_html("not_takeoverable", verdict_review=0)
+    assert "deferred" not in targets.takeover_cell_html("not_takeoverable", verdict_review=None)
+    assert "deferred" in targets.takeover_cell_html("not_takeoverable", verdict_review=1)
+    # Never on a state other than not_takeoverable - takeoverable=False is
+    # what review=True is paired with, so the badge has nowhere else to sit.
+    assert "deferred" not in targets.takeover_cell_html("takeoverable", verdict_review=1)
+
+
+def test_review_deferral_note_explains_the_term_in_stage4s_own_language(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    assert "dead" in body.lower() and "a record" in body.lower()
+    assert "provider fingerprint" in body
+    assert "rdap" in body.lower()
+
+
+def test_review_reconciliation_note_names_why_runs_and_the_census_may_differ(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    assert "runs/" in body
+    assert "review.py" in body
+    assert "vintage" in body.lower()
+
+
+def test_review_axis_reuses_the_same_apply_filters_clause_for_the_whole_union():
+    # Direct unit coverage of _apply_filters' review branch, independent of
+    # any fixture - proves all three named states compile to a distinct,
+    # correctly-scoped clause.
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE t (verdict_review INTEGER)")
+    db.executemany("INSERT INTO t VALUES (?)", [(1,), (0,), (None,)])
+    db.commit()
+    for value, expected in (("deferred", 1), ("answered", 1), ("out_of_scope", 1)):
+        where_sql, params = targets._apply_filters({"review": value}, NOW)
+        count = db.execute(f"SELECT count(*) FROM t{where_sql}", params).fetchone()[0]
+        assert count == expected, value
+    where_sql, params = targets._apply_filters({"review": ""}, NOW)
+    assert db.execute(f"SELECT count(*) FROM t{where_sql}", params).fetchone()[0] == 3
