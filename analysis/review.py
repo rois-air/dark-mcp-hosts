@@ -460,13 +460,15 @@ def _render_group_html(group):
     )
 
 
-def _render_queue_region(title, rows, groups, question):
+def _render_queue_region(title, rows, groups, question, count_html=None):
     if not rows:
         groups_html = '<p class="null">Nothing in this queue right now.</p>'
     else:
         groups_html = "".join(_render_group_html(g) for g in groups)
+    if count_html is None:
+        count_html = f"{len(rows)} rows in {len(groups)} groups"
     return (
-        f'<h3>{_e(title)} · {len(rows)} rows in {len(groups)} groups</h3>'
+        f'<h3>{_e(title)} · {count_html}</h3>'
         f'<p class="foot">{question}</p>'
         f"{groups_html}"
     )
@@ -695,10 +697,15 @@ def render_body(runs_dir, selected=None, decisions_db_path=None, recheck_outcome
             "Verify queue", verify_rows, verify_groups,
             "Grouped by the judge's route. Smallest first — a 1-row group is a "
             "30-second answer and must not sit under a 533-row one.",
+            count_html=f"{len(verify_rows)} host-grain rows in {len(verify_groups)} groups",
         )
         + _render_queue_region(
             "Resolve queue", resolve_rows, resolve_groups,
             "Questions the judge deliberately refused to guess at, grouped the same way.",
+            count_html=(
+                f"{len(resolve_host_rows)} host-grain &middot; "
+                f"{len(resolve_target_rows)} target-grain rows in {len(resolve_groups)} groups"
+            ),
         )
     )
 
@@ -708,7 +715,9 @@ def render_body(runs_dir, selected=None, decisions_db_path=None, recheck_outcome
         '<div class="cols">'
         '<details class="region queue" open>'
         '<summary class="rh"><span class="t">Queue</span>'
-        f'<span class="c">{len(verify_rows)} verify · {len(resolve_rows)} resolve</span></summary>'
+        f'<span class="c">{len(verify_rows)} host-grain verify &middot; '
+        f'{len(resolve_host_rows)} host-grain resolve &middot; '
+        f'{len(resolve_target_rows)} target-grain resolve</span></summary>'
         f'<div class="rb">{totals_html}{contradictions_caveat}{queue_html}</div>'
         "</details>"
         f"{evidence_html}"

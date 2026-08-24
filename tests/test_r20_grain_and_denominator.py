@@ -62,13 +62,19 @@ def test_resolve_counter_names_both_numbers_and_both_grains(tmp_path):
     assert re.search(r'<span class="n">2</span>\s*host-grain resolve rows', body)
     assert re.search(r'<span class="n">5</span>\s*target-grain resolve rows', body)
 
-    # Negative case: no single combined total (7) rendered as "N resolve rows".
-    assert not re.search(r'<span class="n">7</span>\s*resolve rows', body)
+    # Negative case: no single combined total (7) rendered as "N resolve rows"
+    # anywhere on the page - not just inside the qtabs block. The Resolve
+    # queue's own <h3> and the collapsed queue-region summary badge render
+    # the identical count and must not silently re-sum it.
+    assert not re.search(r"\b7\s*resolve\b", body)
+    assert "7 rows in" not in body
     # Negative case: "rows" alone is not the only grain word present - it must
     # be accompanied by "host-grain" / "target-grain" wherever a resolve
     # total is rendered.
     for m in re.finditer(r'<span class="n">\d+</span>\s*([a-z -]*resolve rows)', body):
         assert "grain" in m.group(1), m.group(1)
+    assert re.search(r"2 host-grain[^0-9]*5 target-grain rows in \d+ groups", body)
+    assert re.search(r"0 host-grain verify.*2 host-grain resolve.*5 target-grain resolve", body)
 
 
 # --- AC2: all three top-level counters carry a grain word ------------------

@@ -209,8 +209,8 @@ def test_collapsed_queue_totals_are_in_the_always_visible_summary_no_script(tmp_
     # collapse hides `.rb`, never the summary - so both totals appearing
     # here is exactly "still legible when collapsed".
     text = _text_content(summary)
-    assert re.search(r"(?<!\d)1\s*verify", text), text
-    assert re.search(r"(?<!\d)1\s*resolve", text), text
+    assert re.search(r"(?<!\d)1[\w -]*verify", text), text
+    assert re.search(r"(?<!\d)1[\w -]*resolve", text), text
 
 
 # --- AC4 / AC5: the stylesheet itself, read off a real running server -----
