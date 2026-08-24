@@ -714,7 +714,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         host = params.get("host")
         verdict = params.get("decision")
         reason = params.get("reason") or ""
-        scope = params.get("scope") or "single"
+        scope = params.get("scope")
 
         if not target_id or verdict not in decisions.VALID_VERDICTS:
             return 400, "a target and one of confirmed/rejected/unknown are required"
@@ -733,7 +733,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not any(r.get("target_id") == target_id and r.get("host") == host for r in rows):
             return 400, "no verdict row matches this target/host pair"
 
-        pairs = review.group_members(rows, target_id, host) if scope == "group" else [(target_id, host)]
+        # R24: a group's members, computed BEFORE the scope default is
+        # applied. A row that is its own single-member group has no scope
+        # ambiguity to resolve, so an omitted scope still means "single" for
+        # it; a row belonging to a real group of more than one must not
+        # silently inherit that same default - that silent default was
+        # exactly F14's bug, since it stood in for the one choice ("just
+        # this row" vs "the whole group") the spec says must never be made
+        # for the reviewer.
+        group_pairs = review.group_members(rows, target_id, host)
+        if scope not in ("single", "group"):
+            if len(group_pairs) > 1:
+                return 400, "this row belongs to a group of more than one - a scope (single or group) is required"
+            scope = "single"
+
+        pairs = group_pairs if scope == "group" else [(target_id, host)]
 
         reviewer = decisions.configured_reviewer()
         ts = self.server.now_fn()

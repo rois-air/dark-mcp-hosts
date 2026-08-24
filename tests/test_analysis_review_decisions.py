@@ -192,10 +192,11 @@ def test_group_decision_writes_one_row_per_member_and_supersede_is_isolated(tmp_
             assert row["reason"] == "whole Netlify batch checked"
             assert row["verdict"] == "confirmed"
 
-        # Supersede just g2 - g1 and g3 must be untouched.
+        # Supersede just g2 - g1 and g3 must be untouched. g2 is still a
+        # member of a 3-row group (R24), so an explicit scope is required.
         status, _body = _post(srv, "/review", {
             "target_id": "g2.example:443", "host": "g2.example", "decision": "rejected",
-            "reason": "false positive on closer look",
+            "reason": "false positive on closer look", "scope": "single",
         })
         assert status == 200
 

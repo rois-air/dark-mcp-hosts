@@ -506,8 +506,17 @@ def _decision_bar_html(target_id, host, group_pairs, disabled_reason=None):
     only correct action is a code fix, not a human's guess."""
     host_input = f'<input type="hidden" name="host" value="{_e(host)}">' if host is not None else ""
     disabled_attr = " disabled" if disabled_reason else ""
+    # R24: `required` on every radio in the group makes the browser refuse
+    # a submit with none checked - a native constraint, not a replacement
+    # for the server-side `decisions.VALID_VERDICTS` check. The reason
+    # field's own mandatory-on-reject rule stays server-side only
+    # (decisions.write_decision) since it depends on which decision is
+    # picked; the onchange keeps the browser's own validation UI honest
+    # about that same rule rather than leaving it silently unenforced.
     decision_html = "".join(
-        f'<label><input type="radio" name="decision" value="{v}"{disabled_attr}> {_e(_DECISION_LABELS[v])}</label>'
+        f'<label><input type="radio" name="decision" value="{v}"{disabled_attr} required '
+        f"onchange=\"document.getElementById('reason-field').required = (this.value === 'rejected')\">"
+        f" {_e(_DECISION_LABELS[v])}</label>"
         for v in _DECISION_VERDICTS
     )
     scope_html = ""
@@ -531,8 +540,8 @@ def _decision_bar_html(target_id, host, group_pairs, disabled_reason=None):
         f"{unavailable_html}"
         f'<div class="opts">{decision_html}</div>'
         f"{scope_html}"
-        f'<textarea name="reason"{disabled_attr} placeholder="Reason. Mandatory on reject &mdash; this text is '
-        'what becomes a platforms.json fix or a code change."></textarea>'
+        f'<textarea id="reason-field" name="reason"{disabled_attr} placeholder="Reason. Mandatory on reject '
+        '&mdash; this text is what becomes a platforms.json fix or a code change."></textarea>'
         f'<div class="foot">recorded as <b>{_CONFIGURED_CONTACT_PHRASE}</b> &middot; keyed on '
         "<code>(target_id, host)</code> &middot; survives a re-run</div>"
         f'<button class="btn save" type="submit"{disabled_attr}>Save decision</button>'
