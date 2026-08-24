@@ -1249,6 +1249,100 @@ def test_no_colour_token_is_declared_only_inside_a_media_or_theme_block(tmp_path
         srv.server_close()
 
 
+# RV02 - dashboard-review.md: base font too small, page too narrow, and
+# un-classed <a> elements fall back to the browser-default blue, which fails
+# contrast in both themes. All three checked against the RENDERED bytes.
+
+def _token_value(css_text, name):
+    m = re.search(r"--" + re.escape(name) + r"\s*:\s*(#[0-9a-fA-F]{3,6})", css_text)
+    assert m, f"token --{name} not found"
+    return m.group(1)
+
+
+def _relative_luminance(hexcolor):
+    hexcolor = hexcolor.lstrip("#")
+    if len(hexcolor) == 3:
+        hexcolor = "".join(c * 2 for c in hexcolor)
+    r, g, b = (int(hexcolor[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+    def lin(c):
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def _contrast_ratio(hex_a, hex_b):
+    la, lb = _relative_luminance(hex_a), _relative_luminance(hex_b)
+    lighter, darker = max(la, lb), min(la, lb)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_global_anchor_rule_colours_every_link_in_both_themes(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/")
+        css = _style_block(body)
+        assert re.search(r"(?<![.\w])a\s*\{[^}]*color\s*:\s*var\(--accent\)", css), (
+            "no global `a{color:var(--accent)}` rule - an un-classed anchor "
+            "would fall back to the browser default"
+        )
+        # the existing per-context anchor rules must still be there too.
+        assert ".followups a{" in css
+        assert ".pager a{" in css
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_link_contrast_clears_wcag_aa_in_both_themes(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/")
+        css = _style_block(body)
+
+        light_start = css.index(":root{")
+        light_end = css.index("}", light_start)
+        light_block = css[light_start:light_end]
+        light_ratio = _contrast_ratio(
+            _token_value(light_block, "accent"), _token_value(light_block, "bg")
+        )
+
+        dark_marker = css.index(':root[data-theme="dark"]')
+        dark_start = css.index("{", dark_marker)
+        dark_end = css.index("}", dark_start)
+        dark_block = css[dark_start:dark_end]
+        dark_ratio = _contrast_ratio(
+            _token_value(dark_block, "accent"), _token_value(dark_block, "bg")
+        )
+
+        assert light_ratio >= 4.5, light_ratio
+        assert dark_ratio >= 4.5, dark_ratio
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_base_font_is_16px_and_prose_keeps_its_ch_measure(tmp_path):
+    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    srv = _running_server(db_path)
+    try:
+        _, body = _get(srv, "/")
+        css = _style_block(body)
+
+        body_start = css.index("body{")
+        body_end = css.index("}", body_start)
+        assert re.search(r"font\s*:\s*16px/", css[body_start:body_end])
+
+        assert re.search(r"\.wrap\{max-width:\d+px", css)
+        assert re.search(r"\.card \.means\{[^}]*max-width:74ch", css)
+        assert re.search(r"\.narr\{[^}]*max-width:74ch", css)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # D27 - the chat did not run: no POST handler, a form with no method, a
 # permanently empty log. These tests drive a real POST against a real
 # route, with an injected fake LLM - never the real `claude` binary.
