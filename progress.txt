@@ -4322,3 +4322,111 @@ test_detection_only.py (14/14) confirms VercelClient's acquiring calls
 (create_project/attach_domain/delete_project) live only in acquire.py; no
 scratchpad/tmp content copied in; VERCEL_TOKEN read from env only. prd.json
 passes:true set for T40.
+
+## T41 - Railway lane, and feed the claim outcomes back into platforms.json
+
+### What was implemented
+- `acquire.py` gains a real Railway tenant-slot lane, same claim discipline
+  as Vercel's (T40): `RailwayError`, `RailwayClient` (Railway's GraphQL API,
+  one endpoint, every call a POST over an injected http_client exposing
+  `.post(url, headers=, json=)`), `_default_railway_client`,
+  `_railway_nginx_config`, `_claim_railway_slot`.
+- `RailwayClient` methods: `create_service(name)` (scoped to
+  `RAILWAY_PROJECT_ID`/`RAILWAY_ENVIRONMENT_ID`, both env-only, read once at
+  client-construction time since a service's project/environment is
+  per-account config, not per-target), `create_domain(service_id)` (the
+  tenant-slot mechanism itself - reads back what Railway actually assigned,
+  because nothing in the docs says it always matches the requested name),
+  `deploy_placeholder(service_id, nginx_conf)` (a `variableUpsert` carrying
+  the rendered nginx conf as `NGINX_CONF` plus a `serviceInstanceRedeploy` -
+  flagged `ponytail:` since real fidelity against how the `nginx:alpine`
+  image would consume that variable is unverified), `delete_service`.
+- `_claim_railway_slot` mirrors `_claim_vercel_slot` exactly: create the
+  service named for the slot, require the returned domain to EXACTLY equal
+  `<slot>.up.railway.app`, deploy the placeholder, `_live_check` (shared
+  helper, unchanged) the target hostname, and on any failure delete the
+  service and return `CLAIM_FAILED` with a `reason`; full success returns
+  `CLAIMED` with `service_id`/`hostname`/`nginx_conf`.
+- `_railway_nginx_config(slot)` renders a `proxy_pass
+  {ACQUIRE_SINKHOLE_URL}/railway/{slot}/;` block with a
+  `proxy_set_header X-Original-Host $host;` line - the slot travels in the
+  destination path (same discipline as Vercel's rewrite) and the header is
+  the extra signal this story's requirements call for. Config only, no
+  application code.
+- A Railway row carrying `custom_domain` is a documented dead end
+  (`platforms.json` `claim_custom_domain: false` - Railway demands a TXT
+  record before routing, so nobody, attacker or us, can capture a dangling
+  CNAME): `_process_platform_rows` checks for it FIRST, before dry-run or
+  client checks, and always logs `MECHANISM_UNSUPPORTED` with zero calls to
+  any client - dry-run or live, injected client or not.
+- `_process_platform_rows` now takes both `vercel_client` and
+  `railway_client`, and buckets by `row["platform"]` so Railway gets its own
+  independent `TokenBucket` pace, never sharing Vercel's.
+  `main()` gained a `railway_client` param and builds a default one (and a
+  shared default `live_client`) only when a live run actually has a
+  tenant-slot Railway row - `--dry-run` and a Railway-free/custom-domain-only
+  approvals list never construct one.
+- `platforms.json`'s Railway entry: corrected the docs-derived "opaque code"
+  caveat with the measured capture counts from ACQUIRE.md's own targetability
+  table (255 unique observed `*.up.railway.app` names: 251 hyphenated, 3
+  bare, exactly 1 with a 6-char code) - dated 2026-08-25, explicitly framed
+  as measured-not-documented and as the reason the lane is worth building at
+  all. `claim_tenant_slot` itself stays `null`: no live claim has actually
+  been run yet (this environment has no `RAILWAY_TOKEN` and no network
+  access), so the honest update is "the lane exists and is ready to settle
+  or narrow this the next time it's actually run", not a fabricated
+  CLAIMED/CLAIM_FAILED outcome - inventing one would violate exactly the
+  first-hand-evidence discipline every other entry in this file (Heroku,
+  Vercel) is built on.
+
+### Files changed
+- `acquire.py` - `RailwayError`, `RailwayClient`, `RAILWAY_PROJECT_ID`,
+  `RAILWAY_ENVIRONMENT_ID`, `_default_railway_client`,
+  `_railway_nginx_config`, `_claim_railway_slot`, `_process_platform_row`'s
+  docstring, `_process_platform_rows`'s new `railway_client` param and
+  MECHANISM_UNSUPPORTED/Railway-claim branches, `main()`'s `railway_client`
+  param and the has_vercel_rows/has_railway_rows client-construction split.
+- `darkhosts/platforms.json` - Railway entry's `caveat` corrected per above.
+- `tests/test_railway_client.py` (new) - `RailwayClient`'s GraphQL
+  request/response plumbing against `tests/fixtures/railway/*.json`,
+  mirroring `test_vercel_client.py`.
+- `tests/test_railway_claim.py` (new) - the claim procedure end to end via
+  `acquire.main()`, `FakeRailwayClient`/`FakeLiveClient` injected: a
+  different generated domain deletes+`CLAIM_FAILED`; exact match + live
+  check success is `CLAIMED`; a successful create with a failed live check
+  still deletes+`CLAIM_FAILED`; a `custom_domain` row is
+  `MECHANISM_UNSUPPORTED` with zero client calls, dry-run or not; the
+  generated nginx config contains the sinkhole `proxy_pass` and
+  `X-Original-Host`; the `TokenBucket` paces 3 successive claims on an
+  injected clock independently of Vercel's; `--dry-run` issues zero Railway
+  calls and never even constructs a default client.
+- `tests/test_acquire.py` - `test_platform_row_still_has_no_client_and_cannot_claim`
+  now uses `platform: "heroku"` instead of `"railway"` - Railway now has a
+  real claim path (this story), so the "still just PLATFORM_ERROR" case
+  needed a platform this lane genuinely never claims.
+
+### Learnings
+- The MECHANISM_UNSUPPORTED check has to run before the dry-run/client
+  branches in `_process_platform_rows`, not after - "documented false, never
+  attempted" has to hold in dry-run too, and a first draft that only checked
+  it inside the `not dry_run` branch would have logged `DRY_RUN` for a
+  custom-domain Railway row instead, silently implying the mechanism might
+  work if `--live` were passed.
+- No live Railway credentials or network access exist in this environment
+  (per CLAUDE.md's offline-tests rule and the sandboxed worktree), so the
+  "claim outcomes update platforms.json" requirement could only honestly be
+  satisfied by porting the already-measured capture counts from ACQUIRE.md's
+  targetability table (a frozen reference, not something to re-derive - no
+  `snapshots/`/`data/` exist in this worktree to recompute them from) and by
+  explicitly recording that `claim_tenant_slot` remains unsettled pending an
+  actual run - not inventing a specific claim result.
+- `python -m pytest -q`: 560 passed, 4 skipped, offline, ~8s (545 before this
+  story + 6 test_railway_client + 9 test_railway_claim = 560, exactly).
+- `tests/test_detection_only.py`: still all green - `RailwayClient` and
+  `_claim_railway_slot` live entirely in `acquire.py`; none of
+  `create_service`/`create_domain`/`deploy_placeholder`/`delete_service`
+  match the `register|claim|purchase|provision|buy` action-verb regex, and
+  the `_claim_railway_slot` function name itself doesn't trip it either (no
+  word boundary between `_` and `c`, same as `_claim_vercel_slot` before it).
+
+READY_FOR_VERIFICATION: T41

@@ -10,8 +10,13 @@ namecheap.domains.getList/check/create over an INJECTED HTTP client, so
 production runs really reconcile/quote/cap/buy and tests never touch the
 network. The Vercel tenant-slot lane (T40) is real too: VercelClient drives
 the create/list-domains/attach-domain/deploy calls over its own injected HTTP
-client. Railway (T41) has no client yet, so a non-Vercel platform row still
-only ever logs DRY_RUN or PLATFORM_ERROR.
+client. The Railway tenant-slot lane (T41) is real as well: RailwayClient
+drives its GraphQL create/create-domain/deploy/delete calls the same way. A
+Railway CUSTOM-domain row is a different question - claim_custom_domain is
+false in platforms.json (Railway demands a TXT record before routing, so a
+dangling CNAME cannot be captured) - and logs MECHANISM_UNSUPPORTED without
+attempting anything. Any other platform row still only ever logs DRY_RUN or
+PLATFORM_ERROR.
 
 acquire.py is the ONE file in this tree CLAUDE.md permits to spend money or
 create provider resources; darkhosts/ and every other root-level file stay
@@ -71,6 +76,11 @@ NAMECHEAP_USERNAME = os.environ.get("NAMECHEAP_USERNAME")
 NAMECHEAP_CLIENT_IP = os.environ.get("NAMECHEAP_CLIENT_IP")
 VERCEL_TOKEN = os.environ.get("VERCEL_TOKEN")
 RAILWAY_TOKEN = os.environ.get("RAILWAY_TOKEN")
+# A Railway service lives inside a project and environment - both are
+# per-account config, not per-target, so they are read once here rather than
+# threaded through every approvals row.
+RAILWAY_PROJECT_ID = os.environ.get("RAILWAY_PROJECT_ID")
+RAILWAY_ENVIRONMENT_ID = os.environ.get("RAILWAY_ENVIRONMENT_ID")
 # ICANN-required registrant contact fields for domains.create - env only.
 REGISTRANT_FIRST_NAME = os.environ.get("ACQUIRE_REGISTRANT_FIRST_NAME")
 REGISTRANT_LAST_NAME = os.environ.get("ACQUIRE_REGISTRANT_LAST_NAME")
@@ -274,6 +284,81 @@ def _default_vercel_client():
     return VercelClient(httpx.Client(), token=VERCEL_TOKEN)
 
 
+class RailwayError(Exception):
+    pass
+
+
+class RailwayClient:
+    """Railway's GraphQL API (one endpoint, every call a POST), over an
+    INJECTED http_client (an httpx.Client-shaped object exposing
+    .post(url, headers=, json=) -> a response with .json()) so tests drive
+    every call with recorded fixtures and never reach the network. Real
+    usage passes an httpx.Client.
+    """
+
+    BASE_URL = "https://backboard.railway.app/graphql/v2"
+
+    def __init__(self, http_client, token, project_id, environment_id):
+        self._http = http_client
+        self._token = token
+        self._project_id = project_id
+        self._environment_id = environment_id
+
+    def _call(self, query, variables):
+        resp = self._http.post(self.BASE_URL,
+                               headers={"Authorization": f"Bearer {self._token}"},
+                               json={"query": query, "variables": variables})
+        data = resp.json()
+        errors = data.get("errors")
+        if errors:
+            raise RailwayError(errors[0].get("message") or "unknown error")
+        return data["data"]
+
+    def create_service(self, name):
+        data = self._call(
+            "mutation($input: ServiceCreateInput!) { "
+            "serviceCreate(input: $input) { id name } }",
+            {"input": {"projectId": self._project_id, "environmentId": self._environment_id,
+                       "name": name, "source": {"image": "nginx:alpine"}}})
+        return data["serviceCreate"]
+
+    def create_domain(self, service_id):
+        """The tenant-slot mechanism itself: request a generated domain for
+        the service and read back what Railway actually assigned - required
+        because nothing in the docs states whether it always matches the
+        requested service name (platforms.json's claim_tenant_slot caveat)."""
+        data = self._call(
+            "mutation($input: ServiceDomainCreateInput!) { "
+            "serviceDomainCreate(input: $input) { domain } }",
+            {"input": {"serviceId": service_id, "environmentId": self._environment_id}})
+        return data["serviceDomainCreate"]["domain"]
+
+    def deploy_placeholder(self, service_id, nginx_conf):
+        """ponytail: models "config only, no application code" as one
+        variableUpsert carrying the rendered nginx conf plus a redeploy -
+        real fidelity against how the nginx:alpine image from create_service
+        would actually consume it is unverified; tighten once this lane is
+        first exercised for real."""
+        self._call(
+            "mutation($input: VariableUpsertInput!) { variableUpsert(input: $input) }",
+            {"input": {"serviceId": service_id, "environmentId": self._environment_id,
+                       "name": "NGINX_CONF", "value": nginx_conf}})
+        data = self._call(
+            "mutation($serviceId: String!, $environmentId: String!) { "
+            "serviceInstanceRedeploy(serviceId: $serviceId, environmentId: $environmentId) }",
+            {"serviceId": service_id, "environmentId": self._environment_id})
+        return data["serviceInstanceRedeploy"]
+
+    def delete_service(self, service_id):
+        return self._call(
+            "mutation($id: String!) { serviceDelete(id: $id) }", {"id": service_id})
+
+
+def _default_railway_client():
+    return RailwayClient(httpx.Client(), token=RAILWAY_TOKEN,
+                         project_id=RAILWAY_PROJECT_ID, environment_id=RAILWAY_ENVIRONMENT_ID)
+
+
 def _vercel_rewrite_config(slot):
     """vercel.json: a server-side REWRITE, not a redirect, so an MCP POST
     arrives at the sinkhole intact instead of being dropped. The slot travels
@@ -341,6 +426,61 @@ def _claim_vercel_slot(row, vercel_client, live_client):
         if project is not None:
             try:
                 vercel_client.delete_project(project["id"])
+            except Exception:
+                pass
+        result["status"] = "CLAIM_FAILED"
+        result["reason"] = str(exc)
+        return result
+
+
+def _railway_nginx_config(slot):
+    """nginx placeholder config (ACQUIRE.md "Placeholder"): proxy_pass to the
+    sinkhole with the slot in the destination path - same discipline as
+    Vercel's rewrite, so the sinkhole identifies the source without trusting
+    forwarded headers - plus an X-Original-Host header per this story's
+    requirement. Config only: no application code."""
+    return (
+        "server {\n"
+        "    listen 8080;\n"
+        "    location / {\n"
+        f"        proxy_pass {ACQUIRE_SINKHOLE_URL}/railway/{slot}/;\n"
+        "        proxy_set_header X-Original-Host $host;\n"
+        "    }\n"
+        "}\n"
+    )
+
+
+def _claim_railway_slot(row, railway_client, live_client):
+    """Same claim procedure and verification discipline as Vercel's
+    (ACQUIRE.md "Claim procedure"): create the service named for the slot,
+    require the generated domain to be an EXACT match for
+    "<slot>.up.railway.app", deploy the nginx placeholder, GET the target
+    hostname and confirm it proxies to the sinkhole. Any step failing
+    deletes the service and reports CLAIM_FAILED."""
+    result = dict(row)
+    slot = row["slot"]
+    hostname = f"{slot}.up.railway.app"
+    service = None
+    try:
+        service = railway_client.create_service(slot)
+        service_id = service["id"]
+        domain = railway_client.create_domain(service_id)
+        if domain != hostname:
+            raise RailwayError(
+                f"exact match failed: requested {hostname!r}, got {domain!r}")
+        nginx_conf = _railway_nginx_config(slot)
+        railway_client.deploy_placeholder(service_id, nginx_conf)
+        if not _live_check(live_client, hostname):
+            raise RailwayError("live GET did not confirm the sinkhole proxy")
+        result["status"] = "CLAIMED"
+        result["service_id"] = service_id
+        result["hostname"] = hostname
+        result["nginx_conf"] = nginx_conf
+        return result
+    except Exception as exc:
+        if service is not None:
+            try:
+                railway_client.delete_service(service["id"])
             except Exception:
                 pass
         result["status"] = "CLAIM_FAILED"
@@ -433,37 +573,49 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_name
 
 
 def _process_platform_row(row, dry_run):
-    """The fallback for every platform row that isn't a real, live Vercel
-    claim: --dry-run (no client is ever exercised in a dry run), and any
-    other platform (Railway/T41 has no client yet)."""
+    """The fallback for every platform row that isn't a real, live Vercel or
+    Railway claim: --dry-run (no client is ever exercised in a dry run), and
+    any other platform this lane doesn't claim at all."""
     result = dict(row)
     result["status"] = "DRY_RUN" if dry_run else "PLATFORM_ERROR"
     return result
 
 
-async def _process_platform_rows(platform_rows, dry_run, vercel_client, live_client,
-                                  rate, time_fn, sleep_fn):
-    """A live Vercel row is paced through a per-platform TokenBucket, keyed
-    on `row["platform"]` so a future platform (Railway, T41) gets its own
-    independent pace rather than sharing Vercel's. Every other row (dry-run,
-    no client, or a platform this lane doesn't claim) falls straight through
-    to the old DRY_RUN/PLATFORM_ERROR path and never touches a bucket.
+async def _process_platform_rows(platform_rows, dry_run, vercel_client, railway_client,
+                                  live_client, rate, time_fn, sleep_fn):
+    """A live Vercel or Railway row is paced through its OWN per-platform
+    TokenBucket, keyed on `row["platform"]`, so one platform's pace never
+    borrows from another's. A Railway CUSTOM-domain row is a documented dead
+    end (platforms.json claim_custom_domain: false) and logs
+    MECHANISM_UNSUPPORTED without ever touching a bucket or a client. Every
+    other row (dry-run, no client, or a platform this lane doesn't claim)
+    falls straight through to the old DRY_RUN/PLATFORM_ERROR path.
     """
     buckets = {}
     results = []
     for row in platform_rows:
-        if row.get("platform") == "vercel" and vercel_client is not None and not dry_run:
+        platform = row.get("platform")
+        if platform == "railway" and row.get("custom_domain"):
+            result = dict(row)
+            result["status"] = "MECHANISM_UNSUPPORTED"
+            results.append(result)
+        elif platform == "vercel" and vercel_client is not None and not dry_run:
             bucket = buckets.setdefault(
                 "vercel", TokenBucket(rate, time_fn=time_fn, sleep_fn=sleep_fn))
             async with bucket:
                 results.append(_claim_vercel_slot(row, vercel_client, live_client))
+        elif platform == "railway" and railway_client is not None and not dry_run:
+            bucket = buckets.setdefault(
+                "railway", TokenBucket(rate, time_fn=time_fn, sleep_fn=sleep_fn))
+            async with bucket:
+                results.append(_claim_railway_slot(row, railway_client, live_client))
         else:
             results.append(_process_platform_row(row, dry_run))
     return results
 
 
 def main(approvals_path, dry_run=True, registrar_client=None, now=None,
-         vercel_client=None, live_client=None,
+         vercel_client=None, railway_client=None, live_client=None,
          platform_time_fn=None, platform_sleep_fn=None):
     repo = os.path.dirname(os.path.abspath(__file__))
     # Overridable so a test can run against a fixture approvals file and a
@@ -488,11 +640,16 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None,
     observed_names = watched_names(snapshot_root) if (domain_rows and not dry_run) else {}
 
     has_vercel_rows = any(r.get("platform") == "vercel" for r in approved if "domain" not in r)
-    if has_vercel_rows and not dry_run:
-        if vercel_client is None:
-            vercel_client = _default_vercel_client()
-        if live_client is None:
-            live_client = httpx.Client()
+    # A custom-domain Railway row never needs a client at all - it always
+    # logs MECHANISM_UNSUPPORTED - so only a tenant-slot row counts here.
+    has_railway_rows = any(r.get("platform") == "railway" and not r.get("custom_domain")
+                           for r in approved if "domain" not in r)
+    if (has_vercel_rows or has_railway_rows) and not dry_run and live_client is None:
+        live_client = httpx.Client()
+    if has_vercel_rows and not dry_run and vercel_client is None:
+        vercel_client = _default_vercel_client()
+    if has_railway_rows and not dry_run and railway_client is None:
+        railway_client = _default_railway_client()
 
     spent = [0.0]
     processed = [None] * len(approved)
@@ -507,7 +664,7 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None,
 
     if platform_rows:
         platform_results = asyncio.run(_process_platform_rows(
-            platform_rows, dry_run, vercel_client, live_client,
+            platform_rows, dry_run, vercel_client, railway_client, live_client,
             ACQUIRE_PLATFORM_CLAIM_RATE, platform_time_fn, platform_sleep_fn))
         for i, result in zip(platform_indices, platform_results):
             processed[i] = result
