@@ -1139,7 +1139,7 @@
         "The HELD bucket appears in the run JSON.",
         "No existing watcher test regresses."
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T40",
