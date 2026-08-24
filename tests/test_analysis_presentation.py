@@ -389,5 +389,5 @@ def test_nav_links_carry_role_tab_alongside_aria_selected(scale_server):
     assert status == 200
     assert re.search(r'<nav role="tablist">', body)
     tabs = re.findall(r"<a [^>]*role=\"tab\"[^>]*>", body)
-    assert len(tabs) == 4
+    assert len(tabs) == 5  # R12: funnel/targets/runs/drill/review
     assert all('aria-selected="true"' in t or 'aria-selected="false"' in t for t in tabs)

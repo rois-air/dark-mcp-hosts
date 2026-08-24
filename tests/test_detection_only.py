@@ -530,3 +530,39 @@ def test_outbound_primitive_scan_would_fail_for_a_rogue_analysis_module(tmp_path
     rogue.write_text("client = httpx.AsyncClient()\n")
     offenders = _primitive_offenders("httpx.AsyncClient(", allowed_files=set(), files=[rogue])
     assert offenders == ["funnel.py"]
+
+
+# R12 AC2/AC3: the review console (analysis/review.py, recheck.py,
+# decisions.py, ...) is covered by the SAME scan as everything else in
+# analysis/, because SOURCE_DIRS is walked with rglob rather than named
+# module-by-module - a file added later needs nobody to remember to list
+# it. These two tests prove that discovery, and the guard's ability to
+# actually fail, on a module whose name appears NOWHERE else in this file
+# (so passing can't be an artefact of some other hardcoded allow-list
+# happening to already mention it).
+def test_source_discovery_covers_a_newly_added_console_module_with_no_hardcoded_name(tmp_path, monkeypatch):
+    novel_name = "zzz_r12_never_named_elsewhere.py"
+    novel = tmp_path / novel_name
+    novel.write_text("x = 1\n")
+    monkeypatch.setattr(
+        "tests.test_detection_only.SOURCE_DIRS", SOURCE_DIRS + (tmp_path,)
+    )
+    names = {f.name for f in _source_files()}
+    assert novel_name in names, "a file added to a scanned package was not discovered"
+
+
+def test_guard_actually_fails_on_a_provisioning_call_in_a_newly_discovered_console_module(tmp_path, monkeypatch):
+    novel = tmp_path / "zzz_r12_console_module_with_a_provisioning_call.py"
+    novel.write_text("await client.register_domain(host)\n")
+    monkeypatch.setattr(
+        "tests.test_detection_only.SOURCE_DIRS", SOURCE_DIRS + (tmp_path,)
+    )
+    flagged = {
+        path.name: found
+        for path in _source_files()
+        if (found := _flagged_actions(path.read_text()))
+    }
+    assert novel.name in flagged, (
+        "the action-verb guard passed vacuously - it never even flagged a "
+        "planted violation in a module it just discovered"
+    )

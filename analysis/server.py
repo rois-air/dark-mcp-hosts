@@ -1,7 +1,7 @@
 """python -m analysis serve [--port N] [--db PATH] [--snapshots-root PATH]
 
 A single stdlib process serving every screen (Funnel / Targets / Runs /
-Drilldown & chat) over the live census.sqlite. Binds 127.0.0.1 ONLY - every
+Drilldown & chat / Review) over the live census.sqlite. Binds 127.0.0.1 ONLY - every
 page is full of real hostnames, so this must never be reachable off-box.
 
 stdlib only: http.server + sqlite3. Two outbound exceptions to "no network
@@ -30,6 +30,7 @@ NAV = (
     ("targets", "Targets"),
     ("runs", "Runs"),
     ("drill", "Drilldown &amp; chat"),
+    ("review", "Review"),
 )
 
 _STYLE = """
