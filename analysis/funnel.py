@@ -57,7 +57,7 @@ import html as html_lib
 import os
 import re
 
-from . import cards, derivations, derive, inventory, load, targets, watch_reader
+from . import cards, derivations, derive, inventory, load, payload, targets, watch_reader
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
 
@@ -597,9 +597,10 @@ def _assert_no_pooled_percentage(stage_html, loaded_arms=None, extra_allowed_pat
 # belongs in the pane HEADER, not a collapsed details"): RV05's
 # `_CONFIDENCE_TIER_GLOSS` (each sentence names what evidence puts a row in
 # THAT tier - the pane's own scope, already short, already visible by
-# design) and `_VERDICTS_FALLBACK_CAVEAT`'s coverage-first sentence (D51:
-# "coverage is the honest headline, not a candidate count" - it names how
-# much of the census the takeoverable rung actually covers). Everything
+# design) and the coverage-first sentence (`payload.render_coverage_caveat_
+# html`, RV11) at the top of `_VERDICTS_FALLBACK_CAVEAT_TAIL`'s own caveat
+# (D51: "coverage is the honest headline, not a candidate count" - it names
+# how much of the census the takeoverable rung actually covers). Everything
 # classified MISLEADING-NUMBER below is marked at its own definition;
 # METHODOLOGY constants are grouped here since they all live in one place
 # now regardless of which rung they used to sit under.
@@ -807,11 +808,18 @@ _IMPOSSIBLE_TARGETS_NOTE = (
 # much of the census RDAP has actually checked - rather than warning about a
 # number that could be misread. Stays visible in the rung's own
 # `<div class="caveat danger">`, per D51's "coverage is the honest headline".
-_VERDICTS_FALLBACK_CAVEAT = (
-    "<b>Coverage first: RDAP has run on {checked} of {total} names — {pct}%.</b> "
+#
+# RV11: the leading "Coverage first: RDAP has run on ... For N% ... no
+# registration data at all." clause used to be duplicated HERE and, word for
+# word, in `watch_reader.render_takeoverable_stage` - two independent authors
+# of one sentence, each computing its own pct/absent_pct from the same two
+# numbers. That shared clause now comes from `payload.coverage_figure` /
+# `payload.render_coverage_caveat_html` (the one producer, the one consumer),
+# rendered separately in `_fallback_coverage_stage_html` below; this template
+# holds only the part that is genuinely unique to the no-watcher fallback.
+_VERDICTS_FALLBACK_CAVEAT_TAIL = (
     "A name counts here if <b>any of its ports</b> carries a verdict, never just "
-    "whichever port a host-grain view happens to represent it by. For {absent_pct}% "
-    "of this inventory there is no registration data at all. This reads the "
+    "whichever port a host-grain view happens to represent it by. This reads the "
     "in-snapshot <code>verdicts</code> table directly — {registered} REGISTERED / "
     "{unregistered} UNREGISTERED / {inconclusive} INCONCLUSIVE — because the peer "
     "watcher has not written a run for this rung to read instead: {reason}"
@@ -1090,19 +1098,19 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     table, which now carries a Sources column instead."""
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     checked = fallback["checked"]
-    pct = round(100 * checked / total_names, 1) if total_names else 0.0
-    absent_pct = round(100 - pct, 1) if total_names else 0.0
-    caveat = _VERDICTS_FALLBACK_CAVEAT.format(
-        checked=_n(checked), total=_n(total_names), pct=pct, absent_pct=absent_pct,
-        registered=_n(fallback["registered"]), unregistered=_n(fallback["unregistered"]),
-        inconclusive=_n(fallback["inconclusive"]), reason=reason,
+    coverage = payload.coverage_figure(checked, total_names)
+    caveat = (
+        payload.render_coverage_caveat_html(coverage) + " "
+        + _VERDICTS_FALLBACK_CAVEAT_TAIL.format(
+            registered=_n(fallback["registered"]), unregistered=_n(fallback["unregistered"]),
+            inconclusive=_n(fallback["inconclusive"]), reason=reason,
+        )
     )
     # RV06: the coverage sentence above is EXEMPT (names this rung's own
     # population, D51) and stays visible; the overstatement caveat
     # collapses into one <details> naming the takeoverable count it
     # qualifies, nested inside the same `<div class="caveat danger">` so
-    # `_VERDICTS_FALLBACK_CAVEAT` still reads as one continuous statement
-    # about the rung's coverage.
+    # the coverage sentence still reads as one continuous statement.
     takeover = derivations.takeoverable_from_verdicts(conn)
     extra_caveat_html = _overstatement_caveat_html(derivations.overstatement_candidates(conn))
     if extra_caveat_html:

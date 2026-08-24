@@ -11,7 +11,7 @@ Two scans, because one alone misses the defect class:
    caveat/gloss strings in analysis/*.py follow (grep confirms it:
    _TOP_CAVEAT, _CONFIDENCE_GLOSS, _DARK_WIDE_GLOSS,
    _DARK_FIELD_DISAGREEMENT_CAVEAT, _EMPTY_DATE_CAVEAT, _ARM_CAVEAT,
-   _VERDICTS_FALLBACK_CAVEAT, _PAAS_ZONE_MEANING, _PAAS_ZONE_CAVEAT,
+   _VERDICTS_FALLBACK_CAVEAT_TAIL, _PAAS_ZONE_MEANING, _PAAS_ZONE_CAVEAT,
    _EVIDENCE_MEANING, _STATE_GLOSS, _REASON_GLOSS).
 2. D43: scan (1) is blind to a literal that is never assigned to a named
    constant at all - a render function that builds

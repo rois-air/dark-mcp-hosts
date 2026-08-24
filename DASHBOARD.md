@@ -669,6 +669,48 @@ labor: this branch measures and reports, it does not edit `s4_takeover.py`.
 
 ---
 
+## RV11 — the payload contract: numbers AND their prose travel together, server-owned
+
+Filed from the user's dashboard review (dashboard-review.md, 2026-08-24): **JSON API
+extraction first, then a frontend-platform spike.** Every module in this package today is
+render-and-compute in the same breath — the function that derives a number emits the HTML
+sentence that qualifies it, in the same call — so no consumer other than this server's own
+HTML renderer can ever exist, and `funnel.py` alone is 1,510 lines of mostly caveat prose.
+RV11 establishes the contract RV12/RV13 apply to the rest of the four screens, and RV14
+routes it; it does not itself migrate `funnel.py`/`targets.py`/`runs.py` wholesale.
+
+**THE SERVER OWNS THE PROSE, and this is not a hypothetical rule — it already has a real
+bug to point at.** `funnel.py`'s in-snapshot RDAP-coverage fallback
+(`_fallback_coverage_stage_html`) and `watch_reader.py`'s watcher-present coverage rung
+(`render_takeoverable_stage`) each independently built the sentence *"Coverage first: RDAP
+has run on N of M names — P%. For Q% of this inventory there is no registration data at
+all."* — two authors of one sentence, each computing its own `pct`/`absent_pct` from the
+same two numbers. Nothing forced them to agree; they happened to, until the next edit to
+either file.
+
+**The contract (`analysis/payload.py`):** a `Figure` namedtuple — `value`, `population`,
+`caveat` — where `population` and `caveat` are **plain text, never markup**.
+`assert_no_html` walks a whole payload (dict / list / tuple / namedtuple) recursively and
+raises `PayloadHtmlLeak` on an HTML tag or entity found in any string, so a caveat
+assembled from HTML-flavoured fragments is caught at construction. The renderer is a
+CONSUMER: it may add markup (bolding, escaping) but the WORDS come only from the payload —
+the escaping decision belongs to whatever renders, never to the payload itself (req 4).
+
+**First conversion, done in this story:** `payload.coverage_figure(checked, total)` /
+`payload.render_coverage_caveat_html(figure)` are now the ONE producer and the ONE consumer
+of the coverage sentence; both `funnel.py` and `watch_reader.py` call them instead of
+building the sentence themselves. `test_payload_contract.py`'s
+`test_funnel_and_watch_reader_render_the_identical_coverage_sentence` pins this directly —
+loads the real committed fixtures, computes the shared sentence once, and asserts it appears
+verbatim in both `funnel.render_body`'s fallback path and `watch_reader.
+render_takeoverable_stage`'s watcher-present path. Changing `coverage_figure`'s caveat text
+changes both renderers' output with no renderer-side edit (AC3;
+`test_changing_the_caveat_text_changes_the_render_with_no_renderer_edit`). The rest of
+`funnel.py`/`targets.py`/`runs.py` stays on its existing render-and-compute shape until
+RV12/RV13 convert it.
+
+---
+
 ## Stories
 
 `analysis/` on `main` currently holds only `hosting.py` and `censys_seed.py` —

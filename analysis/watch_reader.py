@@ -19,13 +19,19 @@ count, not folded into it: `total_names` is supplied by the caller (the
 union inventory's distinct hostname count lives in the census DB, which this
 module has no connection to) so a fixture test never needs a live DB.
 
-stdlib only: glob + json + os + html + re.
+stdlib only: glob + json + os + html + re, plus this package's own
+`payload` module (RV11's `coverage_figure`/`render_coverage_caveat_html` -
+the one shared producer/consumer of the "Coverage first ..." sentence this
+module used to build inline, independently of `funnel.py`'s identical
+fallback-path copy).
 """
 import glob
 import html as html_lib
 import json
 import os
 import re
+
+from . import payload
 
 _DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
 
@@ -203,8 +209,7 @@ def render_takeoverable_stage(run, total_names, sources_by_host=None, compositio
     watched = run.get("names_watched", 0)
 
     checked, total = coverage_stats(run, total_names)
-    pct = round(100 * checked / total, 1) if total else 0
-    absent_pct = round(100 - pct, 1) if total else 0
+    coverage = payload.coverage_figure(checked, total)
 
     precedence_note = ""
     if verdicts_fallback is not None:
@@ -245,8 +250,7 @@ def render_takeoverable_stage(run, total_names, sources_by_host=None, compositio
         f'<small>of {dark:,} dark names judged · {watched:,} watched</small></div>'
         f'{composition_html}'
         '<div class="caveat danger">'
-        f'<b>Coverage first: RDAP has run on {checked:,} of {total:,} names — {pct}%.</b> '
-        f'For {absent_pct}% of this inventory there is no registration data at all.'
+        f'{payload.render_coverage_caveat_html(coverage)}'
         f'{collapsed_extra}'
         '</div></div></div>'
     )
