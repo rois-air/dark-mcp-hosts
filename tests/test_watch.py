@@ -114,11 +114,22 @@ def _run(tmp_path, monkeypatch, dns_plan, http_plan):
     monkeypatch.setattr(watch, "resolve_host", _fake_resolve_host)
     monkeypatch.setenv("DARKHOSTS_SNAPSHOT_DIR", str(tmp_path / "snapshots"))
     monkeypatch.setenv("DARKHOSTS_WATCH_DIR", str(tmp_path / "watch"))
+    # A tmp_path default keeps this isolated from any real acquire/ directory
+    # on disk - held_names() just sees "no such directory" and returns empty.
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     client = FakeClient(http_plan)
     asyncio.run(watch.main(CONTACT, progress=False, resolver=FakeResolver(dns_plan),
                            client=client, rdap_bootstrap=BOOTSTRAP))
     written = sorted((tmp_path / "watch").glob("*.json"))
     return json.load(open(written[-1])), client
+
+
+def _acquire_log(root, date, rows_):
+    d = os.path.join(root, "acquire")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, f"{date}.json"), "w") as f:
+        json.dump({"date": date, "dry_run": False, "rows": rows_}, f)
+    return d
 
 
 def test_watches_every_name_that_may_be_an_mcp(tmp_path):
@@ -257,6 +268,7 @@ def test_a_resolver_failure_is_not_a_dark_name(tmp_path, monkeypatch):
     monkeypatch.setattr(watch, "resolve_host", blow_up)
     monkeypatch.setenv("DARKHOSTS_SNAPSHOT_DIR", str(tmp_path / "snapshots"))
     monkeypatch.setenv("DARKHOSTS_WATCH_DIR", str(tmp_path / "watch"))
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     client = FakeClient({})
     asyncio.run(watch.main(CONTACT, progress=False, resolver=FakeResolver({}),
                            client=client, rdap_bootstrap=BOOTSTRAP))
@@ -300,3 +312,81 @@ def test_the_watcher_carries_the_lifecycle_without_special_casing_it(tmp_path, m
     assert run["takeoverable"] == []
     life = run["not_takeoverable"][0]["verdict"]["rdap_lifecycle"]
     assert life["pending_release_reasons"] == ["pending_delete"]
+
+
+# --- T39: a held name is HELD, not RESOLVED ---------------------------------
+
+def test_a_purchased_domain_is_held_not_resolved(tmp_path, monkeypatch, capsys):
+    """Once we buy gone.example and point it at the sinkhole it resolves
+    again - the watcher must not read that as the real owner having fixed it.
+    """
+    _census(str(tmp_path / "snapshots"))
+    monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
+                        lambda host: "gone.com")
+    _acquire_log(str(tmp_path), "2026-01-10",
+                [{"domain": "gone.example", "status": "PURCHASED"}])
+
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    previous = {"date": "2026-01-09", "names_watched": 4, "takeoverable": [
+        {"host": "gone.example", "verdict": {"takeoverable": True,
+         "method": "RDAP_UNREGISTERED", "confidence": "high"}}]}
+    (watch_dir / "2026-01-09.json").write_text(json.dumps(previous))
+
+    dns_plan = {"live.example": DNS_OK, "vhost.example": DNS_OK,
+                "gone.example": DNS_OK, "dark.example": DNS_OK}
+    run, client = _run(tmp_path, monkeypatch, dns_plan, {})
+
+    # Held before it is even resolved or judged - no DNS-dark/platform check,
+    # no RDAP lookup, wasted on a name we already hold.
+    assert run["names_judged"] == 0
+    assert run["takeoverable"] == []
+    assert run["not_takeoverable"] == []
+    assert [r["host"] for r in run["held"]] == ["gone.example"]
+    assert client.calls == []
+
+    out = capsys.readouterr().out
+    assert "0 resolved" in out
+    assert "RESOLVED" not in out
+    assert "HELD" in out and "gone.example" in out
+
+
+def test_a_claimed_tenant_slot_is_held(tmp_path, monkeypatch):
+    """The tenant lane holds <slot>.<platform suffix> - Vercel's own
+    generated hostname for the claimed project - derived from platforms.json's
+    cname_patterns so the two definitions of "on this platform" can't drift.
+    """
+    root = str(tmp_path / "snapshots")
+    _snapshot(root, "2026-01-08-eta", [
+        {"target_id": "foo-bar.vercel.app:443", "authority": "foo-bar.vercel.app",
+         "port": 443, "sources": [{"source": "censys_web"}]},
+    ], [{"target_id": "foo-bar.vercel.app:443", "mcp_state": "MCP_OPEN"}])
+    _acquire_log(str(tmp_path), "2026-01-10",
+                [{"platform": "vercel", "slot": "foo-bar", "status": "CLAIMED"}])
+
+    run, client = _run(tmp_path, monkeypatch, {}, {})
+    assert [r["host"] for r in run["held"]] == ["foo-bar.vercel.app"]
+    assert run["names_judged"] == 0
+    assert client.calls == []
+
+
+def test_a_name_the_real_owner_fixed_still_reports_resolved(tmp_path, monkeypatch, capsys):
+    """No acquire log at all - the pre-T39 RESOLVED path must not regress."""
+    _census(str(tmp_path / "snapshots"))
+    monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
+                        lambda host: "gone.com")
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir()
+    previous = {"date": "2026-01-09", "names_watched": 4, "takeoverable": [
+        {"host": "gone.example", "verdict": {"takeoverable": True,
+         "method": "RDAP_UNREGISTERED", "confidence": "high"}}]}
+    (watch_dir / "2026-01-09.json").write_text(json.dumps(previous))
+
+    dns_plan = {"live.example": DNS_OK, "vhost.example": DNS_OK,
+                "gone.example": DNS_OK, "dark.example": DNS_OK}
+    run, _ = _run(tmp_path, monkeypatch, dns_plan, {})
+
+    assert run["held"] == []
+    out = capsys.readouterr().out
+    assert "1 resolved" in out
+    assert "RESOLVED" in out and "gone.example" in out

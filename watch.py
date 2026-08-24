@@ -39,6 +39,7 @@ import dns.asyncresolver
 import httpx
 
 from darkhosts import config, rdap
+from darkhosts.platforms import PLATFORMS
 from darkhosts.rdap_cache import RdapCache
 from darkhosts.stages import s4_takeover
 from darkhosts.stages.s4_takeover import is_claim
@@ -126,6 +127,51 @@ def all_provenance(snapshot_root):
     return prov
 
 
+# A name in either state is ours: PURCHASED/CLAIMED is a fresh hold this run,
+# ALREADY_HELD is one from an earlier run's reconcile against the registrar/
+# platform. Either way the watcher must stop treating it as up for grabs.
+_HELD_DOMAIN_STATUSES = {"PURCHASED", "ALREADY_HELD"}
+_HELD_PLATFORM_STATUSES = {"CLAIMED", "ALREADY_HELD"}
+
+
+def _platform_suffix(platform_name):
+    """The literal hostname suffix a claimed tenant slot lives under, e.g.
+    "vercel" -> ".vercel.app" - the SAME cname_patterns platforms.json already
+    uses to recognise a dangling name on that platform, so the two can never
+    drift. None for a platform acquire.py doesn't yet know how to claim, or
+    one whose pattern has no single literal suffix.
+    """
+    name = (platform_name or "").lower()
+    for p in PLATFORMS:
+        if p["platform"].lower() != name:
+            continue
+        for pattern in p["cname_patterns"]:
+            if pattern.startswith("*.") and "*" not in pattern[2:]:
+                return pattern[1:]
+    return None
+
+
+def held_names(acquire_dir):
+    """Every name acquire.py's logs say we hold, lowercased - a bought
+    domain, or a claimed tenant slot's <slot>.<platform suffix>. Read only:
+    this is the one place watch.py looks at acquire.py's output, and it never
+    calls into acquire.py itself.
+    """
+    held = set()
+    if not os.path.isdir(acquire_dir):
+        return held
+    for path in sorted(glob.glob(os.path.join(acquire_dir, "*.json"))):
+        for row in rows(path, "rows"):
+            status = row.get("status")
+            if "domain" in row and status in _HELD_DOMAIN_STATUSES:
+                held.add(row["domain"].lower())
+            elif "platform" in row and status in _HELD_PLATFORM_STATUSES:
+                suffix = _platform_suffix(row["platform"])
+                if suffix:
+                    held.add(f"{row['slot']}{suffix}".lower())
+    return held
+
+
 async def _resolve_all(names, resolver, progress):
     """host -> dns evidence, for every name at once."""
     gate = asyncio.Semaphore(DNS_CONCURRENCY)
@@ -181,21 +227,29 @@ def _previous(watch_dir, today_path):
 
 def _report(current, previous):
     now = {r["host"] for r in current["takeoverable"]}
+    held = sorted(r["host"] for r in current.get("held", []))
     if previous is None:
         print(f"first run - {len(now)} takeoverable of {current['names_watched']} watched")
         for r in current["takeoverable"]:
             print(f"  {r['verdict']['confidence']:6} {r['verdict']['method']:20} {r['host']}")
+        for host in held:
+            print(f"  HELD     {'':6} {'':20} {host}")
         return
     was = {r["host"] for r in previous["takeoverable"]}
+    # A held name dropping out of `takeoverable` is not the real owner fixing
+    # it - we neutralised it ourselves, and it gets its own HELD line instead.
+    resolved = (was - now) - set(held)
     print(f"since {previous['date']}: {len(now)} takeoverable "
-          f"({len(now - was)} new, {len(was - now)} resolved) "
+          f"({len(now - was)} new, {len(resolved)} resolved) "
           f"of {current['names_watched']} watched")
     by_host = {r["host"]: r for r in current["takeoverable"]}
     for host in sorted(now - was):
         v = by_host[host]["verdict"]
         print(f"  NEW      {v['confidence']:6} {v['method']:20} {host}")
-    for host in sorted(was - now):
+    for host in sorted(resolved):
         print(f"  RESOLVED {'':6} {'':20} {host}")
+    for host in held:
+        print(f"  HELD     {'':6} {'':20} {host}")
 
 
 async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=None,
@@ -205,15 +259,21 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
     # DARKHOSTS_SNAPSHOT_DIR is the same knob freeze.py uses.
     snapshot_root = os.environ.get("DARKHOSTS_SNAPSHOT_DIR") or os.path.join(repo, "snapshots")
     watch_dir = os.environ.get("DARKHOSTS_WATCH_DIR") or os.path.join(repo, "watch")
+    acquire_dir = os.environ.get("DARKHOSTS_ACQUIRE_DIR") or os.path.join(repo, "acquire")
     names = watched_names(snapshot_root)
     if not names:
         sys.exit("no MCP names found in snapshots/ - nothing to watch")
     if progress:
         print(f"watching {len(names)} names", file=sys.stderr)
 
+    # A held name is ours, not up for grabs - it never enters DNS resolution,
+    # dark-candidate selection, or judging, and gets its own bucket below.
+    held = held_names(acquire_dir)
+    active = {h: s for h, s in names.items() if h not in held}
+
     if resolver is None:
         resolver = make_resolver()
-    dns_by_host = await _resolve_all(list(names), resolver, progress)
+    dns_by_host = await _resolve_all(list(active), resolver, progress)
     warn_if_no_nxdomain(d.get("status") for d in dns_by_host.values())
 
     # Reuse stage 4's own filters rather than restating them - one name at a
@@ -263,6 +323,10 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
         # Renamed from dark_not_takeoverable for the same reason. Still retained
         # in full, so a later run can see one flip.
         "not_takeoverable": [r for r in judged if not is_claim(r["verdict"])],
+        # A held name never reaches `dark`/judging above, so it needs its own
+        # bucket rather than silently vanishing from both takeoverable buckets.
+        "held": [{"host": h, "sources": names[h], "provenance": prov.get(h, "UNKNOWN")}
+                 for h in sorted(names) if h in held],
         # A takeoverable count is not a count of anything actionable: a
         # SCANNER_PTR_LABEL row is a name a scanner found attached to an IP, and
         # registering it intercepts no client. Published here so a caveat can
