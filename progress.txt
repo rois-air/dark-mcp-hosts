@@ -4306,3 +4306,19 @@ VERIFIED_PASS: T39 — all 5 acceptance criteria checked against actual code (wa
   `darkhosts/`, `watch.py`, or anywhere else outside `acquire.py`.
 
 READY_FOR_VERIFICATION: T40
+
+VERIFIED_PASS: T40 — All 7 acceptance criteria checked against actual code
+and a fresh `pytest` run (545 passed, 4 skipped, offline, ~8s): exact-match
+rejection deletes+CLAIM_FAILED, exact-match+live-check success is CLAIMED,
+successful create+failed live-check still deletes+CLAIM_FAILED (deploy ran
+first), custom-domain path attaches instead of list_domains, vercel.json
+rewrites to ACQUIRE_SINKHOLE_URL with slot in the destination path, the
+TokenBucket rate limiter paces 3 claims on an injected clock (2 waits of
+0.5s, first free), --dry-run issues zero Vercel calls and never constructs a
+default client. Confirmed the isolated test_no_network_at_import.py failure
+(dns.query socket|ssl.SSLSocket TypeError) reproduces identically on the
+pre-T40 commit (c27947b) - pre-existing environment issue, not a regression.
+test_detection_only.py (14/14) confirms VercelClient's acquiring calls
+(create_project/attach_domain/delete_project) live only in acquire.py; no
+scratchpad/tmp content copied in; VERCEL_TOKEN read from env only. prd.json
+passes:true set for T40.

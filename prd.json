@@ -1169,7 +1169,7 @@
         "The rate limiter paces successive creates, asserted against the injected clock.",
         "--dry-run creates nothing."
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T41",
