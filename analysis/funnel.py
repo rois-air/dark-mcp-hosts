@@ -1261,9 +1261,24 @@ def build_payload(conn, watch_dir=None):
             value=b["probe_targets"], population=population, caveat=payload.plain_text(sentence_html),
         )
 
+    # RV12 fix (verifier fail): the two collapsed <details> the renderer
+    # shows for this rung each open with a SUMMARY heading, and that heading
+    # is as much a displayed sentence as the body underneath it - both are
+    # built here, once, and threaded through `payload_["dark"]` so
+    # render_payload consumes them rather than re-authoring the same two
+    # headings itself (the original bug: the headings existed only in the
+    # renderer and never reached `dark_figure.caveat` at all).
+    dark_wide_summary_html = (
+        f'"Dark" has two definitions, {multiplier}&times; apart — '
+        f'{_n(narrow["hostnames"])} narrow vs {_n(wide["hostnames"])} wide'
+    )
     dark_wide_gloss_html = _DARK_WIDE_GLOSS.format(
         no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames),
         wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier,
+    )
+    disagreement_summary_html = (
+        f'Two upstream fields disagree on which names are dark — '
+        f'{_n(disagreement_status["hostnames"])} vs {_n(disagreement_field["hostnames"])}'
     )
     disagreement_caveat_html = _DARK_FIELD_DISAGREEMENT_CAVEAT.format(
         status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]),
@@ -1273,7 +1288,18 @@ def build_payload(conn, watch_dir=None):
     dark_figure = payload.Figure(
         value=narrow["hostnames"],
         population=f"{_n(narrow['probe_targets'])} probe targets",
-        caveat=f"{payload.plain_text(dark_wide_gloss_html)} {payload.plain_text(disagreement_caveat_html)}",
+        # No separator between fragments: `_collapsed_caveat_html` butts
+        # `</summary>` straight up against `<p>` and `</details>` straight up
+        # against the next `<details>` with zero raw whitespace between them
+        # in the actual markup, so this is what tag-stripping the real render
+        # produces too - a literal space here would make this NOT be the true
+        # substring of the rendered page's text (RV12's own AC1 failure).
+        caveat="".join(
+            payload.plain_text(fragment) for fragment in (
+                dark_wide_summary_html, dark_wide_gloss_html,
+                disagreement_summary_html, disagreement_caveat_html,
+            )
+        ),
     )
 
     takeoverable_figure, takeoverable_meta = _takeoverable_figure(conn, watch_dir, header["names"])
@@ -1306,7 +1332,12 @@ def build_payload(conn, watch_dir=None):
         "confidence_bands": conf_bands,
         "confidence_state_breakdown": conf_breakdown,
         "confidence": confidence_figures,
-        "dark": {"narrow": narrow, "wide": wide, "figure": dark_figure},
+        "dark": {
+            "narrow": narrow, "wide": wide, "figure": dark_figure,
+            "wide_summary_html": dark_wide_summary_html, "wide_gloss_html": dark_wide_gloss_html,
+            "disagreement_summary_html": disagreement_summary_html,
+            "disagreement_caveat_html": disagreement_caveat_html,
+        },
         "disagreement": {
             "resolution_status": disagreement_status, "host_dark_reason": disagreement_field,
             "disagreement": disagreement_gap, "impossible": disagreement_impossible,
@@ -1352,19 +1383,6 @@ def render_payload(conn, payload_, watch_dir=None):
     conf_breakdown = payload_["confidence_state_breakdown"]
     narrow = payload_["dark"]["narrow"]
     wide = payload_["dark"]["wide"]
-
-    disagreement_status = payload_["disagreement"]["resolution_status"]
-    disagreement_field = payload_["disagreement"]["host_dark_reason"]
-    disagreement_gap = payload_["disagreement"]["disagreement"]
-    disagreement_impossible = payload_["disagreement"]["impossible"]
-    impossible_extra = disagreement_impossible["probe_targets"] - disagreement_impossible["hostnames"]
-    impossible_targets_note = (
-        _IMPOSSIBLE_TARGETS_NOTE.format(
-            impossible_targets=_n(disagreement_impossible["probe_targets"]),
-            extra=_n(impossible_extra),
-        )
-        if impossible_extra > 0 else ""
-    )
 
     strip_rows = payload_["composition"]
     composition_html = _composition_strip_html(strip_rows, probe_targets)
@@ -1426,26 +1444,25 @@ def render_payload(conn, payload_, watch_dir=None):
         + _composition_xref(strip_rows, strip_rows)
     )
 
-    no_dns_hostnames = payload_["reason_split"]["no_dns"]
-    dangling_hostnames = payload_["reason_split"]["dangling_cname"]
-    multiplier = round(wide["hostnames"] / narrow["hostnames"], 1) if narrow["hostnames"] else 0.0
-
     # RV06: both caveats below are MISLEADING-NUMBER, qualifying this rung's
     # own headline ("N hostnames dark") - collapsed, each summary naming the
     # figure it qualifies (req 2/4), rather than sitting as open prose.
+    # RV12: summary heading AND body come from `payload_["dark"]` (built once
+    # in `build_payload`, and folded into `dark_figure.caveat` in the same
+    # order they render here) - this renderer never re-authors either
+    # sentence, so the payload's caveat text is always a true prefix of what
+    # the page shows.
     dark_val = (
         f'<div class="big">{_n(narrow["hostnames"])} hostnames dark <small>&middot; '
         f'{_n(narrow["probe_targets"])} probe targets</small></div>'
         f'{_composition_xref(strip_rows, dark_narrow_composition(conn))}'
         + _collapsed_caveat_html(
-            f'"Dark" has two definitions, {multiplier}&times; apart — '
-            f'{_n(narrow["hostnames"])} narrow vs {_n(wide["hostnames"])} wide',
-            f'<p>{_DARK_WIDE_GLOSS.format(no_dns_hostnames=_n(no_dns_hostnames), dangling_hostnames=_n(dangling_hostnames), wide_hostnames=_n(wide["hostnames"]), wide_targets=_n(wide["probe_targets"]), multiplier=multiplier)}</p>',
+            payload_["dark"]["wide_summary_html"],
+            f'<p>{payload_["dark"]["wide_gloss_html"]}</p>',
         )
         + _collapsed_caveat_html(
-            f'Two upstream fields disagree on which names are dark — '
-            f'{_n(disagreement_status["hostnames"])} vs {_n(disagreement_field["hostnames"])}',
-            f'<p>{_DARK_FIELD_DISAGREEMENT_CAVEAT.format(status_hostnames=_n(disagreement_status["hostnames"]), field_hostnames=_n(disagreement_field["hostnames"]), disagree_hostnames=_n(disagreement_gap["hostnames"]), impossible_hostnames=_n(disagreement_impossible["hostnames"]), impossible_targets_note=impossible_targets_note)}</p>',
+            payload_["dark"]["disagreement_summary_html"],
+            f'<p>{payload_["dark"]["disagreement_caveat_html"]}</p>',
         )
     )
 
