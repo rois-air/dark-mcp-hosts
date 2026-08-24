@@ -19,8 +19,9 @@ written here (R07's job) and no re-derivation of the judge's branch logic is
 attempted (R05's job) - this module only counts and groups what stage 4
 already wrote.
 
-stdlib only: html, itertools, json, os.
+stdlib only: hashlib, html, itertools, json, os.
 """
+import hashlib
 import html as html_lib
 import itertools
 import json
@@ -29,7 +30,6 @@ from urllib.parse import urlencode
 
 from darkhosts.capture_selection import mcp_seen as _mcp_seen, select_capture as _select_capture
 from darkhosts.config import BODY_SNIPPET_MAX as _BODY_SNIPPET_MAX
-from darkhosts.platforms import PLATFORMS as _DEFAULT_PLATFORMS
 
 from . import decisions, pipeline_reader
 
@@ -833,8 +833,54 @@ def _render_captures_stage(captures):
     return table + detail_blocks
 
 
+_RUN_PLATFORMS_FILE = "platforms.json"
+
+
+def resolve_run_platforms_db(run_dir):
+    """R17: the platforms.json a RUN was actually judged with - read from a
+    copy living beside that run's own data (`<run_dir>/platforms.json`),
+    NEVER this package's own copy, which can and does diverge from what
+    stage 4 saw (finding F01: the judging copy carried 74 entries including
+    the tenant-slot mechanism fields and a body fingerprint for the
+    platform behind the largest resolve group; this worktree's copy carries
+    73 and lacks that fingerprint, which turns a "never tried" row into a
+    false "tried and did not match").
+
+    Returns (entries, path, sha256_hex) when a run-associated copy exists
+    and parses as a JSON list; (None, None, None) when it does not - the
+    UNIDENTIFIED case the panel must state plainly rather than silently
+    substituting a file this run was never judged with."""
+    if not run_dir:
+        return None, None, None
+    path = os.path.join(run_dir, _RUN_PLATFORMS_FILE)
+    if not os.path.isfile(path):
+        return None, None, None
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        entries = json.loads(raw)
+    except json.JSONDecodeError:
+        return None, None, None
+    if not isinstance(entries, list):
+        return None, None, None
+    return entries, path, hashlib.sha256(raw).hexdigest()
+
+
+def _platforms_db_provenance_html(path, digest):
+    if path is None:
+        return (
+            '<p class="foot">platforms.json in force: <b>unidentified</b> - no copy was '
+            "found beside this run's own data, so no platform row is rendered rather than "
+            "one read from a file this run was never judged with.</p>"
+        )
+    return (
+        f'<p class="foot">platforms.json in force: <code>{_e(path)}</code>'
+        f' (sha256 <code>{_e(digest)}</code>)</p>'
+    )
+
+
 def _platform_row(platform_name, platforms_db):
-    if not platform_name:
+    if not platform_name or platforms_db is None:
         return None
     for entry in platforms_db:
         if entry.get("platform") == platform_name:
@@ -871,7 +917,8 @@ def _render_platform_fields(entry, selected_capture):
     return pairs
 
 
-def _stage4_html(verdict_row, captures, platforms_db):
+def _stage4_html(verdict_row, captures, platforms_db, platforms_db_path=None,
+                  platforms_db_digest=None, show_provenance=False):
     if verdict_row is UNKNOWN:
         return '<p class="null">UNKNOWN - no 04_verdicts.json for this run.</p>'
     if verdict_row is None:
@@ -904,17 +951,26 @@ def _stage4_html(verdict_row, captures, platforms_db):
     )
 
     platform_name = (verdict_row.get("verdict") or {}).get("platform")
-    entry = _platform_row(platform_name, platforms_db)
-    if entry is not None:
-        platform_html = (
-            '<h3><code>platforms.json</code> row in force</h3>'
-            + _kv_table(_render_platform_fields(entry, selected))
-        )
+    provenance_html = (
+        _platforms_db_provenance_html(platforms_db_path, platforms_db_digest)
+        if show_provenance else ""
+    )
+    if platforms_db is None:
+        platform_html = provenance_html
     else:
-        platform_html = (
-            '<p class="foot">No platforms.json row matched '
-            f'({_e(platform_name) if platform_name else "no platform"}).</p>'
-        )
+        entry = _platform_row(platform_name, platforms_db)
+        if entry is not None:
+            platform_html = (
+                provenance_html
+                + '<h3><code>platforms.json</code> row in force</h3>'
+                + _kv_table(_render_platform_fields(entry, selected))
+            )
+        else:
+            platform_html = (
+                provenance_html
+                + '<p class="foot">No platforms.json row matched '
+                f'({_e(platform_name) if platform_name else "no platform"}).</p>'
+            )
 
     return facts_html + inputs_html + platform_html
 
@@ -981,13 +1037,19 @@ def _stage_details(num, name, gist, body_html, open_stage=False):
 
 
 def render_target_panel(run_dir, target_id, host, platforms_db=None):
-    """R05: one target's whole pipeline history, six stages in pipeline
+    """R05/R17: one target's whole pipeline history, six stages in pipeline
     order, stage 4 (the takeover judge) open by default - it is the stage a
-    reviewer is here to check. platforms_db defaults to the pipeline's own
-    platforms.json but is injectable so a future richer schema can be tested
-    without this module changing."""
-    if platforms_db is None:
-        platforms_db = _DEFAULT_PLATFORMS
+    reviewer is here to check. platforms_db is resolved from a copy sitting
+    beside the RUN's own data (resolve_run_platforms_db) - never this
+    package's own darkhosts/platforms.json, which is not what stage 4 judged
+    the run with and can silently disagree with it (F01). Explicitly passing
+    platforms_db remains a test-only escape hatch (no provenance is known or
+    rendered for it); every real caller leaves it None."""
+    show_provenance = platforms_db is None
+    if show_provenance:
+        platforms_db, platforms_db_path, platforms_db_digest = resolve_run_platforms_db(run_dir)
+    else:
+        platforms_db_path = platforms_db_digest = None
 
     seed = pipeline_reader.read_seed(run_dir, target_id)
     captures = pipeline_reader.read_captures(run_dir, target_id)
@@ -1028,7 +1090,8 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
         _stage_details(3, "Classify", _state_gist(state),
                         _stage_dict_html(state, "Stage 3 never classified this target.")),
         _stage_details(4, "Takeover judge", _verdict_gist(verdict_row),
-                        _stage4_html(verdict_row, captures_for_stage4, platforms_db),
+                        _stage4_html(verdict_row, captures_for_stage4, platforms_db,
+                                     platforms_db_path, platforms_db_digest, show_provenance),
                         open_stage=True),
         _stage_details(5, "LLM narration",
                         "absent for this run" if llm_row is UNKNOWN or llm_row is None else "present",
