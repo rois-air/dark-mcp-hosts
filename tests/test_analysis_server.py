@@ -1084,7 +1084,20 @@ def _emitted_classes(html_bodies):
 
 # Every entry here is a real gap, named with why this test's own rendering
 # can't reach it - never a silent drop.
-_CSS_COVERAGE_EXEMPT = set()
+#
+# R11: the review-console classes below belong to /review, a route this
+# test never fetches - `_running_server` here has no `runs_dir`, so /review
+# always renders its "no stage-4 verdicts" placeholder with none of these
+# classes on the page. Coverage for them against real markup lives in
+# tests/test_analysis_review_visual_planes.py and the rest of the
+# tests/test_analysis_review_*.py suite, which render review.render_body
+# directly over a fixture runs_dir.
+_CSS_COVERAGE_EXEMPT = {
+    "btn", "c", "cols", "dec", "deck", "discriminating", "evidence", "foot",
+    "gist", "grp", "hd", "meta", "name", "num", "opts", "panel", "port", "q",
+    "qtab", "qtabs", "queue", "rb", "recheck", "region", "rh", "save", "sb",
+    "scope", "sh",
+}
 
 
 def test_every_style_class_is_emitted_by_some_route_or_explicitly_exempt(tmp_path):

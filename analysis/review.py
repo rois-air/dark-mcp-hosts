@@ -567,18 +567,24 @@ def _recheck_control_html(target_id, host, outcome=None):
 
 def _render_evidence_region(rows, selected, decisions_db_path=None, recheck_outcome=None):
     """The mockup's right-hand `Evidence` region: a placeholder until a row
-    is selected, and the six-stage panel (`render_target_panel`) plus the
-    decision deck (R07) once one is. `selected` is a (target_id, host)
-    pair, read off the query string by the server - `rows` (already tagged
-    with `_run_dir`) is how the region finds which run directory that pair
-    came from without a second directory scan, and how the deck finds the
+    is selected, and the six-stage panel (`render_target_panel`) once one
+    is. Returns `(evidence_html, deck_html)` - R11: the decision deck (R07)
+    is NOT part of this region's markup. It is a full-width plane lifted
+    out of both the evidence region and the two-column grid entirely, so
+    `render_body` places it as their sibling rather than nesting it here;
+    a decision is not part of the evidence and must never read as though
+    it shares evidence's column. `selected` is a (target_id, host) pair,
+    read off the query string by the server - `rows` (already tagged with
+    `_run_dir`) is how the region finds which run directory that pair came
+    from without a second directory scan, and how the deck finds the
     pair's group."""
     if selected is None:
         return (
             '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
             '<span class="c">select a row from a queue</span></div>'
             '<div class="rb"><p class="null">Pick a row on the left to see its whole pipeline '
-            "history, in order.</p></div></div>"
+            "history, in order.</p></div></div>",
+            "",
         )
     target_id, host = selected
     match = next(
@@ -612,26 +618,31 @@ def _render_evidence_region(rows, selected, decisions_db_path=None, recheck_outc
 
             existing = decisions.read_decision(target_id, host, db_path=decisions_db_path)
             group_pairs = group_members(rows, target_id, host)
-            deck_html = (
-                _recheck_control_html(target_id, host, recheck_outcome)
-                + _recorded_decision_html(existing)
-                + _decision_bar_html(target_id, host, group_pairs, disabled_reason=decision_disabled_reason)
-            )
-    return (
+            # The recheck control and the recorded-decision note stay inside
+            # the evidence panel - both are facts about this evidence, not
+            # the decision control itself (R11 only lifts the decision bar).
+            panel_html += _recheck_control_html(target_id, host, recheck_outcome)
+            panel_html += _recorded_decision_html(existing)
+            deck_html = _decision_bar_html(target_id, host, group_pairs, disabled_reason=decision_disabled_reason)
+    evidence_html = (
         '<div class="region evidence"><div class="rh"><span class="t">Evidence</span>'
         f'<span class="c"><code>{_e(target_id)}</code></span></div>'
-        f'<div class="rb">{panel_html}{deck_html}</div></div>'
+        f'<div class="rb">{panel_html}</div></div>'
     )
+    return evidence_html, deck_html
 
 
 def render_body(runs_dir, selected=None, decisions_db_path=None, recheck_outcome=None):
     """The /review page body: the mockup's two-column `.cols` layout - a
     collapsible queue region on the left, an evidence panel on the right
-    that renders `render_target_panel` plus the decision deck (R07) for
-    `selected` (a (target_id, host) pair) once a row is picked, and a
-    placeholder before that. `recheck_outcome` (R10) is the ephemeral
-    result of a live re-check POST that produced this render, shown once
-    and never persisted - the next GET of this same target renders none.
+    that renders `render_target_panel` for `selected` (a (target_id, host)
+    pair) once a row is picked, and a placeholder before that. R11: the
+    decision deck (R07) is rendered as a full-width plane AFTER `.cols`
+    closes - a sibling of the two-column grid, never its descendant nor
+    the evidence region's, because a decision is not part of the evidence.
+    `recheck_outcome` (R10) is the ephemeral result of a live re-check POST
+    that produced this render, shown once and never persisted - the next
+    GET of this same target renders none.
     """
     rows = load_verdict_rows(runs_dir)
     if not rows:
@@ -681,7 +692,7 @@ def render_body(runs_dir, selected=None, decisions_db_path=None, recheck_outcome
         )
     )
 
-    evidence_html = _render_evidence_region(rows, selected, decisions_db_path, recheck_outcome)
+    evidence_html, deck_html = _render_evidence_region(rows, selected, decisions_db_path, recheck_outcome)
 
     return (
         '<div class="cols">'
@@ -692,6 +703,7 @@ def render_body(runs_dir, selected=None, decisions_db_path=None, recheck_outcome
         "</details>"
         f"{evidence_html}"
         "</div>"
+        f"{deck_html}"
     )
 
 
