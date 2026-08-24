@@ -735,6 +735,34 @@ def _distinct(conn, expr, source="inventory_host_derived"):
     return [r[0] for r in rows]
 
 
+def _apply_axis_suppression(filters, key, values, label, fallback):
+    """RV03: general rule for any axis whose options are the DB's OWN
+    current distinct values (provenance/arm/snapshot - never the fixed
+    enum lists like domain_class/paas_zone/mcp_confidence, which render
+    every option unconditionally by design, D32) - a loaded population
+    holding fewer than two distinct values cannot narrow the result set,
+    so the control must not render at all, and stays that way with zero
+    code change here if a future arm changes the count. When suppressed,
+    any value still arriving for it in the query string (a stale bookmark)
+    is dropped and reported by name, the same way an unrecognised value
+    already is - never silently applied.
+
+    Returns (renders, note): `renders` is False when the axis must not be
+    drawn; `filters[key]` is always left safe to pass to `_apply_filters`.
+    """
+    if len(set(values)) >= 2:
+        filters[key], note = _validate_choice(filters[key], tuple(values), label, fallback)
+        return True, note
+    raw = filters[key]
+    filters[key] = ""
+    if raw:
+        return False, (
+            f"{label} has fewer than 2 distinct values loaded - its filter is "
+            f"hidden, so {raw!r} was dropped."
+        )
+    return False, None
+
+
 def _select_field(name, options, current, label):
     opts = ['<option value="">any</option>']
     for value, text in options:
@@ -893,12 +921,12 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         filters["last_seen_source"], _LAST_SEEN_SOURCE_OPTIONS, "last-seen source", "all sources")
     filters["takeover"], takeover_note = _validate_choice(
         filters["takeover"], tuple(TAKEOVER_LABELS), "takeover state", "all takeover states")
-    filters["provenance"], provenance_note = _validate_choice(
-        filters["provenance"], tuple(provenance_values), "provenance value", "all provenance values")
-    filters["arm"], arm_note = _validate_choice(
-        filters["arm"], tuple(arm_values), "arm", "all arms")
-    filters["snapshot"], snapshot_note = _validate_choice(
-        filters["snapshot"], tuple(snapshot_values), "snapshot", "all snapshots")
+    provenance_renders, provenance_note = _apply_axis_suppression(
+        filters, "provenance", provenance_values, "provenance value", "all provenance values")
+    arm_renders, arm_note = _apply_axis_suppression(
+        filters, "arm", arm_values, "arm", "all arms")
+    snapshot_renders, snapshot_note = _apply_axis_suppression(
+        filters, "snapshot", snapshot_values, "snapshot", "all snapshots")
     filters["domain_class"], domain_class_note = _validate_choice(
         filters["domain_class"], domain_class_values, "domain class", "all domain classes")
     filters["kind"], kind_note = _validate_choice(
@@ -937,9 +965,11 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         _select_field("last_seen_live", _last_seen_live_options(resolved_now.date().isoformat()), filters["last_seen_live"], "Last seen live"),
         _select_field("last_seen_source", _opt_pairs(_LAST_SEEN_SOURCE_OPTIONS), filters["last_seen_source"], "Last seen source"),
         _select_field("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
-        _select_field("provenance", _opt_pairs(provenance_values), filters["provenance"], _provenance_label(conn)),
-        _select_field("arm", _opt_pairs(arm_values), filters["arm"], "Arm"),
-        _select_field("snapshot", _opt_pairs(snapshot_values), filters["snapshot"], "Snapshot"),
+        # RV03: rendered only when the axis actually holds >=2 distinct
+        # values on this census - see _apply_axis_suppression.
+        _select_field("provenance", _opt_pairs(provenance_values), filters["provenance"], _provenance_label(conn)) if provenance_renders else "",
+        _select_field("arm", _opt_pairs(arm_values), filters["arm"], "Arm") if arm_renders else "",
+        _select_field("snapshot", _opt_pairs(snapshot_values), filters["snapshot"], "Snapshot") if snapshot_renders else "",
         _select_field("domain_class", _opt_pairs(domain_class_values), filters["domain_class"], "Domain class"),
         _select_field("kind", _opt_pairs(_KIND_OPTIONS), filters["kind"], "Kind"),
         # D36: a free-text zone box returned a silent zero on any typo/case

@@ -1078,6 +1078,68 @@ def test_provenance_label_names_zero_coverage_when_nothing_narrows(tmp_path):
         conn2.close()
 
 
+# --- RV03: a filter axis with fewer than 2 distinct loaded values doesn't render ---
+
+def test_provenance_control_is_absent_when_null_on_every_row(tmp_path):
+    # analysis_snapshot_d06_web is a single-run load: provenance is NULL on
+    # every row (never landed upstream for this arm - D46), and a single
+    # snapshot/arm load also gives `arm`/`snapshot` exactly one distinct
+    # value each. All three are the DB-distinct-backed axes RV03 covers, and
+    # none of the three can narrow anything on this fixture.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        body = targets.render_body(conn2, "", now=NOW)
+        assert 'name="provenance"' not in body
+        assert 'name="arm"' not in body
+        assert 'name="snapshot"' not in body
+        # A general data-driven rule, not a special case: every OTHER select
+        # axis (backed by a fixed enum, never suppressed by this rule) is
+        # still present on the same render.
+        assert 'name="mcp_confidence"' in body
+        assert 'name="kind"' in body
+    finally:
+        conn2.close()
+
+
+def test_provenance_control_appears_with_two_or_more_distinct_values(conn):
+    # The D09 fixture carries 2 distinct real provenance values (see
+    # test_provenance_label_states_its_own_coverage) - the control must
+    # render, with both of them as selectable options.
+    body = targets.render_body(conn, "", now=NOW)
+    select_html = re.search(r'<select name="provenance">(.*?)</select>', body, re.DOTALL).group(1)
+    option_values = [v for v in re.findall(r'<option value="([^"]*)"', select_html) if v]
+    assert set(option_values) == {"PUBLISHED_LISTING", "CERT_OR_WEB_PROPERTY", "ABSENT"}
+
+
+def test_a_stale_bookmarked_value_for_a_suppressed_axis_is_dropped_and_named(tmp_path):
+    # RV03 requirement 3: a query string naming a value for a suppressed
+    # axis must not apply it - and must report the drop by naming the axis,
+    # the same way an unrecognised value already is - even though
+    # PUBLISHED_LISTING is a perfectly real provenance value elsewhere; it
+    # is not usable here because this census has no second distinct value.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        unfiltered_total = targets.query_targets(conn2, {}, now=NOW)[1]
+        body = targets.render_body(conn2, "provenance=PUBLISHED_LISTING", now=NOW)
+        unescaped = html.unescape(body)
+        assert "provenance" in unescaped
+        assert "dropped" in unescaped
+        assert "PUBLISHED_LISTING" in unescaped
+        assert f"{unfiltered_total} host row" in unescaped
+        # Not carried into a link a reader would re-follow.
+        assert "provenance=PUBLISHED_LISTING" not in body
+    finally:
+        conn2.close()
+
+
 def test_checked_at_caveat_names_the_never_in_scope_reason(conn):
     # D46/D56: 5 of this fixture's 8 host rows have no stage-4 verdict at
     # all - the other 3 do carry a verdict, and this fixture's own

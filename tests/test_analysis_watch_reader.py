@@ -129,6 +129,28 @@ def test_provenance_filter_narrows_the_table_not_the_headline():
     assert "old-registered.example" in unfiltered
 
 
+# --- RV03: this page's own provenance filter is a different control from
+# targets.py's - it must keep rendering unconditionally, even on a run
+# where every dark row shares the same provenance, unlike the targets
+# table axis RV03 makes conditional on the census having >=2 distinct values.
+
+def test_provenance_filter_still_renders_unconditionally_with_one_distinct_value():
+    run = {
+        "date": "2026-08-20", "names_watched": 10, "dark": 1,
+        "sources": {"solo.example": ["run"]},
+        "takeoverable": [
+            {"host": "solo.example", "resolution_status": "NO_DNS", "rdap_status": "UNREGISTERED",
+             "verdict": {"takeoverable": True, "method": "RDAP_UNREGISTERED", "platform": None,
+                         "confidence": "high", "review": False},
+             "provenance": "PUBLISHED_LISTING", "checked_at": "2026-08-20T00:00:00Z"},
+        ],
+        "dark_not_takeoverable": [],
+    }
+    assert watch_reader.provenance_options(run) == ["PUBLISHED_LISTING"]
+    body = watch_reader.render_takeoverable_stage(run, total_names=1000)
+    assert 'name="provenance"' in body
+
+
 def test_provenance_options_includes_absent_for_rows_missing_it():
     run = watch_reader.load_run(WATCH_DIR, date="2026-08-16")
     assert watch_reader.provenance_options(run) == [
