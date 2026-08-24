@@ -294,9 +294,9 @@ def _matrix_cell_class(a, b):
     return ""
 
 
-def _overlap_card_html(conn):
-    snapshots, matrix = overlap_matrix(conn)
-    multi, total = multi_run_share(conn)
+def _overlap_card_html(overlap_data):
+    snapshots, matrix = overlap_data["snapshots"], overlap_data["matrix"]
+    multi, total = overlap_data["multi"], overlap_data["total"]
     pct = round(100 * multi / total, 1) if total else 0
 
     if not snapshots:
@@ -331,7 +331,7 @@ def _overlap_card_html(conn):
         f'<table class="mx"><thead><tr><th></th>{header_cells}</tr></thead>'
         f"<tbody>{''.join(body_rows)}</tbody></table>"
         f'<div class="caveat">{_ARM_CAVEAT}</div>'
-        f"{_seedless_caveat_html(conn)}"
+        f"{overlap_data['seedless_caveat_html']}"
         "<details><summary>show the query</summary><pre>"
         f"{_e(OVERLAP_SQL)};\n{_e(derivations.SEEDLESS_STATE_SQL)}</pre></details>"
         f"{cards.followups_html(MULTI_RUN_TARGET_LIST_SQL, [f'Which {_n(multi)} targets are shared across more than one run?'])}"
@@ -350,9 +350,19 @@ def _mini_bands_html(bands, order):
     )
 
 
-def _per_run_funnel_html(conn, run):
+def _per_run_funnel_data(conn, run):
+    """RV13: the data `_per_run_funnel_html` needs for one run, computed
+    once in `build_runs_payload` - `_per_run_funnel_html` becomes a pure
+    function of this dict, no connection required."""
     snapshot = run["snapshot"]
     confidence, access, total = per_run_bands(conn, snapshot)
+    return {"run": run, "confidence": confidence, "access": access, "total": total}
+
+
+def _per_run_funnel_html(run_data):
+    run, confidence, access, total = (
+        run_data["run"], run_data["confidence"], run_data["access"], run_data["total"]
+    )
     if run["source_counts"]:
         # D35: this is NOT a partition of `total` - a name listed by more
         # than one source (e.g. two registries surveying the same server)
@@ -380,7 +390,7 @@ def _per_run_funnel_html(conn, run):
     )
     return (
         '<div class="run-funnel">'
-        f'<h4>{cards.run_link_html(snapshot)} <span class="n">{_e(run["arm"])} &middot; {_n(total)} targets'
+        f'<h4>{cards.run_link_html(run["snapshot"])} <span class="n">{_e(run["arm"])} &middot; {_n(total)} targets'
         f'{union_note}</span></h4>'
         f'<p class="gloss">{sources}</p>'
         f'<div class="bands">{_mini_bands_html(confidence, _CONFIDENCE_ORDER)}</div>'
@@ -396,15 +406,14 @@ def _funnels_state_counts_sql_for(snapshot):
     return f"SELECT mcp_state, count(*) FROM state WHERE snapshot={derivations._sql_literal(snapshot)} GROUP BY mcp_state"
 
 
-def _funnels_card_html(conn):
-    runs = list_runs(conn)
+def _funnels_card_html(runs, per_run):
     if not runs:
         return ""
     heading = (
         f"{len(runs)} runs, funneled separately — never summed into one trend"
         if len(runs) != 1 else "1 run loaded, funneled on its own"
     )
-    funnels = "".join(_per_run_funnel_html(conn, r) for r in runs)
+    funnels = "".join(_per_run_funnel_html(rd) for rd in per_run)
     queries = ";\n".join(_funnels_state_counts_sql_for(r["snapshot"]) for r in runs)
     return cards.render_raw_card(
         f"<h3>{heading}</h3>"
@@ -416,15 +425,48 @@ def _funnels_card_html(conn):
     )
 
 
+def build_runs_payload(conn):
+    """RV13: every value `render_runs_payload` needs to build the exact
+    `<section id="runs">` HTML `render_runs_body` has always produced. The
+    diff and retracted-verdict cards (D12/D13, `diff.py`/`retractions.py`)
+    stay those modules' own contract - out of this story's scope, so their
+    already-rendered HTML is carried through the payload as-is, the same way
+    `funnel.build_payload` carries `watch_reader`'s output through
+    unmodified."""
+    snapshots, matrix = overlap_matrix(conn)
+    multi, total = multi_run_share(conn)
+    runs = list_runs(conn)
+    per_run = [_per_run_funnel_data(conn, r) for r in runs]
+    return {
+        "overlap": {
+            "snapshots": snapshots, "matrix": matrix, "multi": multi, "total": total,
+            "seedless_caveat_html": _seedless_caveat_html(conn),
+        },
+        "runs": runs,
+        "per_run": per_run,
+        "diff_html": diff.render_diff_cards_html(conn),
+        "retracted_html": retractions.render_retracted_cards_html(conn),
+        "loaded_arms": set(funnel._arm_run_counts(conn)),
+    }
+
+
 def render_runs_body(conn):
+    """`render_runs_payload(build_runs_payload(conn))` - see there for what
+    each half owns. Kept as the entry point `server.py` calls so the route
+    is unaffected by the RV13 split."""
+    return render_runs_payload(build_runs_payload(conn))
+
+
+def render_runs_payload(payload_):
     """The full `<section id="runs">` body: the overlap matrix card (mockup's
     first #runs card), D12's comparability-gated diff card(s) (mockup's
     second #runs card), D13/D33's retracted-verdict card(s) (mockup's third
     #runs card, read from the census DB's `verdicts` table - never the
-    `state` table), and the per-run funnels card the story requires."""
+    `state` table), and the per-run funnels card the story requires. Takes
+    no connection - every fact it needs is already in `payload_`."""
     body = (
-        _overlap_card_html(conn) + diff.render_diff_cards_html(conn)
-        + retractions.render_retracted_cards_html(conn) + _funnels_card_html(conn)
+        _overlap_card_html(payload_["overlap"]) + payload_["diff_html"]
+        + payload_["retracted_html"] + _funnels_card_html(payload_["runs"], payload_["per_run"])
     )
     page = (
         '<section id="runs"><h2>How the runs relate '
@@ -442,7 +484,7 @@ def render_runs_body(conn):
     # funnel page already enforces, rather than a permissive shape-only one.
     funnel._assert_no_pooled_percentage(
         page,
-        loaded_arms=set(funnel._arm_run_counts(conn)),
+        loaded_arms=payload_["loaded_arms"],
         extra_allowed_patterns=(re.compile(r"\([\d.]+%\) appear in more than one run"),),
     )
     return page
@@ -631,8 +673,9 @@ def _further_states_details_html(conn, snapshot, top_n):
     )
 
 
-def _drill_state_card_html(conn, snapshot, run_total):
-    """The mockup's #drill state partition, rewritten (D21) to name the
+def _drill_state_card_data(conn, snapshot, run_total):
+    """RV13: every value `cards.render_card` needs for the mockup's #drill
+    state partition, rewritten (D21) to name the
     FINDING with its number - the axis-only heading ("The state partition
     for <snapshot>") this replaces is exactly what render_card's own
     no-number guard raises on. D45: further rewritten off a second
@@ -836,24 +879,55 @@ def _drill_state_card_html(conn, snapshot, run_total):
             "</p>"
         )
 
-    return cards.render_card(
-        heading,
-        meaning,
-        card,
-        headers=_DRILL_STATE_HEADERS,
-        numeric_columns={"targets", "pct"},
-        mono_columns={"state"},
-        partition=cards.PartitionSpec(
+    return {
+        "heading": heading,
+        "meaning": meaning,
+        "card": card,
+        "headers": _DRILL_STATE_HEADERS,
+        "numeric_columns": {"targets", "pct"},
+        "mono_columns": {"state"},
+        "partition": cards.PartitionSpec(
             column="targets", expected_total=run_total, label="Total", pct_column="pct"
         ),
-        extra_html=partition_note_html + _further_states_details_html(conn, snapshot, DRILL_TOP_N),
-        followups=state_followups,
-        anchor=f"drill-state-{snapshot}",
-        snapshot=snapshot,
-    )
+        "extra_html": partition_note_html + _further_states_details_html(conn, snapshot, DRILL_TOP_N),
+        "followups": state_followups,
+        "anchor": f"drill-state-{snapshot}",
+        "snapshot": snapshot,
+    }
+
+
+def _drill_state_card_html(card_data):
+    return cards.render_card(**card_data)
+
+
+def build_drilldown_payload(conn, snapshot):
+    """RV13: every value `render_drilldown_payload` needs for one run's
+    drilldown - `run` (None when `snapshot` names no loaded run), the
+    `_drill_state_card_data` kwargs, and the set of loaded arms the page's
+    own pooled-percentage guard checks against. Takes no connection at
+    render time - `render_drilldown_payload` is pure over this dict."""
+    runs = {r["snapshot"]: r for r in list_runs(conn)}
+    run = runs.get(snapshot)
+    if run is None:
+        return {"run": None}
+    return {
+        "run": run,
+        "card_data": _drill_state_card_data(conn, snapshot, run["targets"]),
+        "loaded_arms": set(funnel._arm_run_counts(conn)),
+    }
 
 
 def render_drilldown_body(conn, snapshot, extra_html="", note=None, picker_html=""):
+    """`render_drilldown_payload(build_drilldown_payload(...), ...)` - see
+    there for what each half owns. Kept as the entry point `server.py`
+    calls so the route is unaffected by the RV13 split."""
+    return render_drilldown_payload(
+        build_drilldown_payload(conn, snapshot), snapshot,
+        extra_html=extra_html, note=note, picker_html=picker_html,
+    )
+
+
+def render_drilldown_payload(payload_, snapshot, extra_html="", note=None, picker_html=""):
     """The `<section id="drill">` header + state card for one run
     (mockup.html #drill). `picker_html` (D93) is rendered first inside the
     section, ahead of the h2/state-card/follow-ups - it is the one control
@@ -865,10 +939,10 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None, picker_html=
     `resolve_snapshot` - rendered the same way targets.py's own
     page/zone/page_size rejection notes are, so a bad `?snapshot=` on this
     route says so instead of rendering "No run selected" with no
-    explanation of why the value it was given didn't apply."""
+    explanation of why the value it was given didn't apply. Takes no
+    connection - every fact it needs is already in `payload_`."""
     note_html = f'<p class="null">{_e(note)}</p>' if note else ""
-    runs = {r["snapshot"]: r for r in list_runs(conn)}
-    run = runs.get(snapshot)
+    run = payload_["run"]
     if run is None:
         return (
             f'<section id="drill">{picker_html}<h2>No run selected</h2>'
@@ -876,7 +950,7 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None, picker_html=
         )
     commit = _short_commit(run["code_commit"])
     subtitle = f'arm: {run["arm"]} &middot; {_n(run["targets"])} targets &middot; code_commit {_e(commit)}'
-    card_html = _drill_state_card_html(conn, snapshot, run["targets"])
+    card_html = _drill_state_card_html(payload_["card_data"])
     # D55 checked this on `card_html` alone, before `extra_html` (the chat
     # panel) is appended - the chat renders arbitrary query results the
     # model chose, not developer-authored copy, and a text column
@@ -897,7 +971,7 @@ def render_drilldown_body(conn, snapshot, extra_html="", note=None, picker_html=
     # single-run or name no arm at all, so they stay as explicit exemptions.
     funnel._assert_no_pooled_percentage(
         card_html,
-        loaded_arms=set(funnel._arm_run_counts(conn)),
+        loaded_arms=payload_["loaded_arms"],
         extra_allowed_patterns=(
             re.compile(r"— [\d.]+% of everything it probed"),
             # D86: the host-grain heading's own single-run rate, over every

@@ -2260,3 +2260,113 @@ def test_review_axis_reuses_the_same_apply_filters_clause_for_the_whole_union():
         assert count == expected, value
     where_sql, params = targets._apply_filters({"review": ""}, NOW)
     assert db.execute(f"SELECT count(*) FROM t{where_sql}", params).fetchone()[0] == 3
+
+
+# --- RV13: build_payload/render_payload split ---------------------------------
+
+def test_render_body_is_render_payload_of_build_payload(conn):
+    # AC2: the page is byte-for-byte the same whether produced the old,
+    # monolithic way or via the RV13 split - render_body IS the composition,
+    # not merely equivalent to it.
+    payload_ = targets.build_payload(conn, "mcp_confidence=CONFIRMED", now=NOW)
+    assert targets.render_payload(payload_) == targets.render_body(conn, "mcp_confidence=CONFIRMED", now=NOW)
+
+
+def test_render_payload_needs_no_connection_at_all(conn):
+    # AC1's own claim, made concrete: a client holding the payload can render
+    # the page with zero further queries. Proven by closing the connection
+    # build_payload used and rendering from the payload alone afterwards.
+    payload_ = targets.build_payload(conn, "expand=multi.example", now=NOW)
+    expected = targets.render_body(conn, "expand=multi.example", now=NOW)
+    conn.close()
+    assert targets.render_payload(payload_) == expected
+
+
+def test_build_payload_carries_the_filter_state_in_force(conn):
+    payload_ = targets.build_payload(conn, "mcp_confidence=CONFIRMED&kind=name", now=NOW)
+    assert payload_["filters"]["mcp_confidence"] == "CONFIRMED"
+    assert payload_["filters"]["kind"] == "name"
+    assert payload_["persisted"] == {"mcp_confidence": "CONFIRMED", "kind": "name"}
+
+
+def test_build_payload_rows_carry_the_rollup_chosen_values(conn):
+    payload_ = targets.build_payload(conn, "", now=NOW)
+    expected_rows, expected_total = targets.query_targets(conn, {}, now=NOW)
+    assert payload_["rows"] == expected_rows
+    assert payload_["total"] == expected_total
+
+
+def test_build_payload_expansion_rows_match_port_rows_for_every_expanded_host(conn):
+    payload_ = targets.build_payload(conn, "expand=multi.example", now=NOW)
+    assert payload_["expanded"] == {"multi.example"}
+    assert payload_["expansion_rows"] == {"multi.example": targets.port_rows(conn, "multi.example")}
+
+
+def test_build_payload_expansion_rows_has_no_entry_for_an_unexpanded_host(conn):
+    payload_ = targets.build_payload(conn, "expand=multi.example", now=NOW)
+    assert "dark1.example" not in payload_["expansion_rows"]
+
+
+def test_build_payload_expand_naming_an_unknown_host_is_dropped_and_noted(conn):
+    payload_ = targets.build_payload(conn, "expand=zzz-not-a-host.invalid", now=NOW)
+    assert payload_["expanded"] == set()
+    assert payload_["expansion_rows"] == {}
+    assert any("zzz-not-a-host.invalid" in n for n in payload_["notes"])
+
+
+def test_build_payload_filter_options_present_for_a_multi_valued_axis(combined_conn):
+    payload_ = targets.build_payload(combined_conn, "", now=NOW)
+    assert "arm" in payload_["filter_options"]
+    assert payload_["axis_renders"]["arm"] is True
+    arm_values = {v for v, _ in payload_["filter_options"]["arm"]}
+    assert len(arm_values) >= 2
+
+
+def test_build_payload_filter_options_absent_when_axis_suppressed(tmp_path):
+    # AC4: fewer than 2 distinct values loaded (RV03) means the axis is
+    # entirely ABSENT from filter_options - never a present-but-empty list.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        payload_ = targets.build_payload(conn2, "", now=NOW)
+        assert "arm" not in payload_["filter_options"]
+        assert "snapshot" not in payload_["filter_options"]
+        assert payload_["axis_renders"]["arm"] is False
+        assert payload_["axis_renders"]["snapshot"] is False
+        # a fixed-enum axis (never DB-suppressed) is still present
+        assert "mcp_confidence" in payload_["filter_options"]
+        assert "kind" in payload_["filter_options"]
+    finally:
+        conn2.close()
+
+
+def test_build_payload_stale_value_for_a_suppressed_axis_is_dropped_and_named(tmp_path):
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    conn2 = sqlite3.connect(db_path)
+    try:
+        inventory.ensure_views(conn2)
+        derive.ensure_view(conn2)
+        payload_ = targets.build_payload(conn2, "arm=registry", now=NOW)
+        assert payload_["filters"]["arm"] == ()
+        assert any("arm" in n and "dropped" in n for n in payload_["notes"])
+    finally:
+        conn2.close()
+
+
+def test_build_payload_notes_are_plain_text_never_markup(conn):
+    payload_ = targets.build_payload(conn, "page=abc&paas_zone=not-a-zone", now=NOW)
+    for note in payload_["notes"]:
+        assert "<" not in note and ">" not in note
+
+
+def test_build_payload_page_and_pager_state_matches_query_targets(conn):
+    payload_ = targets.build_payload(conn, "page_size=2&page=2", now=NOW)
+    assert payload_["page"] == 2
+    assert payload_["page_size"] == 2
+    rows, total = targets.query_targets(conn, {}, page=2, page_size=2, now=NOW)
+    assert payload_["rows"] == rows
+    assert payload_["total"] == total

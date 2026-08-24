@@ -611,8 +611,8 @@ def test_bare_percentage_guard_runs_on_targets_runs_and_drill_over_http(tmp_path
     pooled = "<p>MCP_OPEN is 38.0% of the pooled arm.</p>"
 
     monkeypatch.setattr(targets, "_checked_at_caveat", lambda conn: pooled)
-    monkeypatch.setattr(runs, "_overlap_card_html", lambda conn: pooled)
-    monkeypatch.setattr(runs, "_drill_state_card_html", lambda conn, snapshot, run_total: pooled)
+    monkeypatch.setattr(runs, "_overlap_card_html", lambda overlap_data: pooled)
+    monkeypatch.setattr(runs, "_drill_state_card_html", lambda card_data: pooled)
 
     import http.client
     import threading

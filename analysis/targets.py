@@ -1084,7 +1084,21 @@ def _nav_query_string(persisted, page_size, page):
     return filters_to_query_string({**persisted, "page": str(page), "page_size": str(page_size)})
 
 
-def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
+def build_payload(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
+    """RV13: every value `render_payload` needs to build the exact `<section
+    id="targets">` HTML `render_body` has always produced - the filter state
+    in force, each axis's available options (already respecting RV03's
+    fewer-than-two-values suppression and RV10's multi-select), the page's
+    rows at their rollup-chosen values, and the expansion rows for any
+    expanded host - so a client holding this dict could render the page
+    without a second query (AC1). `filter_options` carries a key for an axis
+    ONLY when that axis actually renders; a suppressed axis (arm/snapshot/
+    review with fewer than 2 distinct values loaded) is simply absent from
+    the dict, never present with an empty/placeholder list (AC4).
+
+    Every DB read this page needs happens here - `render_payload` takes no
+    connection at all, so `render_body` is exactly `render_payload(
+    build_payload(conn, query_string, page_size, now))`."""
     params, multi_params = _parse_query_string_with_multi(query_string)
     page, page_note = _parse_page(params.get("page"))
     page_size, size_note = _parse_page_size(params.get("page_size"), page_size)
@@ -1159,43 +1173,134 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         f"expand={','.join(rejected_expand)!r} isn't a host on this page — dropped."
         if rejected_expand else None
     )
+    # RV13 AC1: the expansion rows for every currently-expanded host, so a
+    # client can render an expanded row without a second query.
+    expansion_rows = {host: port_rows(conn, host) for host in expanded}
 
     def _opt_pairs(values):
         return [(v, v) for v in values]
 
-    filter_html = "".join([
-        _select_field("mcp_confidence", _opt_pairs(_MCP_CONFIDENCE_OPTIONS), filters["mcp_confidence"], "MCP confidence"),
+    # RV13 AC4: a key is present here ONLY for an axis that actually
+    # renders - `arm`/`snapshot`/`review` are added below, conditionally, so
+    # a suppressed axis never appears with an empty list.
+    filter_options = {
+        "mcp_confidence": _opt_pairs(_MCP_CONFIDENCE_OPTIONS),
         # RV10: multi-select - mcp_state/takeover/arm only, per the user's
         # decision; every other axis on this form stays single-select.
-        _select_field_multi("mcp_state", _opt_pairs(_MCP_STATE_OPTIONS), filters["mcp_state"], "MCP state"),
-        _select_field("last_seen_live", _last_seen_live_options(resolved_now.date().isoformat()), filters["last_seen_live"], "Last seen live"),
-        _select_field("last_seen_source", _opt_pairs(_LAST_SEEN_SOURCE_OPTIONS), filters["last_seen_source"], "Last seen source"),
-        _select_field_multi("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
-        # RV03: rendered only when the axis actually holds >=2 distinct
-        # values on this census - see _apply_axis_suppression_multi.
-        _select_field_multi("arm", _opt_pairs(arm_values), filters["arm"], "Arm") if arm_renders else "",
-        _select_field("snapshot", _opt_pairs(snapshot_values), filters["snapshot"], "Snapshot") if snapshot_renders else "",
-        _select_field("domain_class", _opt_pairs(domain_class_values), filters["domain_class"], "Domain class"),
-        _select_field("kind", _opt_pairs(_KIND_OPTIONS), filters["kind"], "Kind"),
+        "mcp_state": _opt_pairs(_MCP_STATE_OPTIONS),
+        "last_seen_live": _last_seen_live_options(resolved_now.date().isoformat()),
+        "last_seen_source": _opt_pairs(_LAST_SEEN_SOURCE_OPTIONS),
+        "takeover": _TAKEOVER_OPTIONS,
+        "domain_class": _opt_pairs(domain_class_values),
+        "kind": _opt_pairs(_KIND_OPTIONS),
         # D36: a free-text zone box returned a silent zero on any typo/case
         # mismatch ("Workers.dev") - against this page's own rule that a zero
         # means the census never looked. A select over the fixed watchlist
         # can't be typed wrong.
-        _select_field("paas_zone", _opt_pairs(sorted(classify.PAAS_ZONES)), filters["paas_zone"], "Zone"),
-        _select_field("dark_reach", _DARK_REACH_OPTIONS, filters["dark_reach"], "Dark reachability"),
-        # RV23: rendered only when stage 4 has judged at least one row on
-        # this census (>=2 distinct states, RV03) - see _review_state_values.
-        _select_field("review", _ordered_review_options(review_values), filters["review"], "Review") if review_renders else "",
-        f'<label>Host contains<input name="host" value="{_e(filters["host"])}" placeholder="e.g. herenow"></label>',
-        '<label>Rows per page<input type="number" name="page_size" '
-        f'min="{MIN_PAGE_SIZE}" max="{MAX_PAGE_SIZE}" value="{page_size}"></label>',
-        '<button type="submit">Apply</button>',
-    ])
+        "paas_zone": _opt_pairs(sorted(classify.PAAS_ZONES)),
+        "dark_reach": _DARK_REACH_OPTIONS,
+    }
+    # RV03: rendered only when the axis actually holds >=2 distinct
+    # values on this census - see _apply_axis_suppression(_multi).
+    if arm_renders:
+        filter_options["arm"] = _opt_pairs(arm_values)
+    if snapshot_renders:
+        filter_options["snapshot"] = _opt_pairs(snapshot_values)
+    # RV23: rendered only when stage 4 has judged at least one row on
+    # this census (>=2 distinct states, RV03) - see _review_state_values.
+    if review_renders:
+        filter_options["review"] = _ordered_review_options(review_values)
 
     # From the VALIDATED `filters` (not raw `params`) - a rejected paas_zone
     # value must not survive into the pager/expand links, or a reader
     # paging forward would silently re-apply the very typo just flagged.
     persisted = {k: v for k, v in filters.items() if k in FILTER_KEYS and v}
+
+    notes = [n for n in (
+        page_note, size_note, zone_note, host_note,
+        mcp_confidence_note, mcp_state_note, last_seen_source_note, takeover_note,
+        arm_note, snapshot_note, domain_class_note, kind_note,
+        last_seen_live_note, dark_reach_note, expand_note, review_note,
+    ) if n]
+
+    ip_summary = ip_keyed_summary(conn)
+    empty_date_caveat_html = _EMPTY_DATE_CAVEAT.format(
+        ip_total=f'{ip_summary["total"]:,}',
+        ip_mcp_positive=f'{ip_summary["mcp_positive"]:,}',
+        ip_open=f'{ip_summary["open_count"]:,}',
+        reason=inventory.IP_EXCLUSION_REASON,
+        view_clause=_ip_view_clause(_ip_rows_surviving_filter(conn, filters, resolved_now)),
+    )
+    checked_at_caveat_html = _checked_at_caveat(conn)
+    dark_reachability_caveat_html = _dark_reachability_caveat(conn)
+    ip_summary_details_html = (
+        "<details><summary>show the query</summary><pre>"
+        f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
+    )
+    ip_followups_html = cards.followups_html(
+        IP_KEYED_BY_SNAPSHOT_SQL,
+        [f'Which snapshots contributed the {ip_summary["total"]:,} IP-keyed rows?'],
+    )
+
+    return {
+        "filters": filters,
+        "persisted": persisted,
+        "filter_options": filter_options,
+        "axis_renders": {"arm": arm_renders, "snapshot": snapshot_renders, "review": review_renders},
+        "page": page, "page_size": page_size, "now": resolved_now,
+        "rows": rows, "total": total, "port_total": port_total,
+        "orphans_hidden": orphans_hidden,
+        "expanded": expanded, "expansion_rows": expansion_rows,
+        "notes": notes,
+        "ip_summary": ip_summary,
+        "empty_date_caveat_html": empty_date_caveat_html,
+        "ip_summary_details_html": ip_summary_details_html,
+        "checked_at_caveat_html": checked_at_caveat_html,
+        "dark_reachability_caveat_html": dark_reachability_caveat_html,
+        "ip_followups_html": ip_followups_html,
+    }
+
+
+def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
+    """`render_payload(build_payload(...))` - see there for what each half
+    owns. Kept as the entry point `server.py` calls so the route is
+    unaffected by the RV13 split."""
+    return render_payload(build_payload(conn, query_string, page_size, now))
+
+
+def render_payload(payload_):
+    """Consumes `build_payload`'s already-queried values to build the exact
+    same `<section id="targets">` HTML `render_body` always has. Takes no
+    connection - every fact it needs is already in `payload_`."""
+    filters = payload_["filters"]
+    filter_options = payload_["filter_options"]
+    axis_renders = payload_["axis_renders"]
+    page, page_size = payload_["page"], payload_["page_size"]
+    rows, total, port_total = payload_["rows"], payload_["total"], payload_["port_total"]
+    orphans_hidden = payload_["orphans_hidden"]
+    expanded, expansion_rows = payload_["expanded"], payload_["expansion_rows"]
+    persisted = payload_["persisted"]
+
+    filter_html = "".join([
+        _select_field("mcp_confidence", filter_options["mcp_confidence"], filters["mcp_confidence"], "MCP confidence"),
+        _select_field_multi("mcp_state", filter_options["mcp_state"], filters["mcp_state"], "MCP state"),
+        _select_field("last_seen_live", filter_options["last_seen_live"], filters["last_seen_live"], "Last seen live"),
+        _select_field("last_seen_source", filter_options["last_seen_source"], filters["last_seen_source"], "Last seen source"),
+        _select_field_multi("takeover", filter_options["takeover"], filters["takeover"], "Takeover"),
+        # RV03: rendered only when the axis actually holds >=2 distinct
+        # values on this census - see build_payload's `axis_renders`.
+        _select_field_multi("arm", filter_options.get("arm", ()), filters["arm"], "Arm") if axis_renders["arm"] else "",
+        _select_field("snapshot", filter_options.get("snapshot", ()), filters["snapshot"], "Snapshot") if axis_renders["snapshot"] else "",
+        _select_field("domain_class", filter_options["domain_class"], filters["domain_class"], "Domain class"),
+        _select_field("kind", filter_options["kind"], filters["kind"], "Kind"),
+        _select_field("paas_zone", filter_options["paas_zone"], filters["paas_zone"], "Zone"),
+        _select_field("dark_reach", filter_options["dark_reach"], filters["dark_reach"], "Dark reachability"),
+        _select_field("review", filter_options.get("review", ()), filters["review"], "Review") if axis_renders["review"] else "",
+        f'<label>Host contains<input name="host" value="{_e(filters["host"])}" placeholder="e.g. herenow"></label>',
+        '<label>Rows per page<input type="number" name="page_size" '
+        f'min="{MIN_PAGE_SIZE}" max="{MAX_PAGE_SIZE}" value="{page_size}"></label>',
+        '<button type="submit">Apply</button>',
+    ])
 
     # D36: "enum values get a human gloss on first use" (DASHBOARD.md's card
     # style rule) - one seen-set per axis, scoped to this single render, so
@@ -1238,7 +1343,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             f'<td>{_e(row["arm"])}</td></tr>'
         )
         if host in expanded:
-            for port_row in port_rows(conn, host):
+            for port_row in expansion_rows[host]:
                 state_cell = cards.first_use_gloss(port_row["mcp_state"], derive.STATE_GLOSS, seen_state)
                 resolution_cell = cards.first_use_gloss(
                     port_row["resolution_status"], derive.RESOLUTION_STATUS_GLOSS, seen_resolution
@@ -1284,38 +1389,19 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             + "</tbody></table></div>"
         )
 
-    ip_summary = ip_keyed_summary(conn)
-    empty_date_caveat = _EMPTY_DATE_CAVEAT.format(
-        ip_total=f'{ip_summary["total"]:,}',
-        ip_mcp_positive=f'{ip_summary["mcp_positive"]:,}',
-        ip_open=f'{ip_summary["open_count"]:,}',
-        reason=inventory.IP_EXCLUSION_REASON,
-        view_clause=_ip_view_clause(_ip_rows_surviving_filter(conn, filters, resolved_now)),
-    )
-    checked_at_caveat = _checked_at_caveat(conn)
+    empty_date_caveat = payload_["empty_date_caveat_html"]
+    checked_at_caveat = payload_["checked_at_caveat_html"]
     if checked_at_caveat:
         checked_at_caveat = f'<div class="caveat">{checked_at_caveat}</div>'
-    dark_reachability_caveat = _dark_reachability_caveat(conn)
+    dark_reachability_caveat = payload_["dark_reachability_caveat_html"]
     if dark_reachability_caveat:
         dark_reachability_caveat = f'<div class="caveat">{dark_reachability_caveat}</div>'
-    ip_summary_details = (
-        "<details><summary>show the query</summary><pre>"
-        f"{_e(IP_KEYED_SUMMARY_SQL)}</pre></details>"
-    )
-    ip_followups = cards.followups_html(
-        IP_KEYED_BY_SNAPSHOT_SQL,
-        [f'Which snapshots contributed the {ip_summary["total"]:,} IP-keyed rows?'],
-    )
+    ip_summary_details = payload_["ip_summary_details_html"]
+    ip_followups = payload_["ip_followups_html"]
 
-    notes = [n for n in (
-        page_note, size_note, zone_note, host_note,
-        mcp_confidence_note, mcp_state_note, last_seen_source_note, takeover_note,
-        arm_note, snapshot_note, domain_class_note, kind_note,
-        last_seen_live_note, dark_reach_note, expand_note, review_note,
-    ) if n]
-    page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in notes)
+    page_note_html = "".join(f'<p class="null">{_e(n)}</p>' for n in payload_["notes"])
     review_notes_html = (
-        _REVIEW_DEFERRAL_NOTE + _REVIEW_RECONCILIATION_NOTE if review_renders else ""
+        _REVIEW_DEFERRAL_NOTE + _REVIEW_RECONCILIATION_NOTE if axis_renders["review"] else ""
     )
 
     if rows:

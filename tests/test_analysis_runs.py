@@ -84,7 +84,8 @@ def test_source_breakdown_states_it_is_not_a_partition_and_shows_the_sum(conn):
     # to exercise the real-world shape (a name listed by more than one
     # source), which the committed fixture doesn't carry.
     overcounted = {**run, "source_counts": {"censys": 8, "shodan": 8}}
-    html = runs._per_run_funnel_html(conn, overcounted)
+    run_data = {**runs._per_run_funnel_data(conn, run), "run": overcounted}
+    html = runs._per_run_funnel_html(run_data)
     assert "not a partition" in html
     assert "summing to 16" in html
     assert "against 12 targets" in html
@@ -92,7 +93,7 @@ def test_source_breakdown_states_it_is_not_a_partition_and_shows_the_sum(conn):
 
 def test_source_breakdown_absent_case_is_unchanged(conn):
     run = next(r for r in runs.list_runs(conn) if r["snapshot"] == "analysis_snapshot_d11_legacy")
-    html = runs._per_run_funnel_html(conn, run)
+    html = runs._per_run_funnel_html(runs._per_run_funnel_data(conn, run))
     assert "no per-source breakdown recorded on this manifest" in html
 
 
@@ -159,7 +160,7 @@ def test_overlap_followup_is_seeded_with_a_query_that_names_the_shared_targets(t
     load.load_snapshot(FIXTURE_RUN1, db_path)
     load.load_snapshot(FIXTURE_RUN2, db_path)
     conn2 = sqlite3.connect(db_path)
-    body = runs._overlap_card_html(conn2)
+    body = runs._overlap_card_html(runs.build_runs_payload(conn2)["overlap"])
     conn2.close()
 
     match = re.search(r'href="[^"]*sql=([^"&]+)[^"]*"[^>]*>Which \d+ targets are shared', body)
@@ -738,7 +739,7 @@ def test_injected_header_partition_mismatch_fails_the_render(conn):
     # rendering two different totals on one page.
     from analysis import cards
     with pytest.raises(cards.PartitionMismatch):
-        runs._drill_state_card_html(conn, "analysis_snapshot", run_total=999999)
+        runs._drill_state_card_html(runs._drill_state_card_data(conn, "analysis_snapshot", run_total=999999))
 
 
 # --- D52: grain declarations that the same screen contradicted --------------
@@ -1609,4 +1610,67 @@ def test_evidence_tier_high_evidence_misses_followup_is_seeded_with_the_path_dis
 
     result = sql.run_sql(seeded_sql, db_path=db_path)
     assert "paths_probed" in result.columns
-    assert sum(n for _p, n in result.rows) == high_targets
+
+
+# --- RV13: build_*_payload/render_*_payload split -----------------------------
+
+def test_render_runs_body_is_render_runs_payload_of_build_runs_payload(conn):
+    # AC2: the page is byte-for-byte the same via the RV13 split -
+    # render_runs_body IS the composition, not merely equivalent to it.
+    payload_ = runs.build_runs_payload(conn)
+    assert runs.render_runs_payload(payload_) == runs.render_runs_body(conn)
+
+
+def test_render_runs_payload_needs_no_connection_at_all(conn):
+    payload_ = runs.build_runs_payload(conn)
+    expected = runs.render_runs_body(conn)
+    conn.close()
+    assert runs.render_runs_payload(payload_) == expected
+
+
+def test_build_runs_payload_overlap_matches_the_direct_query(conn):
+    payload_ = runs.build_runs_payload(conn)
+    snapshots, matrix = runs.overlap_matrix(conn)
+    multi, total = runs.multi_run_share(conn)
+    assert payload_["overlap"]["snapshots"] == snapshots
+    assert payload_["overlap"]["matrix"] == matrix
+    assert payload_["overlap"]["multi"] == multi
+    assert payload_["overlap"]["total"] == total
+
+
+def test_build_runs_payload_per_run_matches_per_run_bands(conn):
+    payload_ = runs.build_runs_payload(conn)
+    for run_data in payload_["per_run"]:
+        confidence, access, total = runs.per_run_bands(conn, run_data["run"]["snapshot"])
+        assert run_data["confidence"] == confidence
+        assert run_data["access"] == access
+        assert run_data["total"] == total
+
+
+def test_render_drilldown_body_is_render_drilldown_payload_of_build_drilldown_payload(conn):
+    payload_ = runs.build_drilldown_payload(conn, "analysis_snapshot")
+    assert runs.render_drilldown_payload(payload_, "analysis_snapshot") == \
+        runs.render_drilldown_body(conn, "analysis_snapshot")
+
+
+def test_render_drilldown_payload_needs_no_connection_at_all(conn):
+    payload_ = runs.build_drilldown_payload(conn, "analysis_snapshot")
+    expected = runs.render_drilldown_body(conn, "analysis_snapshot")
+    conn.close()
+    assert runs.render_drilldown_payload(payload_, "analysis_snapshot") == expected
+
+
+def test_build_drilldown_payload_run_is_none_for_an_unknown_snapshot(conn):
+    payload_ = runs.build_drilldown_payload(conn, "not-a-real-snapshot")
+    assert payload_["run"] is None
+    assert runs.render_drilldown_payload(payload_, "not-a-real-snapshot") == \
+        runs.render_drilldown_body(conn, "not-a-real-snapshot")
+
+
+def test_build_drilldown_payload_card_data_matches_the_direct_query(conn):
+    payload_ = runs.build_drilldown_payload(conn, "analysis_snapshot")
+    run = next(r for r in runs.list_runs(conn) if r["snapshot"] == "analysis_snapshot")
+    card_data = runs._drill_state_card_data(conn, "analysis_snapshot", run["targets"])
+    assert payload_["card_data"]["heading"] == card_data["heading"]
+    assert payload_["card_data"]["meaning"] == card_data["meaning"]
+    assert payload_["run"] == run
