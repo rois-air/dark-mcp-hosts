@@ -1,0 +1,44 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "probefailed1.example",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_ENDPOINT_PROBE_FAILED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "probefailed1.example:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "fixture"
+    },
+    "framework": null,
+    "host": "unreached1.example",
+    "liveness": "TLS_ONLY",
+    "mcp_state": "MCP_PRESENT_UNREACHED",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_NOT_MCP",
+    "target_id": "unreached1.example:443"
+  }
+]

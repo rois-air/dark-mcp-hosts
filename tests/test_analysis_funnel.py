@@ -28,6 +28,7 @@ FIXTURE_RUN1 = os.path.join(HERE, "fixtures", "analysis_snapshot_3")
 FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 FIXTURE_D76_OPEN_DEFINITION = os.path.join(HERE, "fixtures", "analysis_snapshot_d76_open_definition")
 FIXTURE_D106_PAAS_SOURCES = os.path.join(HERE, "fixtures", "analysis_snapshot_d106_paas_sources")
+FIXTURE_RV04_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_rv04_extra")
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
 
 
@@ -250,7 +251,7 @@ def test_render_body_has_no_impossible_band_reading(conn):
     assert re.search(r"[\d,]+\s*hosts\s*<small>/\s*[\d,]+\s*probe targets", body) is None
     # Every band div carries both grain words - not just one relabelled band.
     band_divs = re.findall(r'<div class="band">.*?</div></div>', body, re.DOTALL)
-    assert len(band_divs) == len(funnel._CONFIDENCE_ORDER) + len(funnel._ACCESS_ORDER)
+    assert len(band_divs) == len(funnel._CONFIDENCE_ORDER)
     for div in band_divs:
         assert "host grain" in div and "port grain" in div
 
@@ -493,18 +494,73 @@ def test_seed_stage_names_the_ip_exclusion_reason(conn):
     assert inventory.IP_EXCLUSION_REASON in html.unescape(stage_card)
 
 
-def test_every_confidence_and_access_band_shows_both_grains(conn):
+def test_every_confidence_band_shows_both_grains(conn):
     body = funnel.render_body(conn)
-    assert body.count("probe targets") >= 1 + 4 + 4  # seed + 4 confidence + 4 access bands
+    assert body.count("probe targets") >= 1 + 4  # seed + 4 confidence bands
 
 
-def test_access_stage_is_labelled_a_separate_axis_and_not_nested(conn):
+# RV04: the Access pane is gone - `access` is a pure function of the same
+# mcp_state column mcp_confidence already renders, and the crosstab between
+# the two is 1:1 with no exceptions (dashboard-review.md, 2026-08-24).
+def test_access_rung_is_gone_from_the_funnel_page(conn):
     body = funnel.render_body(conn)
-    access_pos = body.index("Access</div>")
+    assert "Access</div>" not in body
+    assert "a separate axis, not a rung" not in body
     confidence_pos = body.index("MCP confidence</div>")
     dark_pos = body.index("Live / dark</div>")
-    assert confidence_pos < access_pos < dark_pos
-    assert "a separate axis, not a rung" in body
+    assert confidence_pos < dark_pos
+
+
+def test_confidence_pane_expands_into_its_constituent_mcp_states(conn):
+    # AC2: each confidence tier lists its constituent mcp_state values with
+    # per-state counts, and those counts sum to the tier's own probe_targets
+    # count - the disclosure that replaces the dropped Access pane.
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    breakdown = funnel.confidence_state_breakdown(conn, bands)
+    body = funnel.render_body(conn)
+    for tier, states in breakdown.items():
+        assert sum(states.values()) == bands[tier]["probe_targets"]
+        for state, count in states.items():
+            assert f"<code>{state}</code>" in body
+            assert f"{count:,} probe targets" in body
+
+
+def test_confidence_state_breakdown_raises_named_error_on_injected_mismatch(conn):
+    header = funnel.header_counts(conn)
+    bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
+    bands["CONFIRMED"] = dict(bands["CONFIRMED"], probe_targets=bands["CONFIRMED"]["probe_targets"] + 1)
+    with pytest.raises(funnel.FunnelPartitionError) as excinfo:
+        funnel.confidence_state_breakdown(conn, bands)
+    assert "mcp_confidence state breakdown (CONFIRMED)" in str(excinfo.value)
+
+
+def test_unreached_states_render_in_separate_confidence_tiers_never_merged(tmp_path):
+    # AC3: on a fixture carrying both MCP_PRESENT_UNREACHED (INDICATED) and
+    # MCP_ENDPOINT_PROBE_FAILED (PROBABLE) - the exact pair the dropped
+    # Access pane's UNREACHED band used to merge into one - they must appear
+    # as separate named states in different confidence tiers.
+    db_path_ = str(tmp_path / "rv04.sqlite")
+    load.load_snapshot(FIXTURE_RV04_EXTRA, db_path_)
+    c = sqlite3.connect(db_path_)
+    try:
+        header = funnel.header_counts(c)
+        bands = funnel.confidence_bands(c, header["host_rows"], header["probe_targets"])
+        breakdown = funnel.confidence_state_breakdown(c, bands)
+        assert breakdown["PROBABLE"]["MCP_ENDPOINT_PROBE_FAILED"] == 1
+        assert breakdown["INDICATED"]["MCP_PRESENT_UNREACHED"] == 1
+        body = funnel.render_body(c)
+        probable_start = body.index("Probable</div>")
+        indicated_start = body.index("Indicated</div>")
+        dark_start = body.index("Live / dark</div>")
+        probable_section = body[probable_start:indicated_start]
+        indicated_section = body[indicated_start:dark_start]
+        assert "<code>MCP_ENDPOINT_PROBE_FAILED</code>" in probable_section
+        assert "<code>MCP_PRESENT_UNREACHED</code>" in indicated_section
+        assert "<code>MCP_ENDPOINT_PROBE_FAILED</code>" not in indicated_section
+        assert "<code>MCP_PRESENT_UNREACHED</code>" not in probable_section
+    finally:
+        c.close()
 
 
 # --- D72: the per-rung composition cross-reference must not claim a scoped
@@ -544,26 +600,33 @@ def test_confidence_rung_keeps_the_same_composition_claim(conn):
     # actually true for, on any fixture.
     body = funnel.render_body(conn)
     conf_start = body.index("MCP confidence</div>")
-    access_start = body.index("Access</div>")
-    assert funnel._COMPOSITION_XREF_SAME in body[conf_start:access_start]
+    dark_start = body.index("Live / dark</div>")
+    assert funnel._COMPOSITION_XREF_SAME in body[conf_start:dark_start]
 
 
-def test_access_and_dark_rungs_state_the_split_differs_on_this_fixture(conn):
-    # D72's own defect: on this fixture, access (14 of 24 probe targets) and
-    # the narrow-dark rung (3 of 24) are both proper subsets whose per-run
-    # shares provably diverge from the strip's - confirmed independently
-    # against the raw compositions before trusting the rendered wording.
+def test_access_composition_still_differs_as_a_raw_function_though_unrendered(conn):
+    # D72's own defect, still true of the underlying data even though the
+    # Access rung it was measured against is gone (RV04): access (14 of 24
+    # probe targets) is a proper subset whose per-run shares provably
+    # diverge from the strip's. `access_composition` stays defined for
+    # other consumers (RV04's own requirement) - this is its regression
+    # guard now that no renderer calls it.
     strip_rows = funnel.composition(conn)
     assert funnel._composition_differs(strip_rows, funnel.access_composition(conn))
+
+
+def test_dark_rung_states_the_split_differs_on_this_fixture(conn):
+    # D72's own defect: on this fixture, the narrow-dark rung (3 of 24) is a
+    # proper subset whose per-run shares provably diverge from the strip's -
+    # confirmed independently against the raw composition before trusting
+    # the rendered wording.
+    strip_rows = funnel.composition(conn)
     assert funnel._composition_differs(strip_rows, funnel.dark_narrow_composition(conn))
     body = funnel.render_body(conn)
-    access_start = body.index("Access</div>")
     dark_start = body.index("Live / dark</div>")
     takeoverable_start = body.index("Takeoverable</div>")
-    assert "this rung is scoped to a subset" in body[access_start:dark_start]
     assert "this rung is scoped to a subset" in body[dark_start:takeoverable_start]
-    # Never the blanket claim the D72 defect made for these two rungs.
-    assert "the same deduplicated-union split applies" not in body[access_start:dark_start]
+    # Never the blanket claim the D72 defect made for this rung.
     assert "the same deduplicated-union split applies" not in body[dark_start:takeoverable_start]
 
 
@@ -586,13 +649,13 @@ def test_composition_same_wording_no_longer_quantifies_over_every_rung(db_path):
         # genuinely shares the strip's split) but now names only itself.
         assert funnel._COMPOSITION_XREF_SAME in body
         conf_start = body.index("MCP confidence</div>")
-        access_start = body.index("Access</div>")
-        same_section = body[conf_start:access_start]
+        dark_start = body.index("Live / dark</div>")
+        same_section = body[conf_start:dark_start]
         assert "this rung" in same_section
         assert "every rung" not in same_section
         # "same" and "differs" wording coexisting on one page is fine now
         # that "same" no longer quantifies over the other rungs' rows.
-        assert "is scoped to a subset" in body[access_start:]
+        assert "is scoped to a subset" in body[dark_start:]
     finally:
         srv.shutdown()
         srv.server_close()

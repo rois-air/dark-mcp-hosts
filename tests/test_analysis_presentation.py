@@ -226,7 +226,7 @@ def test_only_the_seed_rung_carries_a_composition_strip(scale_server):
     assert status == 200
     stage_count = body.count('<div class="stage">')
     strip_count = body.count('<div class="strip">')
-    assert stage_count >= 4  # seed, confidence, access, dark, (+ takeoverable when watch_dir configured)
+    assert stage_count >= 3  # seed, confidence, dark, (+ takeoverable when watch_dir configured)
     assert strip_count == 1, (
         f"{stage_count} funnel stages but {strip_count} carry a composition strip - expected 1"
     )

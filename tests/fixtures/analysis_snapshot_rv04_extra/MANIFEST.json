@@ -1,0 +1,22 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: RV04 funnel confidence breakdown synthetic snapshot",
+  "seed": {
+    "source_counts": {
+      "shodan": 2
+    },
+    "sources": [
+      "shodan"
+    ],
+    "targets": 2
+  },
+  "snapshot": "analysis_snapshot_rv04_extra",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-24",
+  "why": "Synthetic fixture for RV04 - supplies a MCP_ENDPOINT_PROBE_FAILED row alongside a MCP_PRESENT_UNREACHED row, the pair the dropped Access pane's UNREACHED band used to merge."
+}

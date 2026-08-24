@@ -117,6 +117,10 @@ pre{background:var(--code);border:1px solid var(--line);border-radius:6px;paddin
 .band .k{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
 .band .v{font-size:20px;font-weight:640;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
 .band .v small{font-size:13px;font-weight:400;color:var(--mut)}
+.band .v ul.states{list-style:none;margin:6px 0 0;padding:0;font-size:13px;font-weight:400}
+.band .v ul.states li{margin-top:3px}
+.band .v ul.states code{font-size:12px}
+.band .v ul.states small{display:block;color:var(--mut)}
 /* filters + table screen */
 .filters{display:flex;gap:9px;flex-wrap:wrap;align-items:center;background:var(--panel);
   border:1px solid var(--line);border-radius:9px;padding:12px 14px;margin:14px 0}

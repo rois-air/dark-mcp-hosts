@@ -1,4 +1,4 @@
-"""D08: the funnel screen - seed -> mcp_confidence -> access -> live/dark ->
+"""D08: the funnel screen - seed -> mcp_confidence -> live/dark ->
 takeoverable, over the deduplicated union (mockup.html #funnel).
 
 Absolute counts only. DASHBOARD.md's founding rule for this screen: these
@@ -17,9 +17,16 @@ occurrence matching a named per-arm or single-run pattern and raises if a
 percentage (D14) is the other pattern it recognises, since that too is a
 single coverage statistic, never a pooled rate.
 
-mcp_confidence and access are two independent axes (see derive.py) - access
-is rendered as its own stage, explicitly labelled "a separate axis, not a
-rung", never nested under a confidence band.
+mcp_confidence and access (see derive.py) are two pure functions of the SAME
+mcp_state column, and the crosstab between them is 1:1 with no exceptions -
+each MCP-positive state maps to exactly one (confidence, access) pair.
+RV04: the Access pane this fact made redundant is gone; the MCP confidence
+pane instead expands into the raw mcp_state values behind each tier, which
+carries strictly more information (access's UNREACHED band used to merge
+MCP_PRESENT_UNREACHED and MCP_ENDPOINT_PROBE_FAILED into one; they now render
+apart, in their own confidence tiers, where they always belonged).
+`derive.access`/`ACCESS_LABELS`/the access column/`access_bands` all stay -
+other consumers exist (targets.py's own access column/filter, until RV08).
 
 Every stage that claims to partition a total is checked against a caller-
 supplied `expected_*` value and raises `FunnelPartitionError`, naming the
@@ -53,7 +60,6 @@ import re
 from . import cards, derivations, derive, inventory, load, targets, watch_reader
 
 _CONFIDENCE_ORDER = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
-_ACCESS_ORDER = ("AUTH_GATED", "OPEN", "UNREACHED", "DISABLED")
 
 # Host grain, exactly one row per host (name-keyed) or per IP (kind='ip') -
 # the UNION D09's targets.py already established for the same reason: only
@@ -290,6 +296,36 @@ def confidence_bands(conn, expected_host_rows, expected_targets):
     return bands
 
 
+# RV04: the expansion that replaces the dropped Access pane - the raw
+# mcp_state values folding into each mcp_confidence tier, at the SAME
+# probe_targets (port) grain CONFIDENCE_TARGETS_SQL already partitions (never
+# the host-grain rollup, which discards a multi-port host's OWN per-port
+# state - see HOST_GRAIN_UNION_SQL's docstring on why that grain is unsafe
+# for anything but "this host's single strongest band").
+CONFIDENCE_STATE_BREAKDOWN_SQL = (
+    "SELECT mcp_confidence, mcp_state, count(*) FROM inventory_derived "
+    "GROUP BY mcp_confidence, mcp_state"
+)
+
+
+def confidence_state_breakdown(conn, conf_bands):
+    """{tier: {mcp_state: probe_targets}} - checked to sum to `conf_bands`'
+    own probe_targets figure for that tier, so a future mapping change (a
+    state added to derive.py's tier sets without a matching row here) is
+    caught the same way confidence_bands' own partition is."""
+    rows = conn.execute(CONFIDENCE_STATE_BREAKDOWN_SQL).fetchall()
+    breakdown = {}
+    for tier, state, count in rows:
+        breakdown.setdefault(tier, {})[state] = count
+    for tier, states in breakdown.items():
+        _assert_sum(
+            f"mcp_confidence state breakdown ({tier})",
+            sum(states.values()),
+            conf_bands[tier]["probe_targets"],
+        )
+    return breakdown
+
+
 ACCESS_HOST_ROWS_SQL = (
     f"SELECT access, count(*) FROM ({HOST_GRAIN_UNION_SQL}) "
     "WHERE access IS NOT NULL GROUP BY access"
@@ -318,7 +354,15 @@ def access_bands(conn, expected_host_rows, expected_targets):
     MCP-positive host_rows/target counts (access is NULL, by construction,
     for confidence=NONE rows). `host_rows` includes both names and IP
     literals, same caveat as confidence_bands. `any_port_hosts` (D67) is the
-    same unpartitioned third reading - see confidence_bands' own docstring."""
+    same unpartitioned third reading - see confidence_bands' own docstring.
+
+    RV04: no renderer calls this any more - the funnel page dropped its
+    Access rung in favour of the mcp_confidence pane's own per-mcp_state
+    breakdown. Kept (with its own SQL constants and `access_composition`
+    below) because `derive.access`/`ACCESS_LABELS`/the access column all
+    stay for other consumers (targets.py's own access column/filter, until
+    RV08) - exercised directly by this module's own tests now, rather than
+    indirectly through render_body."""
     host_rows = dict(conn.execute(ACCESS_HOST_ROWS_SQL).fetchall())
     target_rows = dict(conn.execute(ACCESS_TARGETS_SQL).fetchall())
     any_port_hosts = dict(conn.execute(ACCESS_ANY_PORT_HOSTS_SQL).fetchall())
@@ -566,18 +610,9 @@ _CONFIDENCE_GLOSS = (
     'multi-port host with a weaker port sitting in another band, not a '
     'miscount — see each band\'s own two figures below. <b>Confirmed</b> means '
     'protocol-level proof — a handshake, or an RFC 9728 challenge on a located '
-    'endpoint. It does <em>not</em> mean reachable; that is the next axis.'
-)
-
-_ACCESS_GLOSS = (
-    'A separate axis over the MCP-positive subset only — declared and checked, '
-    'not assumed: {mcp_host_rows} of {total_host_rows} host rows (host grain) '
-    'and {mcp_targets} of {total_targets} probe targets (port grain) — the '
-    'same two different grains as the confidence rung above, never one '
-    'population. The remaining {none_host_rows} host rows / {none_targets} '
-    'probe targets are <code>mcp_confidence=NONE</code>, where <code>access'
-    '</code> is NULL by construction — there is no access to report for a '
-    'target with no MCP evidence at all.'
+    'endpoint. It does <em>not</em> mean reachable — expand a tier below for '
+    'the raw <code>mcp_state</code> values behind it, which is where reachable '
+    'versus auth-gated versus disabled is actually decided.'
 )
 
 _IP_EXCLUSION_GLOSS = (
@@ -687,7 +722,7 @@ def _overstatement_caveat_html(hosts):
     )
 
 
-def _band_html(label, band):
+def _band_html(label, band, extra_html=""):
     """D67: `host_rows` and `probe_targets` are two DIFFERENT CLASSES at two
     different grains, never one population - rendering them side by side as
     "N hosts / M probe targets" (the pre-D67 shape) reads as one count split
@@ -697,7 +732,11 @@ def _band_html(label, band):
     "not a subset" disclaimer. `any_port_hosts` - "hosts with at least one
     port here", counted directly at the port grain, always >= host_rows - is
     surfaced too whenever it differs from the rollup count, because that gap
-    is exactly what a band with more targets than host_rows means."""
+    is exactly what a band with more targets than host_rows means.
+
+    RV04: `extra_html`, appended inside the same `div.v`, is the confidence
+    pane's per-state breakdown - optional so this function's existing
+    two-arg call sites (direct band inspection, no breakdown) are untouched."""
     host_rows = band["host_rows"]
     any_port_hosts = band["any_port_hosts"]
     targets = band["probe_targets"]
@@ -709,8 +748,24 @@ def _band_html(label, band):
         '<div class="band"><div class="k">{label}</div>'
         '<div class="v">{h} hosts <small>host grain — strongest port only'
         '{any_note}</small><br>{t} probe targets <small>port grain — a '
-        'separate class, not a subset of the hosts above</small></div></div>'
-    ).format(label=_e(label), h=_n(host_rows), any_note=any_note, t=_n(targets))
+        'separate class, not a subset of the hosts above</small>{extra}'
+        '</div></div>'
+    ).format(label=_e(label), h=_n(host_rows), any_note=any_note, t=_n(targets), extra=extra_html)
+
+
+def _confidence_breakdown_html(states):
+    """RV04: the mcp_state values folding into one confidence tier, replacing
+    the dropped Access pane. Ordered by count desc (state name breaks ties)
+    so the largest constituent state leads regardless of which fixture or
+    snapshot set is loaded."""
+    if not states:
+        return ""
+    items = "".join(
+        f'<li><code>{_e(state)}</code> {_n(count)} probe targets '
+        f'<small>{_e(derive.STATE_GLOSS.get(state, ""))}</small></li>'
+        for state, count in sorted(states.items(), key=lambda kv: (-kv[1], kv[0]))
+    )
+    return f'<ul class="states">{items}</ul>'
 
 
 # D36: mockup.html's four fixed swatch tokens (--b1..--b4), cycled if a
@@ -958,17 +1013,18 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, provena
 
 def render_body(conn, watch_dir=None, provenance=None):
     """The full `<section id="funnel">` body: stages seed -> mcp_confidence
-    -> access -> live/dark -> takeoverable, each stage's own query attached
-    beside it in a collapsed `<details>`."""
+    -> live/dark -> takeoverable, each stage's own query attached beside it
+    in a collapsed `<details>`. RV04: the Access pane that used to sit
+    between mcp_confidence and live/dark is gone - `access` is a pure
+    function of the same `mcp_state` column mcp_confidence already renders,
+    so the confidence pane's own per-state breakdown carries it now."""
     header = header_counts(conn)
     names, ip_hosts, host_rows, probe_targets = (
         header["names"], header["ip_hosts"], header["host_rows"], header["probe_targets"]
     )
 
     conf_bands = confidence_bands(conn, host_rows, probe_targets)
-    mcp_positive_host_rows = conn.execute(MCP_POSITIVE_HOST_ROWS_SQL).fetchone()[0]
-    mcp_positive_targets = conn.execute(MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
-    acc_bands = access_bands(conn, mcp_positive_host_rows, mcp_positive_targets)
+    conf_breakdown = confidence_state_breakdown(conn, conf_bands)
     dark_card = derivations.dark_definitions(conn)
     dark = {row[0]: {"hostnames": row[1], "probe_targets": row[2]} for row in dark_card.rows}
     narrow = dark.get("narrow", {"hostnames": 0, "probe_targets": 0})
@@ -1014,7 +1070,10 @@ def render_body(conn, watch_dir=None, provenance=None):
     conf_val = (
         '<div class="bands">'
         + "".join(
-            _band_html(derive.CONFIDENCE_LABELS[band], conf_bands[band])
+            _band_html(
+                derive.CONFIDENCE_LABELS[band], conf_bands[band],
+                _confidence_breakdown_html(conf_breakdown.get(band, {})),
+            )
             for band in _CONFIDENCE_ORDER if band in conf_bands
         )
         + "</div>"
@@ -1025,24 +1084,6 @@ def render_body(conn, watch_dir=None, provenance=None):
         # would flip this automatically.
         + _composition_xref(strip_rows, strip_rows)
         + f'<p class="gloss">{_CONFIDENCE_GLOSS.format(host_rows=_n(host_rows), targets=_n(probe_targets))}</p>'
-    )
-
-    none_host_rows = host_rows - mcp_positive_host_rows
-    none_targets = probe_targets - mcp_positive_targets
-    access_gloss = _ACCESS_GLOSS.format(
-        mcp_host_rows=_n(mcp_positive_host_rows), total_host_rows=_n(host_rows),
-        mcp_targets=_n(mcp_positive_targets), total_targets=_n(probe_targets),
-        none_host_rows=_n(none_host_rows), none_targets=_n(none_targets),
-    )
-    access_val = (
-        '<div class="bands">'
-        + "".join(
-            _band_html(derive.ACCESS_LABELS[band], acc_bands[band])
-            for band in _ACCESS_ORDER if band in acc_bands
-        )
-        + "</div>"
-        + _composition_xref(strip_rows, access_composition(conn))
-        + f'<p class="gloss">{access_gloss}</p>'
     )
 
     reason_split_card = derivations.dark_narrow_reason_split(conn)
@@ -1064,10 +1105,10 @@ def render_body(conn, watch_dir=None, provenance=None):
         "<details><summary>show the query</summary><pre>"
         f"{_e(HEADER_SQL)};\n{_e(COMPOSITION_SQL)};\n{_e(CONFIDENCE_HOST_ROWS_SQL)};\n"
         f"{_e(CONFIDENCE_TARGETS_SQL)};\n{_e(CONFIDENCE_ANY_PORT_HOSTS_SQL)};\n"
-        f"{_e(ACCESS_HOST_ROWS_SQL)};\n{_e(ACCESS_TARGETS_SQL)};\n{_e(ACCESS_ANY_PORT_HOSTS_SQL)};\n"
+        f"{_e(CONFIDENCE_STATE_BREAKDOWN_SQL)};\n"
         f"{_e(dark_card.sql)};\n{_e(reason_split_card.sql)};\n{_e(disagreement_card.sql)};\n{_e(MCP_OPEN_RATE_BY_ARM_SQL)};\n"
         f"{_e(derivations.SEEDLESS_STATE_SQL)};\n{_e(derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL)};\n"
-        f"{_e(ACCESS_COMPOSITION_SQL)};\n{_e(DARK_NARROW_COMPOSITION_SQL)};\n"
+        f"{_e(DARK_NARROW_COMPOSITION_SQL)};\n"
         f"{_e(derivations.JUDGED_TAKEOVERABLE_HOSTS_SQL)};\n{_e(HOST_SCOPED_COMPOSITION_SQL_SHAPE)}"
         "</pre></details>"
     )
@@ -1078,7 +1119,6 @@ def render_body(conn, watch_dir=None, provenance=None):
         f'<div class="caveat">{top_caveat}</div>'
         + _stage_html("Seeded & probed", "every target any run reached", seed_val)
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
-        + _stage_html("Access", "a separate axis, not a rung", access_val)
         + _stage_html("Live / dark", "narrow definition", dark_val)
         + _takeoverable_stage_html(conn, watch_dir, provenance, strip_rows)
         + query_details
