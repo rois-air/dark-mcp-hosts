@@ -1,0 +1,30 @@
+{
+  "code_commit": "0000000000000000000000000000000000000000",
+  "code_commit_subject": "fixture: RV19 paas-zone per-source snapshot",
+  "seed": {
+    "source_counts": {
+      "censys": 1,
+      "censys_web": 1,
+      "crtsh": 1,
+      "registry:acme": 1,
+      "shodan": 1
+    },
+    "sources": [
+      "registry:acme",
+      "shodan",
+      "censys",
+      "censys_web",
+      "crtsh"
+    ],
+    "targets": 4
+  },
+  "snapshot": "analysis_snapshot_rv19_paas_sources",
+  "stages_run": [
+    1,
+    2,
+    3,
+    4
+  ],
+  "taken_at": "2026-08-24",
+  "why": "RV19 fixture - a per-source PaaS-zone breakdown: one host listed by two source families at once (the overlap case) and one host listed only by a source family the code has never seen before."
+}

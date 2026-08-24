@@ -1,0 +1,86 @@
+[
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "RV19 fixture row"
+    },
+    "framework": null,
+    "host": "rv19a.workers.dev",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "rv19a.workers.dev:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "RV19 fixture row"
+    },
+    "framework": null,
+    "host": "rv19b.workers.dev",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "rv19b.workers.dev:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "RV19 fixture row"
+    },
+    "framework": null,
+    "host": "rv19c.vercel.app",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "rv19c.vercel.app:443"
+  },
+  {
+    "cors_scope": null,
+    "dark_hosts": [],
+    "evidence": {
+      "reason": "RV19 fixture row"
+    },
+    "framework": null,
+    "host": "rv19d.vercel.app",
+    "liveness": "HTTP_OK",
+    "mcp_state": "MCP_OPEN",
+    "modern_supported_versions": null,
+    "oauth_implied_host": null,
+    "oauth_implied_path": null,
+    "oauth_resource_metadata": null,
+    "port": 443,
+    "protocol_version": null,
+    "protocol_version_offered": null,
+    "protocol_version_source": null,
+    "resolution_status": "ALIVE_MCP",
+    "target_id": "rv19d.vercel.app:443"
+  }
+]

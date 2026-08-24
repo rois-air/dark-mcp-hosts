@@ -1366,6 +1366,20 @@ _PAAS_ZONE_CAVEAT = (
 )
 _PAAS_ZONE_HEADERS = ["Zone", "Seeded & probed", "MCP present", "Open", "Seen by"]
 
+# RV19: arm and source answer different questions ("which run saw it" versus
+# "which source vouched for it") and conflating them was the defect this
+# story fixes - both cards state which question they're answering, in these
+# exact matched terms, so the contrast reads regardless of which branch of
+# either card's heading rendered.
+_PAAS_ARM_VS_SOURCE_LABEL = (
+    "This progression answers <b>which run saw it</b>. The per-source breakdown "
+    "further down answers a different question, <b>which source vouched for it</b>."
+)
+_PAAS_SOURCE_VS_ARM_LABEL = (
+    "This is the per-source view, answering <b>which source vouched for it</b> - kept "
+    "distinct from the per-arm progression above, which answers <b>which run saw it</b>."
+)
+
 
 def _paas_zone_seed_probe_note(unprobed, seedless, seed_rows, distinct_targets):
     """RV07: the queried facts behind naming the renamed column "Seeded &
@@ -1619,7 +1633,7 @@ def _paas_zone_card_html(conn):
             "arm at a time, oldest arm first by its own first-seen snapshot — never "
             "sorted by the count itself. The limit was never <code>host.</code> versus "
             "<code>web.</code> query prefixes, and it was never about the zone; it was "
-            "which seed arm looked."
+            f"which seed arm looked. {_PAAS_ARM_VS_SOURCE_LABEL}"
         )
         # D95: the heading's per-arm figures (state grain, one name counted
         # once per arm that observed it) and the tfoot's whole-watchlist
@@ -1647,7 +1661,7 @@ def _paas_zone_card_html(conn):
             f"{open_total:,} MCP servers found open across the seeded PaaS zone watchlist "
             f"({probed_total:,} names probed)"
         )
-        meaning = _PAAS_ZONE_MEANING
+        meaning = f"{_PAAS_ZONE_MEANING} {_PAAS_ARM_VS_SOURCE_LABEL}"
 
     followups = []
     if top_zone and top_open:
@@ -1702,6 +1716,49 @@ def _paas_zone_card_html(conn):
         ),
         followups=followups,
         anchor="paas-zone-watchlist",
+    )
+
+
+def _paas_zone_by_source_family_label(family):
+    """Human header for a source-family column - RV19 columns come straight
+    from the loaded data (`derivations.paas_zone_source_families`), never a
+    fixed enum, so this only prettifies the underscore in e.g. `censys_web`
+    rather than mapping a closed set."""
+    return family.replace("_", " ")
+
+
+def _paas_zone_by_source_card_html(conn):
+    families = derivations.paas_zone_source_families(conn)
+    card = derivations.paas_zone_by_source_family(conn, families=families)
+    overlap = derivations.paas_zone_source_family_overlap_count(conn)
+
+    heading = (
+        f"{overlap:,} PaaS-watchlist host{'s' if overlap != 1 else ''} "
+        f"{'are' if overlap != 1 else 'is'} vouched for by more than one source"
+    )
+    meaning = (
+        "Per-source counts overlap by construction: a host listed by two sources is "
+        f"counted under both, so the {len(families)} source column"
+        f"{'s' if len(families) != 1 else ''} here never sum to a whole. "
+        f"{_PAAS_SOURCE_VS_ARM_LABEL}"
+    )
+    caveat = (
+        f"These columns overlap - {overlap:,} host{'s' if overlap != 1 else ''} in this "
+        "watchlist carry more than one source family - so no column total and no "
+        "percentage across them is meaningful; read each column as its own count, "
+        "never as a share of a whole."
+    )
+    headers = ["Zone"] + [_paas_zone_by_source_family_label(f) for f in families]
+    numeric_columns = set(card.columns) - {"zone"}
+    return cards.render_card(
+        heading,
+        meaning,
+        card,
+        headers=headers,
+        numeric_columns=numeric_columns,
+        mono_columns={"zone"},
+        caveat=caveat,
+        anchor="paas-zone-by-source",
     )
 
 
@@ -1795,5 +1852,5 @@ def _findings_section_html(conn):
         "funnel-findings",
         "What this census found",
         "ranked, most consequential first",
-        [_paas_zone_card_html(conn), _evidence_tier_card_html(conn)],
+        [_paas_zone_card_html(conn), _paas_zone_by_source_card_html(conn), _evidence_tier_card_html(conn)],
     )

@@ -416,6 +416,95 @@ def _sql_literal(value):
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _quote_ident(name):
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+# The part of sources[].source before its first ':' - same rule as
+# derive.source_family()/derive._FAMILY_EXPR, duplicated here rather than
+# imported: derive.py already does `from . import ... derivations`, so the
+# reverse import would be circular.
+_SOURCE_FAMILY_SQL = (
+    "substr(json_extract(s.value,'$.source'), 1, "
+    "instr(json_extract(s.value,'$.source') || ':', ':') - 1)"
+)
+
+
+def paas_zone_source_families(conn):
+    """RV19: the distinct source FAMILIES actually present in the loaded
+    population, queried - never a hardcoded list - so a fifth source shows
+    up in `paas_zone_by_source_family` on its own the moment a run carries
+    it, with no code change."""
+    query = f"""
+SELECT DISTINCT {_SOURCE_FAMILY_SQL} AS family
+FROM inventory_derived i, json_each(i.sources) s
+ORDER BY family
+""".strip()
+    return [row[0] for row in conn.execute(query).fetchall()]
+
+
+def paas_zone_by_source_family(conn, families=None):
+    """RV19: the PaaS-zone-watchlist card's arm-labelled breakdown answers
+    'which run saw it'; this answers a different question, 'which source
+    vouched for it'. Deliberately OVERLAPPING, not a partition: a host
+    listed by two sources (1,048 censys+censys_web on the real census) is
+    counted under both columns, so the columns never sum to a whole and
+    this Card carries no partition. One column per family actually present
+    in the loaded population (`families`, from `paas_zone_source_families` -
+    a family with zero rows anywhere never gets a permanently-empty
+    column); every watchlist zone still gets a row, hit or not, same as
+    `paas_zone_by_watchlist`."""
+    families = list(paas_zone_source_families(conn)) if families is None else list(families)
+    watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
+    if not families:
+        query = f"""
+WITH watchlist(zone) AS (VALUES {watchlist_values})
+SELECT w.zone
+FROM watchlist w
+ORDER BY w.zone
+""".strip()
+        columns, rows = _run(conn, query)
+        return Card(columns, rows, query)
+    family_cols_sql = ",\n       ".join(
+        f"count(DISTINCT CASE WHEN {_SOURCE_FAMILY_SQL} = {_sql_literal(family)} "
+        f"THEN i.host END) AS {_quote_ident(family)}"
+        for family in families
+    )
+    query = f"""
+WITH watchlist(zone) AS (VALUES {watchlist_values})
+SELECT w.zone,
+       {family_cols_sql}
+FROM watchlist w
+LEFT JOIN inventory_derived i ON i.paas_zone = w.zone
+LEFT JOIN json_each(i.sources) s ON 1=1
+GROUP BY w.zone
+ORDER BY w.zone
+""".strip()
+    columns, rows = _run(conn, query)
+    return Card(columns, rows, query)
+
+
+def paas_zone_source_family_overlap_count(conn):
+    """RV19's 'columns overlap and by how much': hosts within the watchlist
+    scope carrying MORE THAN ONE source family. Queried independently of
+    `paas_zone_by_source_family`'s own columns (summing those would double-
+    count exactly the overlap this measures) - same independence rule D55
+    already applies to every partition check on this page, even though this
+    is not a partition."""
+    watchlist_values = ", ".join(f"('{zone}')" for zone in sorted(classify.ZONE_WATCHLIST))
+    query = f"""
+WITH watchlist(zone) AS (VALUES {watchlist_values}),
+per_host AS (
+    SELECT i.host AS host, count(DISTINCT {_SOURCE_FAMILY_SQL}) AS family_count
+    FROM inventory_derived i, json_each(i.sources) s
+    WHERE i.paas_zone IN (SELECT zone FROM watchlist)
+    GROUP BY i.host
+)
+SELECT count(*) FROM per_host WHERE family_count > 1
+""".strip()
+    return conn.execute(query).fetchone()[0]
+
+
 def _state_meaning_case_sql(state_col):
     """CASE mapping a raw mcp_state to derive.STATE_GLOSS's own text, for
     the drilldown's 4th 'Meaning' column (mockup.html #drill) - a lazy

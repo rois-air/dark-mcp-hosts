@@ -1,0 +1,84 @@
+[
+  {
+    "aliases": [],
+    "authority": "rv19a.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "registry:acme sighting",
+        "observed_at": null,
+        "query": null,
+        "source": "registry:acme"
+      }
+    ],
+    "ssl": null,
+    "target_id": "rv19a.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "rv19b.workers.dev",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "shodan sighting",
+        "observed_at": null,
+        "query": null,
+        "source": "shodan"
+      },
+      {
+        "evidence": "censys sighting",
+        "observed_at": null,
+        "query": null,
+        "source": "censys"
+      }
+    ],
+    "ssl": null,
+    "target_id": "rv19b.workers.dev:443"
+  },
+  {
+    "aliases": [],
+    "authority": "rv19c.vercel.app",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "censys_web sighting",
+        "observed_at": null,
+        "query": null,
+        "source": "censys_web"
+      }
+    ],
+    "ssl": null,
+    "target_id": "rv19c.vercel.app:443"
+  },
+  {
+    "aliases": [],
+    "authority": "rv19d.vercel.app",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "crtsh sighting",
+        "observed_at": null,
+        "query": null,
+        "source": "crtsh"
+      }
+    ],
+    "ssl": null,
+    "target_id": "rv19d.vercel.app:443"
+  }
+]

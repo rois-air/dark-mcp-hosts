@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from analysis import classify, derivations, funnel, inventory, load, runs, sql
+from analysis import classify, derivations, derive, funnel, inventory, load, runs, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_D12_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d12_a")
@@ -29,6 +29,7 @@ FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 FIXTURE_D76_OPEN_DEFINITION = os.path.join(HERE, "fixtures", "analysis_snapshot_d76_open_definition")
 FIXTURE_D106_PAAS_SOURCES = os.path.join(HERE, "fixtures", "analysis_snapshot_d106_paas_sources")
 FIXTURE_RV04_EXTRA = os.path.join(HERE, "fixtures", "analysis_snapshot_rv04_extra")
+FIXTURE_RV19_PAAS_SOURCES = os.path.join(HERE, "fixtures", "analysis_snapshot_rv19_paas_sources")
 WATCH_DIR = os.path.join(HERE, "fixtures", "watch")
 WATCH_OVERSTATEMENT_DIR = os.path.join(HERE, "fixtures", "watch_overstatement")
 
@@ -2492,3 +2493,108 @@ def test_impossible_row_probe_targets_cell_is_a_different_derivation_over_http(t
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- RV19: per-source PaaS-zone breakdown - arm is a run, not a source -----
+
+def _load_rv19_paas_sources(tmp_path):
+    db_path = str(tmp_path / "rv19.sqlite")
+    load.load_snapshot(FIXTURE_RV19_PAAS_SOURCES, db_path)
+    conn = sqlite3.connect(db_path)
+    inventory.ensure_views(conn)
+    derive.ensure_view(conn)
+    conn.commit()
+    return conn, db_path
+
+
+def test_paas_zone_by_source_family_counts_a_two_source_host_under_both(tmp_path):
+    # RV19 acceptance 1: rv19b.workers.dev carries two sources (shodan,
+    # censys) in the fixture's own seed - the per-source pivot must count
+    # it under BOTH columns, not split it or drop one.
+    conn, _db_path = _load_rv19_paas_sources(tmp_path)
+    try:
+        families = derivations.paas_zone_source_families(conn)
+        card = derivations.paas_zone_by_source_family(conn, families=families)
+        rows = {row[0]: dict(zip(card.columns[1:], row[1:])) for row in card.rows}
+        assert rows["workers.dev"]["shodan"] == 1
+        assert rows["workers.dev"]["censys"] == 1
+        assert rows["workers.dev"]["registry"] == 1  # rv19a, a distinct host
+        overlap = derivations.paas_zone_source_family_overlap_count(conn)
+        assert overlap == 1  # exactly rv19b, the only two-source host
+    finally:
+        conn.close()
+
+
+def test_paas_zone_by_source_family_gets_a_column_for_an_unseen_family_with_no_code_change(tmp_path):
+    # RV19 acceptance 3: `crtsh` names no family anywhere in the source code
+    # - it only exists in this fixture's seed - and still gets its own
+    # column, because `paas_zone_source_families` queries the data.
+    conn, _db_path = _load_rv19_paas_sources(tmp_path)
+    try:
+        families = derivations.paas_zone_source_families(conn)
+        assert "crtsh" in families
+        card = derivations.paas_zone_by_source_family(conn, families=families)
+        rows = {row[0]: dict(zip(card.columns[1:], row[1:])) for row in card.rows}
+        assert rows["vercel.app"]["crtsh"] == 1
+        assert rows["workers.dev"]["crtsh"] == 0
+    finally:
+        conn.close()
+
+
+def test_paas_zone_by_source_family_omits_a_column_for_a_family_absent_from_the_load(conn):
+    # RV19 acceptance 5: the base fixture (registry/web/d09/extra) never
+    # carries a `crtsh`-family row anywhere - no permanently-empty column
+    # for it, mirroring RV03's fewer-than-two-values suppression rule.
+    families = derivations.paas_zone_source_families(conn)
+    assert "crtsh" not in families
+    card = derivations.paas_zone_by_source_family(conn, families=families)
+    assert "crtsh" not in card.columns
+
+
+def test_paas_zone_by_source_panel_states_the_overlap_and_never_sums_source_columns_to_100(tmp_path):
+    # RV19 acceptance 2: VERIFY AGAINST THE RENDERED BYTES - curl the live
+    # /funnel route and check the per-source card's own text, not just the
+    # underlying query result.
+    _conn, db_path = _load_rv19_paas_sources(tmp_path)
+    _conn.close()
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/funnel")
+        assert status == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    section = body.split('id="paas-zone-by-source"')[1].split("<details>")[0]
+    assert "overlap" in section
+    assert "1" in section  # the overlap count itself
+    assert "%" not in section
+
+
+def test_paas_zone_arm_and_source_views_are_distinctly_labelled(conn):
+    # RV19 acceptance 4: the per-arm progression and the per-source
+    # breakdown must each say, in words, which question they answer - "which
+    # run saw it" versus "which source vouched for it" - so the two tables
+    # are never mistaken for the same axis under two names.
+    body = funnel.render_body(conn)
+    arm_section = body.split('id="paas-zone-watchlist"')[1].split('id="paas-zone-by-source"')[0]
+    source_section = body.split('id="paas-zone-by-source"')[1]
+    assert "which run saw it" in arm_section
+    assert "which source vouched for it" in arm_section
+    assert "which run saw it" in source_section
+    assert "which source vouched for it" in source_section
+
+
+def test_paas_zone_by_source_card_sql_reproduces_its_rows_via_d05(tmp_path):
+    # Same D05 reproducibility guarantee every other funnel card carries -
+    # the query in the collapsed <details> must be the exact query that
+    # produced the rendered rows.
+    conn, db_path = _load_rv19_paas_sources(tmp_path)
+    try:
+        families = derivations.paas_zone_source_families(conn)
+        card = derivations.paas_zone_by_source_family(conn, families=families)
+        result = sql.run_sql(card.sql, db_path=db_path)
+        assert result.columns == card.columns
+        assert list(result.rows) == list(card.rows)
+    finally:
+        conn.close()
