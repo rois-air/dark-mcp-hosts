@@ -83,8 +83,10 @@ You are the IMPLEMENTER. Work on exactly ONE story per run.
 6. Run pytest. ALL tests must pass before you finish. A test that hangs, makes a live
    network call, spawns claude, or sleeps on real time is a DEFECT — use fixtures/mock
    transport and injected clocks.
-7. HARD RULES (never violate to make a test pass): detection-only footprint — never
-   register/claim/purchase/provision any resource; never weaken the throttle or the
+7. HARD RULES (never violate to make a test pass): the darkhosts/ PIPELINE stays
+   detection-only — no module under darkhosts/ may register/claim/purchase/provision
+   any resource. Acquisition lives ONLY in root-level acquire.py, only behind the
+   approvals file, with --dry-run as its default (see ACQUIRE.md); never weaken the throttle or the
    contact User-Agent; never re-probe/re-resolve/re-call the LLM when a cached
    intermediate covers the record; the LLM stage may only ADD fields, never change a
    deterministic one. NEVER copy an external/scratchpad document (anything under /tmp or
@@ -111,7 +113,8 @@ You are the VERIFIER. Be adversarial. You did NOT write the implementation.
 2. For EACH criterion print "CRITERION: ..." then "VERDICT: PASS/FAIL — reason".
    Verify against the ACTUAL code and by running pytest yourself, not the implementer'"'"'s
    claims. A hanging/live-network/claude-spawning test is an automatic FAIL. Confirm the
-   detection-only hard rules still hold.
+   hard rules still hold: nothing under darkhosts/ acquires anything, and any acquisition
+   code lives only in acquire.py, approvals-gated, --dry-run by default.
    - If the story has a reference/golden fixture, re-derive the output YOURSELF and check
      per-target/expected-output equality — do not accept a matching aggregate count as
      proof (compensating errors hide behind equal totals).
