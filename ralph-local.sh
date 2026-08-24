@@ -168,7 +168,8 @@ never a deferral.
 echo "Starting local Ralph (orchestrator-commit, depends_on-aware), max $MAX_ITERATIONS iterations"
 i=1
 retries=0
-PARKED=""          # ids that exhausted MAX_RETRIES; skipped so siblings can progress
+PARKED="${PARK:-}"  # ids that exhausted MAX_RETRIES; skipped so siblings can progress.
+                   # PARK="ID ID" seeds it: stories deliberately held out of this run.
 CUR=""
 while [ "$i" -le "$MAX_ITERATIONS" ]; do
   if [ "$(allpass)" = "YES" ]; then

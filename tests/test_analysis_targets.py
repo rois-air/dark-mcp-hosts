@@ -725,6 +725,28 @@ def test_port_rows_carry_protocol_version_and_endpoint_path(conn):
     assert port_8080["endpoint_path"] == "/status"
 
 
+# --- RV01: inventory_derived(host) index, so port_rows stops full-scanning --
+
+def test_inventory_derived_has_a_host_index_after_load(conn):
+    names = {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='inventory_derived'"
+        )
+    }
+    assert "idx_inventory_derived_host" in names
+
+
+def test_port_rows_query_uses_the_host_index_not_a_full_scan(conn):
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN SELECT port, mcp_state, resolution_status, protocol_version, "
+        "target_id, snapshot FROM inventory_derived WHERE host = ? ORDER BY port",
+        ("multi.example",),
+    ).fetchall()
+    detail = " ".join(row[-1] for row in plan)
+    assert "idx_inventory_derived_host" in detail
+    assert "SCAN inventory_derived" not in detail
+
+
 def test_expanded_multi_port_host_shows_a_distinguishable_detail_per_port(conn):
     body = targets.render_body(conn, "expand=multi.example", now=NOW)
     assert "protocol 2025-11-25" in body

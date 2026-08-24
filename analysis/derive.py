@@ -430,6 +430,11 @@ def ensure_view(conn):
         conn.execute(build_sql)
         conn.execute(f"CREATE TABLE {name} AS SELECT * FROM {build_name}")
         conn.execute(f"DROP VIEW {build_name}")
+    # RV01: targets.port_rows does `WHERE host = ?` against inventory_derived
+    # (1.3GB on the real census) with no index - measured at 2.0-2.6s for a
+    # host's first expand, a full SCAN every time. Rebuilt here every call
+    # since the table itself is dropped and recreated above.
+    conn.execute("CREATE INDEX idx_inventory_derived_host ON inventory_derived (host)")
     conn.execute(EVIDENCE_TIER_PER_TARGET_TABLE_SQL)
     conn.execute(
         "CREATE INDEX idx_evidence_tier_per_target_tier_rank ON evidence_tier_per_target(tier_rank)"
