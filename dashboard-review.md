@@ -302,9 +302,35 @@ reader is most likely to over-read the number):
 - **DECIDED:** do NOT stop the console. Reorder instead:
   1. RV tiers 1–3 run NOW on census (RV01–03, RV04–07, RV19, RV08–10) — zero file overlap
      with the console, so zero rebase cost.
-  2. Console finishes its 6 stories and merges into census.
+  2. Console finishes its remaining stories and is **REBASED onto census** (the user's
+     decision, 2026-08-24: "I want the console to be rebased onto the census" - not merged,
+     so console's history lands linearly on top of census's).
   3. THEN the API tier (RV11+) runs on a tree that already contains `review.py`, so the
      split happens once and there is no rebase at all.
   Reason beyond the file counts: the review console is the most interaction-heavy screen in
   the project, so it should INFORM the RV11 payload contract and the RV18 frontend spike
   rather than be retrofitted to them. RV11 is parked until the merge for exactly that reason.
+
+# rebasing the console onto census — the mechanics, decided in advance
+- **MEASURED:** the branches diverged at `6f00a23` (2026-08-23, "verify D112"): **17 commits
+  census-side, 60 console-side**. (An earlier note in this file claimed console was a
+  descendant of census; that was a misread `&&` short-circuit and is corrected here.)
+- **Code conflicts are small and two-sided:** `server.py` (census +47 / console +284) and
+  `__main__.py` (+12 / +13). `funnel.py`, `runs.py`, `derivations.py` are census-only;
+  `review.py`, `decisions.py`, `pipeline_reader.py`, `recheck.py` are console-only.
+- **The real cost is `prd.json`, not the code.** Every console story is an
+  implement+verify pair and both halves touch `prd.json`, so a plain 60-commit replay
+  conflicts on that one file dozens of times.
+- **DECIDED resolution rule, applied mechanically rather than by eye:** a console commit
+  may only (a) flip one of its OWN R stories to `passes: true`, or (b) edit that story's own
+  text. It must never alter a census story or an RV story. So at each conflict the
+  resolution is: take census's story list as the base, apply the incoming commit's R-story
+  delta, keep everything else from census. Script it and drive the rebase with it - do not
+  hand-resolve 60 times, and do not let `git add -A` from either loop pick a side.
+- **Preconditions before starting the rebase:** write `STOP_RELAUNCH` in the console
+  worktree and let the current iteration finish (a rebase mid-loop would fight the loop's
+  own commits), confirm no `ralph.lock` in either worktree, and have a green `pytest` on
+  both branches first so a post-rebase failure is unambiguously from the rebase.
+- **After the rebase:** run the full suite on the rebased branch before anything merges
+  onward. The union of two independently-green suites is not itself known to be green -
+  console's tests were written against a `server.py` route map census has since changed.
