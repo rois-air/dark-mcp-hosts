@@ -482,13 +482,27 @@ _DECISION_LABELS = {"confirmed": "Confirmed", "rejected": "Rejected", "unknown":
 _CONFIGURED_CONTACT_PHRASE = "the operator&#8217;s configured contact"
 
 
+def _reviewer_attribution_html(reviewer):
+    """R27: the attribution comes from the stored row, never a fixed
+    sentence. A null stored reviewer (no contact was configured when the
+    decision was written) says so plainly rather than naming anyone. A
+    real reviewer is identified by a fingerprint of the stored value, not
+    the value itself - CLAUDE.md's contact guard forbids the address from
+    ever reaching the rendered page, but two different stored reviewers
+    must still render differently so an audit can tell them apart."""
+    if not reviewer:
+        return "the reviewer was not recorded"
+    fingerprint = hashlib.sha256(reviewer.encode("utf-8")).hexdigest()[:8]
+    return f"reviewer {_e(fingerprint)}"
+
+
 def _recorded_decision_html(existing):
     if existing is None:
         return ""
     reason_html = f' Reason: {_e(existing["reason"])}' if existing.get("reason") else ""
     return (
         '<div class="caveat"><b>Recorded decision: '
-        f'{_e(existing["verdict"])}</b>, recorded as {_CONFIGURED_CONTACT_PHRASE} at '
+        f'{_e(existing["verdict"])}</b>, recorded by {_reviewer_attribution_html(existing.get("reviewer"))} at '
         f'{_e(existing["ts"])}.{reason_html}</div>'
     )
 
