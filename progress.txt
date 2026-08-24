@@ -4042,3 +4042,63 @@ no live calls in tests, ever:
 READY_FOR_VERIFICATION: T37
 
 VERIFIED_PASS: T37 — All 7 acceptance criteria hold against actual code (acquire.py NamecheapClient + _process_domain_row) and recorded XML fixtures: ALREADY_HELD skips create; EXCEEDED_DOMAIN_CAP/EXCEEDED_RUN_CAP block create while later rows still evaluate (run cap is a filter, not a stop); TLD_UNSUPPORTED via _is_unsupported_tld regex on recorded Namecheap error XML; --dry-run quotes for real but issues zero create calls; PURCHASED logs price/expires_at/whois_privacy/auto_renew. Reconcile-failure (getList raises) correctly errors every domain row without quoting, closing the double-purchase risk. Full pytest: 525 passed, 4 skipped, offline. Confirmed the lone isolated-run failure in test_no_network_at_import.py is pre-existing (reproduces identically checked out at the pre-T37 commit in a scratch worktree) and does not appear in the full-suite run. Detection-only guard intact: NamecheapClient lives inside acquire.py (no new exemption needed); DNS-sinkhole pointing (ACQUIRE.md step 6) correctly deferred to T38. Minor non-blocking note: NamecheapClient.get_list() doesn't paginate past 20 domains — not covered by any acceptance criterion and not a silent-double-charge risk (Namecheap's own create would error), worth a follow-up but not a blocker.
+
+## T38 - Point acquired domains at the sinkhole: apex plus every observed name under it
+
+### What was implemented
+- `NamecheapClient.set_hosts(domain, records)` in `acquire.py` - drives
+  `namecheap.domains.dns.setHosts` with `SLD`/`TLD` split from `domain` and
+  `HostName{i}`/`RecordType{i}`/`Address{i}` triples, one per record. Since
+  `setHosts` REPLACES the whole record set, every record for the domain goes
+  out in this single call - never a per-record call.
+- `_sinkhole_records(domain, observed_names)` - apex (`"@"`) plus every name
+  in `observed_names` whose suffix is `"." + domain`, as `(label, ip)` pairs
+  where `ip` is `ACQUIRE_SINKHOLE_IP`. A name under a different apex, or the
+  apex itself, is not double-added.
+- `main()` computes `observed_names = watch.watched_names(snapshot_root)`
+  once per run (not per row) - and only when there is at least one domain row
+  AND the run is not `--dry-run`, since a dry run never reaches the write and
+  has no business walking the whole census. `snapshot_root` follows the same
+  `DARKHOSTS_SNAPSHOT_DIR` env-var convention `watch.py`/`freeze.py` already
+  use.
+- `_process_domain_row`, after a successful `create()` (i.e. only on a real
+  `PURCHASED`), calls `registrar.set_hosts(domain, records)` and records the
+  written records on the row as `dns_records`. A `set_hosts` failure is
+  caught (money is already spent by this point, so it cannot roll back the
+  purchase) and flagged as `dns_write_failed: True` on the row rather than
+  crashing the run.
+- `dry_run` rows return `DRY_RUN` before reaching `create()`, so they never
+  reach the `set_hosts` call either - confirmed by a dedicated test.
+
+### Files changed
+- `acquire.py` - `NamecheapClient.set_hosts`, `_sinkhole_records`,
+  `_process_domain_row` (new `observed_names` param + post-purchase DNS
+  write), `main()` (`snapshot_root` + `observed_names` computation, threaded
+  into `_process_domain_row`).
+- `tests/test_acquire.py` - `FakeRegistrar` gained `set_hosts`/
+  `set_hosts_calls`/`set_hosts_error`; added `_snapshot()` fixture helper
+  (mirrors `test_watch.py`'s) and two T38 tests: apex + subdomain in one
+  `set_hosts` call with a different-apex name excluded, and `--dry-run`
+  issuing zero `set_hosts` calls.
+
+### Learnings
+- `watch.watched_names()` drops any name whose every observed `mcp_state` is
+  `NOT_MCP_UNVERIFIED` - a snapshot fixture with only a seed file and no
+  `03_state.json` (or a state row of that value) silently yields an empty
+  watch set. Tests need a `03_state.json` marking each target something else
+  (e.g. `MCP_OPEN`) or the fixture watches nothing.
+- Importing `watch` from `acquire.py` pulls in `dns.asyncresolver`; this is
+  fine - `tests/test_no_network_at_import.py`'s guard only reloads
+  `darkhosts.*` modules, not root-level ones, and `tests/test_detection_only.py`'s
+  outbound-primitive scan only walks `darkhosts/`.
+- Reused `watch.watched_names()` directly rather than re-deriving "every
+  MCP-suspect name under an apex, across all snapshots" - it already merges
+  across every `snapshots/*/01_seed.json`, which is exactly ACQUIRE.md's "not
+  just the latest run" requirement, for free.
+- `python -m pytest -q`: 527 passed, 4 skipped (pre-existing, unrelated),
+  ~10-14s, fully offline. The lone `test_no_network_at_import.py` failure when
+  run in isolation (not as part of the full suite) is the same pre-existing,
+  unrelated ordering issue documented in T37's notes - reproduces before this
+  story's changes too.
+
+READY_FOR_VERIFICATION: T38

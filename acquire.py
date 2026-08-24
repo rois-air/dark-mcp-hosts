@@ -30,6 +30,7 @@ import httpx
 
 from darkhosts.util_io import write_stage
 from freeze import rows
+from watch import watched_names
 
 # Closed vocabulary: a status outside this set is a bug, not a new label.
 DOMAIN_STATUSES = {
@@ -184,11 +185,39 @@ class NamecheapClient:
                 "domain_id": result.get("DomainID"),
                 "order_id": result.get("OrderID")}
 
+    def set_hosts(self, domain, records):
+        """namecheap.domains.dns.setHosts REPLACES the whole record set for
+        `domain` - every record the caller wants kept has to be in THIS one
+        call. `records` is a list of (host_label, address) pairs, host_label
+        "@" meaning the apex."""
+        sld, _, tld = domain.partition(".")
+        params = {"SLD": sld, "TLD": tld}
+        for i, (host, address) in enumerate(records, 1):
+            params[f"HostName{i}"] = host
+            params[f"RecordType{i}"] = "A"
+            params[f"Address{i}"] = address
+        self._call("namecheap.domains.dns.setHosts", **params)
+
 
 def _default_registrar_client():
     return NamecheapClient(httpx.Client(), api_user=NAMECHEAP_API_USER,
                            api_key=NAMECHEAP_API_KEY, username=NAMECHEAP_USERNAME,
                            client_ip=NAMECHEAP_CLIENT_IP)
+
+
+def _sinkhole_records(domain, observed_names):
+    """Apex plus every observed name under `domain`, as (host_label, ip)
+    pairs for set_hosts - which REPLACES the whole record set, so every
+    record has to come out of this one call. `observed_names` is any
+    iterable of hostnames (e.g. watch.watched_names()'s keys); a name outside
+    `domain`'s suffix is ignored."""
+    suffix = "." + domain
+    labels = {"@"}
+    for name in observed_names:
+        name = name.lower()
+        if name.endswith(suffix):
+            labels.add(name[:-len(suffix)])
+    return [(label, ACQUIRE_SINKHOLE_IP) for label in sorted(labels)]
 
 
 def _sort_key(row):
@@ -198,11 +227,14 @@ def _sort_key(row):
     return row.get("domain") or f"{row.get('platform')}:{row.get('slot')}"
 
 
-def _process_domain_row(row, dry_run, registrar, held, spent, now):
+def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_names):
     """held is None when the getList reconcile itself failed - too unsafe to
     quote or buy against an unknown held-set, so every row errors rather than
     risking a double purchase. spent is a one-element list used as a mutable
     running total across the whole approved list, in `_sort_key` order.
+    observed_names is watch.watched_names()'s host set, computed once for the
+    whole run - used only after a real purchase, to point the apex and every
+    name the census ever saw under it at the sinkhole.
     """
     domain = row["domain"]
     result = dict(row)
@@ -248,6 +280,12 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now):
     result["expires_at"] = now.replace(year=now.year + HOLD_YEARS).isoformat()
     result["whois_privacy"] = "ON"
     result["auto_renew"] = "OFF"
+    records = _sinkhole_records(domain, observed_names)
+    try:
+        registrar.set_hosts(domain, records)
+        result["dns_records"] = records
+    except Exception:
+        result["dns_write_failed"] = True
     return result
 
 
@@ -264,6 +302,7 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None):
     # Overridable so a test can run against a fixture approvals file and a
     # tmpdir log, same knob shape as DARKHOSTS_WATCH_DIR.
     acquire_dir = os.environ.get("DARKHOSTS_ACQUIRE_DIR") or os.path.join(repo, "acquire")
+    snapshot_root = os.environ.get("DARKHOSTS_SNAPSHOT_DIR") or os.path.join(repo, "snapshots")
     now = now or datetime.date.today()
     approved = sorted(rows(approvals_path, "approvals"), key=_sort_key)
 
@@ -277,12 +316,16 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None):
         except Exception:
             held = None  # _process_domain_row treats None as "unsafe, error every row"
 
+    # Only a real purchase writes DNS, so a dry run has no business reading
+    # the whole census - watched_names() walks every snapshot on disk.
+    observed_names = watched_names(snapshot_root) if (domain_rows and not dry_run) else {}
+
     spent = [0.0]
     processed = []
     for row in approved:
         if "domain" in row:
             processed.append(_process_domain_row(row, dry_run, registrar_client, held,
-                                                  spent, now))
+                                                  spent, now, observed_names))
         else:
             processed.append(_process_platform_row(row, dry_run))
 

@@ -1,5 +1,6 @@
 """acquire.py: approvals contract, deterministic order, per-run log (T36),
-and the Namecheap domain lane - reconcile, quote, caps, purchase (T37).
+the Namecheap domain lane - reconcile, quote, caps, purchase (T37), and the
+sinkhole DNS write on purchase - apex plus every observed name under it (T38).
 
 Every test injects a FakeRegistrar instead of a real NamecheapClient, so
 nothing here ever reaches the network; NamecheapClient's own XML-parsing
@@ -8,6 +9,7 @@ fixtures.
 """
 import datetime
 import json
+import os
 
 import pytest
 
@@ -20,18 +22,35 @@ def _write_approvals(tmp_path, rows):
     return str(path)
 
 
+def _snapshot(root, name, targets, states):
+    """A minimal census snapshot: a seed with `targets` and a state row per
+    target - watch.watched_names() drops any name whose every state is
+    NOT_MCP_UNVERIFIED, so a name that must be watched needs some other state.
+    """
+    d = os.path.join(root, name)
+    os.makedirs(d)
+    with open(os.path.join(d, "01_seed.json"), "w") as f:
+        json.dump({"targets": targets}, f)
+    with open(os.path.join(d, "03_state.json"), "w") as f:
+        json.dump(states, f)
+
+
 class FakeRegistrar:
     """held: domains getList already reports. quotes: domain -> quote dict,
     default {tld_supported: True, available: True, price: 10.0} for anything
     not listed. create_error, if set, is raised by every create() call.
+    set_hosts_error, if set, is raised by every set_hosts() call.
     """
 
-    def __init__(self, held=(), quotes=None, create_error=None, get_list_error=None):
+    def __init__(self, held=(), quotes=None, create_error=None, get_list_error=None,
+                set_hosts_error=None):
         self.held = set(held)
         self.quotes = quotes or {}
         self.create_calls = []
+        self.set_hosts_calls = []
         self.create_error = create_error
         self.get_list_error = get_list_error
+        self.set_hosts_error = set_hosts_error
 
     def get_list(self):
         if self.get_list_error:
@@ -47,6 +66,11 @@ class FakeRegistrar:
         if self.create_error:
             raise self.create_error
         return {"charged_amount": self.quote(domain).get("price")}
+
+    def set_hosts(self, domain, records):
+        self.set_hosts_calls.append((domain, records))
+        if self.set_hosts_error:
+            raise self.set_hosts_error
 
 
 def test_one_row_per_approval_each_status_from_the_vocabulary(tmp_path, monkeypatch):
@@ -226,3 +250,55 @@ def test_reconcile_failure_errors_every_domain_row_without_quoting(tmp_path, mon
     written = json.load(open(out_path))
     assert written["rows"][0]["status"] == "REGISTRAR_ERROR"
     assert registrar.create_calls == []
+
+
+# --- T38: sinkhole DNS - apex plus every observed name under it ------------
+
+def _mcp_states(target_ids):
+    return [{"target_id": t, "mcp_state": "MCP_OPEN"} for t in target_ids]
+
+
+def test_purchase_points_apex_and_every_observed_subdomain_in_one_call(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    snapshot_root = str(tmp_path / "snapshots")
+    monkeypatch.setenv("DARKHOSTS_SNAPSHOT_DIR", snapshot_root)
+    monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_IP", "203.0.113.99")
+    targets = [
+        {"target_id": "gone.example:443", "authority": "gone.example", "port": 443,
+         "sources": [{"source": "shodan"}]},
+        {"target_id": "sub.gone.example:443", "authority": "sub.gone.example",
+         "port": 443, "sources": [{"source": "shodan"}]},
+        # A different apex - must not leak into gone.example's record set.
+        {"target_id": "other.example:443", "authority": "other.example", "port": 443,
+         "sources": [{"source": "shodan"}]},
+    ]
+    _snapshot(snapshot_root, "2026-01-01-alpha", targets,
+              _mcp_states(t["target_id"] for t in targets))
+    approvals = _write_approvals(tmp_path, [{"domain": "gone.example"}])
+    registrar = FakeRegistrar(quotes={
+        "gone.example": {"tld_supported": True, "available": True, "price": 9.0}})
+    out_path = acquire.main(approvals, dry_run=False, registrar_client=registrar)
+    written = json.load(open(out_path))
+    assert written["rows"][0]["status"] == "PURCHASED"
+    assert registrar.set_hosts_calls == [
+        ("gone.example", [("@", "203.0.113.99"), ("sub", "203.0.113.99")])]
+    assert written["rows"][0]["dns_records"] == [
+        ["@", "203.0.113.99"], ["sub", "203.0.113.99"]]
+
+
+def test_dry_run_never_issues_a_set_hosts_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    snapshot_root = str(tmp_path / "snapshots")
+    monkeypatch.setenv("DARKHOSTS_SNAPSHOT_DIR", snapshot_root)
+    targets = [{"target_id": "sub.gone.example:443", "authority": "sub.gone.example",
+                "port": 443, "sources": [{"source": "shodan"}]}]
+    _snapshot(snapshot_root, "2026-01-01-alpha", targets,
+              _mcp_states(t["target_id"] for t in targets))
+    approvals = _write_approvals(tmp_path, [{"domain": "gone.example"}])
+    registrar = FakeRegistrar(quotes={
+        "gone.example": {"tld_supported": True, "available": True, "price": 9.0}})
+    out_path = acquire.main(approvals, dry_run=True, registrar_client=registrar)
+    written = json.load(open(out_path))
+    assert written["rows"][0]["status"] == "DRY_RUN"
+    assert registrar.set_hosts_calls == []
