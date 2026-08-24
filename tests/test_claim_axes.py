@@ -77,6 +77,11 @@ ROWS = [
          _verdict(takeoverable=True, method="PROVIDER_FINGERPRINT",
                    platform="ExampleSlots", confidence="high",
                    reason="resolving_mechanism_confirmed")),
+    _row("docfalse1.example:443", "docfalse1.example", "RESOLVES",
+         _verdict(method="PROVIDER_FINGERPRINT", platform="ExampleHost",
+                   confidence="low", reason="resolving_mechanism_documented_false")),
+    _row("dead1.example:443", "dead1.example", "DEAD_A_RECORD",
+         _verdict(reason="no_platform_match")),
     _row("unknown1.example:443", None, "DEAD_A_RECORD",
          {"takeoverable": False, "method": "NONE", "platform": None,
           "confidence": "high", "review": False}),  # no "reason" key at all
@@ -86,14 +91,35 @@ ROWS = [
 def test_vacancy_states_partition_the_fixture_exactly():
     classified = claim_axes.classify_rows(ROWS, PLATFORMS_DB)
     counts = claim_axes.vacancy_counts(classified)
-    assert sum(counts.values()) == len(ROWS) == 9
+    assert sum(counts.values()) == len(ROWS) == 11
     assert counts == {
         claim_axes.VACANT_NAME_ABSENT: 2,
         claim_axes.VACANT_DANGLING_RESOURCE: 2,
-        claim_axes.VACANT_PLATFORM_NOT_FOUND: 3,
+        claim_axes.VACANT_DEAD_RECORD: 1,
+        claim_axes.VACANT_PLATFORM_NOT_FOUND: 4,
         claim_axes.OCCUPIED: 1,
         claim_axes.UNKNOWN: 1,
     }
+
+
+def test_resolving_mechanism_documented_false_is_vacant_not_occupied():
+    # Sibling case to the 134-row one above: s4_takeover.py's occupancy check
+    # runs and returns BEFORE this reason can be reached at all, so a row
+    # carrying it is proven not-occupied by the code path itself even when no
+    # body was ever fetched to confirm it (see the comment on
+    # `_CONFIRMED_VACANT_REASONS`).
+    classified = {r["target_id"]: r for r in claim_axes.classify_rows(ROWS, PLATFORMS_DB)}
+    assert classified["docfalse1.example:443"]["vacancy"] == claim_axes.VACANT_PLATFORM_NOT_FOUND
+    assert classified["docfalse1.example:443"]["claimability"] == claim_axes.CLAIM_DOCUMENTED_FALSE
+
+
+def test_dead_a_record_is_vacant_not_occupied():
+    # DASHBOARD.md's wide-dark set (NO_DNS/DANGLING_CNAME/DEAD_A_RECORD): a
+    # name that still resolves but answers nothing is dark, never "answered
+    # coherently" - it must never land on OCCUPIED just because it has some
+    # reason code the vacancy branches don't otherwise recognise.
+    classified = {r["target_id"]: r for r in claim_axes.classify_rows(ROWS, PLATFORMS_DB)}
+    assert classified["dead1.example:443"]["vacancy"] == claim_axes.VACANT_DEAD_RECORD
 
 
 def test_resolving_platform_not_found_body_is_vacant_not_live():

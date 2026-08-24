@@ -23,13 +23,14 @@ import re
 
 VACANT_NAME_ABSENT = "vacant_name_absent"
 VACANT_DANGLING_RESOURCE = "vacant_dangling_resource"
+VACANT_DEAD_RECORD = "vacant_dead_record"
 VACANT_PLATFORM_NOT_FOUND = "vacant_platform_not_found"
 OCCUPIED = "occupied"
 UNKNOWN = "unknown"
 
 VACANCY_STATES = (
-    VACANT_NAME_ABSENT, VACANT_DANGLING_RESOURCE, VACANT_PLATFORM_NOT_FOUND,
-    OCCUPIED, UNKNOWN,
+    VACANT_NAME_ABSENT, VACANT_DANGLING_RESOURCE, VACANT_DEAD_RECORD,
+    VACANT_PLATFORM_NOT_FOUND, OCCUPIED, UNKNOWN,
 )
 
 # The field that PROVES each vacant state - never the same evidence twice,
@@ -37,6 +38,7 @@ VACANCY_STATES = (
 VACANCY_EVIDENCE_FIELD = {
     VACANT_NAME_ABSENT: "resolution_status",
     VACANT_DANGLING_RESOURCE: "resolution_status",
+    VACANT_DEAD_RECORD: "resolution_status",
     VACANT_PLATFORM_NOT_FOUND: "verdict.reason",
     OCCUPIED: None,
     UNKNOWN: None,
@@ -71,14 +73,21 @@ REASON_PROSE = {
         "a dark name with no RDAP hit, no CNAME/platform match, and no provider suffix - nothing to go on",
 }
 
-# s4_takeover.py returns these three reasons ONLY from the branch reached
-# after the platform's OWN not-found body matched this exact name
-# (`both_match=True` there) - vacant evidence, whatever the separate claim
-# question below turns out to answer.
-_BODY_CONFIRMED_VACANT_REASONS = frozenset({
+# s4_takeover.py's occupancy check (mcp_seen, or a coherent body without a
+# platform match) runs and returns BEFORE any of these four reasons can be
+# reached - so every row that carries one of them is proven NOT occupied by
+# the code path itself, whether or not a body fetch ever ran:
+# `resolving_tenant_slot_body_inconclusive` / `resolving_mechanism_confirmed` /
+# `resolving_reclaim_undocumented` follow a body that matched this exact name
+# (`both_match=True`); `resolving_mechanism_documented_false` follows the
+# occupancy check failing to fire even when no body was fetched at all (every
+# applicable mechanism was already a documented clean negative) - a different
+# evidence shape, same guarantee of "not occupied".
+_CONFIRMED_VACANT_REASONS = frozenset({
     "resolving_tenant_slot_body_inconclusive",
     "resolving_mechanism_confirmed",
     "resolving_reclaim_undocumented",
+    "resolving_mechanism_documented_false",
 })
 
 
@@ -94,7 +103,12 @@ def vacancy_state(row):
         return VACANT_NAME_ABSENT
     if status == "DANGLING_CNAME":
         return VACANT_DANGLING_RESOURCE
-    if verdict["reason"] in _BODY_CONFIRMED_VACANT_REASONS:
+    if status == "DEAD_A_RECORD":
+        # DASHBOARD.md's wide-dark set (NO_DNS/DANGLING_CNAME/DEAD_A_RECORD):
+        # the name still resolves but nothing answers - registered, dark, and
+        # never "answered coherently", so it cannot fall into OCCUPIED.
+        return VACANT_DEAD_RECORD
+    if verdict["reason"] in _CONFIRMED_VACANT_REASONS:
         return VACANT_PLATFORM_NOT_FOUND
     return OCCUPIED
 
