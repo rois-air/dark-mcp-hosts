@@ -3868,3 +3868,15 @@ Modified: CLAUDE.md, README.md, tests/test_detection_only.py.
   unrelated to this story), 9.91s, fully offline.
 
 READY_FOR_VERIFICATION: T35
+
+VERIFIED_PASS: T35 — CLAUDE.md hard rule #1 and README.md's boundary section
+both narrowed to "the darkhosts/ pipeline never acquires" with acquire.py
+named as the sole, approvals-gated exception; neither claims the whole repo
+never acquires. tests/test_detection_only.py: existing
+test_no_resource_acquiring_verbs_used_as_actions unchanged (still scans only
+darkhosts/); new test_only_acquire_py_may_call_resource_acquiring_verbs scans
+every other tracked .py file (watch.py, freeze.py, analysis/*.py today) and
+its negative control test_tree_scan_would_fail_outside_acquire_py_but_pass_inside_it
+proves a fabricated register_domain( call is flagged for watch.py/freeze.py
+but allowed for acquire.py. Confirmed no acquire.py file exists in the tree.
+Full pytest: 504 passed, 4 skipped, 10.92s, offline, no hangs.

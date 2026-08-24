@@ -1030,7 +1030,7 @@
         "Adding one to acquire.py passes.",
         "No acquire.py implementation exists yet - this story is docs and tests only."
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T36",
