@@ -85,20 +85,31 @@ ROWS = [
     _row("unknown1.example:443", None, "DEAD_A_RECORD",
          {"takeoverable": False, "method": "NONE", "platform": None,
           "confidence": "high", "review": False}),  # no "reason" key at all
+    _row("dead2.example:443", "dead2.example", "DEAD_A_RECORD",
+         _verdict(reason="dead_a_record_domain_registered")),
+    _row("unconfirmed1.example:443", "unconfirmed1.example", "RESOLVES",
+         _verdict(method="PROVIDER_FINGERPRINT", platform="ExampleSlots",
+                   confidence="low", review=True,
+                   reason="resolving_mechanism_unconfirmed")),
+    _row("noplatform1.example:443", "noplatform1.example", "RESOLVES",
+         _verdict(reason="no_platform_match")),
+    _row("unresearched1.example:443", "unresearched1.example", "RESOLVES",
+         _verdict(confidence="low", review=True,
+                   reason="provider_tenant_slot_unresearched")),
 ]
 
 
 def test_vacancy_states_partition_the_fixture_exactly():
     classified = claim_axes.classify_rows(ROWS, PLATFORMS_DB)
     counts = claim_axes.vacancy_counts(classified)
-    assert sum(counts.values()) == len(ROWS) == 11
+    assert sum(counts.values()) == len(ROWS) == 15
     assert counts == {
         claim_axes.VACANT_NAME_ABSENT: 2,
         claim_axes.VACANT_DANGLING_RESOURCE: 2,
-        claim_axes.VACANT_DEAD_RECORD: 1,
+        claim_axes.VACANT_DEAD_RECORD: 2,
         claim_axes.VACANT_PLATFORM_NOT_FOUND: 4,
         claim_axes.OCCUPIED: 1,
-        claim_axes.UNKNOWN: 1,
+        claim_axes.UNKNOWN: 4,
     }
 
 
@@ -120,6 +131,32 @@ def test_dead_a_record_is_vacant_not_occupied():
     # reason code the vacancy branches don't otherwise recognise.
     classified = {r["target_id"]: r for r in claim_axes.classify_rows(ROWS, PLATFORMS_DB)}
     assert classified["dead1.example:443"]["vacancy"] == claim_axes.VACANT_DEAD_RECORD
+
+
+def test_dead_a_record_reason_variant_gets_its_own_reason_text():
+    # RV24 VERIFIED_FAIL: dead_a_record_domain_registered is one of the four
+    # codes _stub_lookup (never _judge) attaches to a real DEAD_A_RECORD row,
+    # and REASON_PROSE previously ported none of them - every real row in
+    # this tier rendered with no explanation at all.
+    classified = {r["target_id"]: r for r in claim_axes.classify_rows(ROWS, PLATFORMS_DB)}
+    row = classified["dead2.example:443"]
+    assert row["vacancy"] == claim_axes.VACANT_DEAD_RECORD
+    assert row["reason_text"] == claim_axes.REASON_PROSE["dead_a_record_domain_registered"]
+    assert row["reason_text"] is not None
+
+
+def test_unconfirmable_resolving_reasons_are_unknown_not_occupied():
+    # resolving_mechanism_unconfirmed / provider_tenant_slot_unresearched /
+    # bare no_platform_match on a RESOLVES row are all _judge saying it could
+    # NOT settle occupancy - only resolving_name_occupied and
+    # resolving_fingerprint_mismatch are genuine positive occupancy evidence.
+    # Falling through to OCCUPIED would assert a confident tier from an
+    # explicitly unconfirmed case.
+    classified = {r["target_id"]: r for r in claim_axes.classify_rows(ROWS, PLATFORMS_DB)}
+    for target_id in ("unconfirmed1.example:443", "noplatform1.example:443",
+                       "unresearched1.example:443"):
+        assert classified[target_id]["vacancy"] == claim_axes.UNKNOWN
+        assert classified[target_id]["claimability"] == claim_axes.CLAIM_UNKNOWN
 
 
 def test_resolving_platform_not_found_body_is_vacant_not_live():

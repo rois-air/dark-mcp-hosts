@@ -48,6 +48,10 @@ VACANCY_EVIDENCE_FIELD = {
 # the one-line prose behind every reason code this module branches on. Only
 # the codes this module actually reads are ported; a code neither axis below
 # ever inspects is not claimed to have prose here.
+#
+# The four dead_a_record_* codes are the ONLY reasons a real DEAD_A_RECORD-
+# status row ever carries (they come from _stub_lookup, never from _judge) -
+# omitting them left every real row in VACANT_DEAD_RECORD with reason_text=None.
 REASON_PROSE = {
     "rdap_unregistered_domain":
         "the registrable domain is itself unregistered (RDAP 404) - purchasable outright",
@@ -71,6 +75,14 @@ REASON_PROSE = {
         "the name sits under a provider-owned suffix with no platforms.json row - nobody has researched whether this provider's slots are claimable",
     "no_platform_match":
         "a dark name with no RDAP hit, no CNAME/platform match, and no provider suffix - nothing to go on",
+    "dead_a_record_ip_literal":
+        "the target's authority is a bare IP - there is no registrable domain to ask RDAP about",
+    "dead_a_record_domain_registered":
+        "the live-but-refusing-every-connection target's registrable domain is registered - a dead A record on a registered domain is not a takeover",
+    "dead_a_record_contradiction_unregistered":
+        "the target resolves to an A record while its registrable domain reads UNREGISTERED - self-contradictory, flagged rather than published",
+    "dead_a_record_rdap_inconclusive":
+        "the live-but-refusing-every-connection target's registrable domain could not be settled via RDAP (no service for its TLD, or the lookup failed)",
 }
 
 # s4_takeover.py's occupancy check (mcp_seen, or a coherent body without a
@@ -88,6 +100,19 @@ _CONFIRMED_VACANT_REASONS = frozenset({
     "resolving_mechanism_confirmed",
     "resolving_reclaim_undocumented",
     "resolving_mechanism_documented_false",
+})
+
+# The only two reasons _judge ever returns on a positive occupancy finding:
+# `resolving_name_occupied` (an mcp handshake or a coherent, non-matching
+# body) and `resolving_fingerprint_mismatch` (the platform's OWN fingerprint
+# didn't match, so the body belongs to somebody else's app). Every other
+# reason reachable on a RESOLVES row - `resolving_mechanism_unconfirmed`
+# ("unconfirmable from here"), `provider_tenant_slot_unresearched`, bare
+# `no_platform_match` - is _judge saying it could not settle occupancy
+# either way, never a second form of confirmation.
+_CONFIRMED_OCCUPIED_REASONS = frozenset({
+    "resolving_name_occupied",
+    "resolving_fingerprint_mismatch",
 })
 
 
@@ -110,7 +135,14 @@ def vacancy_state(row):
         return VACANT_DEAD_RECORD
     if verdict["reason"] in _CONFIRMED_VACANT_REASONS:
         return VACANT_PLATFORM_NOT_FOUND
-    return OCCUPIED
+    if verdict["reason"] in _CONFIRMED_OCCUPIED_REASONS:
+        return OCCUPIED
+    # Neither list: _judge itself left occupancy unsettled for this reason
+    # (an unconfirmable mechanism, an unresearched provider suffix, or no
+    # platform/RDAP/CNAME evidence at all) - asserting OCCUPIED here would be
+    # the same "unconfirmed defaults to a confident tier" defect AC5 already
+    # guards against for a missing reason code, just one step further in.
+    return UNKNOWN
 
 
 # --- claimability axis ----------------------------------------------------
