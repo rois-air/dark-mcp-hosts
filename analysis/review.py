@@ -29,6 +29,7 @@ from urllib.parse import urlencode
 
 from darkhosts.config import BODY_SNIPPET_MAX as _BODY_SNIPPET_MAX
 from darkhosts.platforms import PLATFORMS as _DEFAULT_PLATFORMS
+from darkhosts.stages.s4_takeover import mcp_seen as _mcp_seen, select_capture as _select_capture
 
 from . import decisions, pipeline_reader
 
@@ -360,7 +361,7 @@ def _render_port_evidence(run_dir, target_id):
     choose neither for the reviewer"."""
     captures = pipeline_reader.read_captures(run_dir, target_id)
     state = pipeline_reader.read_state(run_dir, target_id)
-    selected = _select_capture([] if captures is UNKNOWN else captures)
+    selected, _rank, _runner_up = _select_capture([] if captures is UNKNOWN else captures)
     layer = selected.get("layer_reached") if selected else "no capture reached far enough to select one"
     return (
         '<div class="port">'
@@ -668,41 +669,31 @@ def render_body(runs_dir, selected=None, decisions_db_path=None):
 # Two of stage 4's inputs are never written to 04_verdicts.json: which
 # capture the judge would point a human at, and whether ANY capture for this
 # host ever showed an MCP handshake (a single true there outranks a platform
-# fingerprint outright). Both are re-derived here, from 02_captures.jsonl,
-# and both are labelled as the console's own derivation - never as something
-# stage 4 emitted. The judge's actual if/elif branch is NOT re-derivable from
+# fingerprint outright). Both are IMPORTED from stage 4 itself
+# (darkhosts.stages.s4_takeover.select_capture / mcp_seen) rather than
+# re-implemented here, so the console's pick can never drift from the rule
+# stage 4's own confirmation lane (always a GET to a host's root path) is
+# faithful to. The judge's actual if/elif branch is NOT re-derivable from
 # what stage 4 persists, and is not shown; inventing one would be worse than
 # leaving it out.
 
-_LAYER_LADDER = ("http", "tls", "tcp")
 _DERIVED_LABEL = '<span class="pill g">derived by the console, not emitted by stage 4</span>'
+_RANK_CRITERIA = ("usable status", "GET", "root path")
+
+
+def _rank_label(rank):
+    if rank is None:
+        return "n/a"
+    matched = [criterion for criterion, satisfied in zip(_RANK_CRITERIA, rank) if satisfied]
+    return ", ".join(matched) if matched else "none of usable status/GET/root path"
+
+
 _BRANCH_ABSENCE_NOTE = (
     "<p class=\"foot\">The judge's branch is not recorded by stage 4 - which "
     "if/elif path in <code>_build_verdict_for_host</code> produced this "
     "verdict is never written to <code>04_verdicts.json</code>, so none is "
     "shown here. Inventing one would be worse than leaving it out.</p>"
 )
-
-
-def _select_capture(captures):
-    """The console's own pick of the capture a human would look at first -
-    never stage 4's; stage 4 records no such selection. Highest layer
-    reached wins (http beats tls beats tcp beats dns-only), first such
-    capture in file order on a tie."""
-    if not captures:
-        return None
-    for layer in _LAYER_LADDER:
-        for c in captures:
-            if c.get("layer_reached") == layer:
-                return c
-    return captures[0]
-
-
-def _mcp_seen(captures):
-    """Whether any capture for this host ever carried MCP-Scanner's own
-    high tier - the strongest evidence this pipeline records of a real
-    handshake, as opposed to a bare platform fingerprint match."""
-    return any(c.get("tier") == "high" for c in captures)
 
 
 def _flatten(value, prefix=""):
@@ -887,18 +878,25 @@ def _stage4_html(verdict_row, captures, platforms_db):
 
     facts_html = _kv_table(_flatten(verdict_row))
 
-    selected = _select_capture(captures)
+    selected, rank, runner_up = _select_capture(captures)
     seen = _mcp_seen(captures)
     selected_desc = (
         f'<code>{_e(selected.get("probe_mode"))} {_e(selected.get("path"))}</code> '
         f'-&gt; <code>{_e(selected.get("http_status"))}</code>'
     ) if selected else "no capture reached far enough to select one"
+    runner_up_desc = (
+        f'<code>{_e(runner_up.get("probe_mode"))} {_e(runner_up.get("path"))}</code> '
+        f'-&gt; <code>{_e(runner_up.get("http_status"))}</code>'
+    ) if runner_up else "none - no other capture for this host to rank against"
 
     inputs_html = (
         "<h3>The judge's inputs</h3>"
         + _BRANCH_ABSENCE_NOTE
         + "<table>"
         f'<tr><td class="k">capture selected</td><td>{selected_desc} {_DERIVED_LABEL}</td></tr>'
+        f'<tr><td class="k">selection rank (it beat the runner-up on)</td>'
+        f'<td>{_e(_rank_label(rank))} {_DERIVED_LABEL}</td></tr>'
+        f'<tr><td class="k">runner-up capture</td><td>{runner_up_desc} {_DERIVED_LABEL}</td></tr>'
         f'<tr><td class="k">mcp_seen (any capture, this host)</td>'
         f'<td><b>{"true" if seen else "false"}</b> {_DERIVED_LABEL}</td></tr>'
         "</table>"
@@ -1002,14 +1000,24 @@ def render_target_panel(run_dir, target_id, host, platforms_db=None):
     else:
         verdict_row = next((r for r in verdict_rows if r.get("host") == host), None)
 
-    captures_for_stage4 = [] if captures is UNKNOWN else captures
+    # R16: a per-host flag/selection must be computed on THIS host's captures
+    # alone - a target can carry more than one vhost, and reading the whole
+    # target's captures would let a sibling host's evidence leak into a
+    # judgement labelled as being about this one. `host is None` (the
+    # DEAD_A_RECORD, no-dark-name case) has no host to filter by, so the
+    # target's whole capture set stands in for it.
+    all_captures = [] if captures is UNKNOWN else captures
+    captures_for_stage4 = (
+        all_captures if host is None else [c for c in all_captures if c.get("host") == host]
+    )
 
     platform_name = (
         (verdict_row.get("verdict") or {}).get("platform") if isinstance(verdict_row, dict) else None
     )
     entry = _platform_row(platform_name, platforms_db)
+    selected_for_discriminating, _rank, _runner_up = _select_capture(captures_for_stage4)
     discriminating_html = (
-        _discriminating_body_html(_select_capture(captures_for_stage4)) if entry is None else ""
+        _discriminating_body_html(selected_for_discriminating) if entry is None else ""
     )
 
     stages = (

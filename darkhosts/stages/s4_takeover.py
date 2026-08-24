@@ -615,6 +615,66 @@ REASONS = {
 }
 
 
+# --- capture-grain evidence rules -----------------------------------------
+#
+# Neither rule below runs inside this stage's own verdict lane (that lane
+# never reads 02_captures.jsonl - it judges DNS and, at most, one fresh GET).
+# They are stage 4's OWN pure rules nonetheless: _confirm_body always GETs a
+# host's root path, so a rule that ranks a recorded capture by how closely it
+# resembles that request - usable first, then GET, then root path - is what
+# makes any OTHER reader's pick of "the discriminating capture" faithful to
+# what this stage would itself have seen. The review console imports both
+# functions rather than re-implementing them, so the two cannot drift apart.
+
+# A capture whose status is one of these is a transport-level artifact (a
+# method refusal, a dead gateway) and says nothing about what is actually on
+# the host - it must never win a selection meant to represent real evidence.
+_UNUSABLE_STATUSES = frozenset((405, 501, 502, 503, 504))
+
+
+def _capture_rank(capture):
+    """usable status, then GET, then root path - highest-priority first.
+
+    `method` reads `probe_mode` as a fallback: this stage's own
+    02_captures.jsonl carries `method` (POST/GET/MODERN), but
+    analysis.pipeline_reader renames that key to `probe_mode` before a
+    reader outside this stage ever sees it (R02 - the field was judged to
+    read as an HTTP verb otherwise), so the identical value arrives under
+    either name depending on which reader touched the capture first."""
+    method = capture.get("method", capture.get("probe_mode"))
+    return (
+        capture.get("http_status") not in _UNUSABLE_STATUSES,
+        method == "GET",
+        capture.get("path") == "/",
+    )
+
+
+def select_capture(captures):
+    """The capture a reviewer should look at first, out of every capture
+    already filtered to ONE host - ranked (usable, GET, root path), ties
+    broken by file order (Python's sort is stable). Returns
+    (selected, rank, runner_up): runner_up is the next-best distinct
+    capture by this ranking, or None when there is at most one capture.
+    (None, None, None) when `captures` is empty."""
+    if not captures:
+        return None, None, None
+    ranked = sorted(captures, key=lambda c: tuple(-int(v) for v in _capture_rank(c)))
+    selected = ranked[0]
+    runner_up = ranked[1] if len(ranked) > 1 else None
+    return selected, _capture_rank(selected), runner_up
+
+
+def mcp_seen(captures):
+    """Whether ANY capture already filtered to ONE host ever showed MCP
+    evidence: MCP-Scanner's own high tier, or a raw '"jsonrpc"' key in the
+    body - the tier alone misses a JSON-RPC envelope that best_tier, for
+    whatever reason, never graded high."""
+    return any(
+        c.get("tier") == "high" or '"jsonrpc"' in (c.get("body_snippet") or "")
+        for c in captures
+    )
+
+
 async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                  rdap_bootstrap, resolver, throttle, cache, rdap_detail,
                  captured=None):
