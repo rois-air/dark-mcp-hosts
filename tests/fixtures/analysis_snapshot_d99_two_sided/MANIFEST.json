@@ -3,12 +3,12 @@
   "code_commit_subject": "fixture: D99 two-sided orphans/hidden regression case",
   "seed": {
     "source_counts": {
-      "shodan": 4
+      "shodan": 6
     },
     "sources": [
       "shodan"
     ],
-    "targets": 4
+    "targets": 6
   },
   "snapshot": "analysis_snapshot_d99_two_sided",
   "stages_run": [
@@ -18,5 +18,5 @@
     4
   ],
   "taken_at": "2026-08-23",
-  "why": "D99 verifier fail: no filter value in the existing fixture set produced orphans>0 AND hidden>0 simultaneously, so the two-sided 'Neither figure contains the other' branch had no regression coverage. Two 2-port hosts under access=OPEN: authgated-loses-to-open.example (representative port AUTH_GATED, losing port OPEN -> orphan) and open-hides-unreached.example (representative port OPEN, losing port UNREACHED -> hidden)."
+  "why": "D99 verifier fail: no filter value in the existing fixture set produced orphans>0 AND hidden>0 simultaneously, so the two-sided 'Neither figure contains the other' branch had no regression coverage. Two 2-port hosts under access=OPEN: authgated-loses-to-open.example (representative port AUTH_GATED, losing port OPEN -> orphan) and open-hides-unreached.example (representative port OPEN, losing port UNREACHED -> hidden). RV08 retired access as a /targets filter axis (mcp_state replaces it), and no single mcp_state value reproduced the two-sided case from those two hosts alone - access=OPEN grouped MCP_OPEN and MCP_OPEN_UNCONFIRMED into one label, but mcp_state tests each separately. Added a third host, unconfirmed-hides-unreached.example (representative port MCP_OPEN_UNCONFIRMED, losing port MCP_PRESENT_UNREACHED), so mcp_state=MCP_OPEN_UNCONFIRMED alone produces both: authgated-loses-to-open.example's losing port is an orphan, and unconfirmed-hides-unreached.example's losing port is hidden."
 }

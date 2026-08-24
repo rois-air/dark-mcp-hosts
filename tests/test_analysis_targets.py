@@ -78,8 +78,11 @@ def test_mcp_confidence_filter_narrows_to_confirmed_rows_only(conn):
     assert _hosts(rows) == ["203.0.113.9", "gated.example", "multi.example"]
 
 
-def test_access_filter_narrows_to_auth_gated(conn):
-    rows, total = targets.query_targets(conn, {"access": "AUTH_GATED"}, now=NOW)
+def test_mcp_state_filter_narrows_to_auth_protected(conn):
+    # RV08: mcp_state replaces access as the filterable axis - gated.example
+    # is the fixture's one MCP_AUTH_PROTECTED row (access=AUTH_GATED before
+    # this story).
+    rows, total = targets.query_targets(conn, {"mcp_state": "MCP_AUTH_PROTECTED"}, now=NOW)
     assert _hosts(rows) == ["gated.example"]
     assert total == 1
 
@@ -329,33 +332,25 @@ def test_last_seen_source_absent_never_returns_a_row_with_a_real_source(conn):
     assert all(row["last_seen_source"] is None for row in rows)
 
 
-# --- access: ABSENT is a first-class filter value, like last_seen_source -----
+# --- mcp_state: RV08's replacement for the access filter/column ------------
 
-def test_access_options_partition_the_full_inventory(conn):
-    # D107: access is NULL by construction on every non-MCP-positive row
-    # (derive.py's D04 axis split), and the four real access states alone
-    # were short of the unfiltered total by exactly that count - no option
-    # could select them. Must now be a true partition.
+def test_mcp_state_options_partition_the_full_inventory(conn):
+    # RV08: unlike access, mcp_state is never NULL - every one of T12's 11
+    # states, held/probed or not, covers every row with no ABSENT bucket
+    # needed.
     _rows, total = targets.query_targets(conn, {}, now=NOW)
     covered = 0
-    for value in targets._ACCESS_OPTIONS:
-        _rows, count = targets.query_targets(conn, {"access": value}, now=NOW)
+    for value in targets._MCP_STATE_OPTIONS:
+        _rows, count = targets.query_targets(conn, {"mcp_state": value}, now=NOW)
         covered += count
     assert covered == total
-    _rows, absent = targets.query_targets(conn, {"access": "ABSENT"}, now=NOW)
-    assert absent > 0  # the fixture must actually exercise the new bucket
 
 
-def test_access_absent_never_returns_a_row_with_a_real_access_state(conn):
-    rows, _total = targets.query_targets(conn, {"access": "ABSENT"}, now=NOW)
-    assert all(row["access"] is None for row in rows)
-
-
-def test_access_control_rendered_options_reach_every_row_over_http(tmp_path):
-    # D107 AC: the option list must be read from the rendered <select> itself
-    # (so an access state added without a matching option fails this test),
-    # and submitting each one over HTTP must produce host-row counts that
-    # sum exactly to the unfiltered total.
+def test_mcp_state_control_rendered_options_reach_every_row_over_http(tmp_path):
+    # RV08 AC: the option list must be read from the rendered <select> itself
+    # (so a state added without a matching option fails this test), and
+    # submitting each one over HTTP must produce host-row counts that sum
+    # exactly to the unfiltered total.
     db_path = str(tmp_path / "census.sqlite")
     load.load_snapshot(FIXTURE, db_path)
     srv = _running_server(db_path)
@@ -365,13 +360,13 @@ def test_access_control_rendered_options_reach_every_row_over_http(tmp_path):
         stripped = re.sub(r"<style>.*?</style>", "", unfiltered, flags=re.S)
         total = int(re.search(r"showing [\d,]+-[\d,]+ of ([\d,]+)", stripped).group(1).replace(",", ""))
 
-        select_html = re.search(r'<select name="access">(.*?)</select>', stripped, re.S).group(1)
+        select_html = re.search(r'<select name="mcp_state">(.*?)</select>', stripped, re.S).group(1)
         option_values = [v for v in re.findall(r'<option value="([^"]*)"', select_html) if v]
-        assert option_values, "the access <select> must render at least one real option"
+        assert option_values, "the mcp_state <select> must render at least one real option"
 
         covered = 0
         for value in option_values:
-            status, body = _get(srv, f"/targets?access={value}")
+            status, body = _get(srv, f"/targets?mcp_state={value}")
             assert status == 200
             body = re.sub(r"<style>.*?</style>", "", body, flags=re.S)
             match = re.search(r"showing [\d,]+-[\d,]+ of ([\d,]+)", body)
@@ -776,20 +771,31 @@ def test_every_enum_token_in_expanded_sub_rows_is_glossed_on_first_use(tmp_path)
 
     sub_rows = re.findall(r'<tr class="sub">.*?</tr>', body, re.S)
     assert len(sub_rows) == 6  # 3 hosts x 2 ports each - all three expanded at once
-    sub_html = "".join(sub_rows)
+
+    # RV08: the host-grain row itself now also renders its own (rollup)
+    # mcp_state/resolution_status as <code> tokens, ahead of the expanded
+    # sub-rows in document order - a value's FIRST occurrence on the page can
+    # therefore be the host row, not the sub-row underneath it, so the sweep
+    # runs over the whole TABLE (host rows + sub-rows), not just the
+    # sub-rows in isolation (D62's original scope). Scoped to `<table>...
+    # </table>` rather than the whole body so the caveats below it - which
+    # legitimately carry their own unrelated <code>-wrapped tokens, e.g.
+    # SOURCE_HAS_NO_TIMESTAMP in the empty-date caveat - can never be
+    # mistaken for a table cell.
+    table_html = re.search(r"<table>.*?</table>", body, re.S).group(0)
 
     # An enum value always renders inside <code>...</code> (cards.first_use_
     # gloss's own contract) - scanning for [A-Z][A-Z0-9_]{2,} tokens INSIDE
-    # <code> (rather than the whole sub-row blob, which also contains the
-    # gloss's own explanatory prose - "resolves and served MCP..." legitimately
-    # contains the bare word "MCP") is what makes this a check on the enum
-    # cells themselves, not a false positive on their own descriptions.
-    # The token set is still DERIVED from the rendered bytes, never
-    # enumerated here - a future enum value added upstream is caught by this
-    # same test without an edit.
+    # <code> (rather than the whole blob, which also contains the gloss's own
+    # explanatory prose - "resolves and served MCP..." legitimately contains
+    # the bare word "MCP") is what makes this a check on the enum cells
+    # themselves, not a false positive on their own descriptions. The token
+    # set is still DERIVED from the rendered bytes, never enumerated here - a
+    # future enum value added upstream is caught by this same test without
+    # an edit.
     seen = set()
     tokens_in_order = []
-    for m in re.finditer(r"<code>([A-Z][A-Z0-9_]{2,})</code>", sub_html):
+    for m in re.finditer(r"<code>([A-Z][A-Z0-9_]{2,})</code>", table_html):
         token = m.group(1)
         if token not in seen:
             seen.add(token)
@@ -805,9 +811,9 @@ def test_every_enum_token_in_expanded_sub_rows_is_glossed_on_first_use(tmp_path)
     )
 
     for token, end in tokens_in_order:
-        tail = sub_html[end:end + 40]
+        tail = table_html[end:end + 40]
         assert tail.startswith(' <span class="gloss">'), (
-            f"{token!r} first occurrence in a sub-row has no gloss: {tail!r}"
+            f"{token!r} first occurrence in the table has no gloss: {tail!r}"
         )
 
 
@@ -834,9 +840,9 @@ def test_filter_value_containing_a_quote_returns_zero_rows_not_an_error(conn):
 
 def test_filter_value_containing_a_quote_does_not_widen_the_result_set(conn):
     # A naive f-string WHERE clause built from this value would turn into
-    # `arm = '' OR '1'='1'` - true for every row. Parameterised binding must
-    # not.
-    rows, total = targets.query_targets(conn, {"access": "x' OR '1'='1"}, now=NOW)
+    # `mcp_state = '' OR '1'='1'` - true for every row. Parameterised binding
+    # must not.
+    rows, total = targets.query_targets(conn, {"mcp_state": "x' OR '1'='1"}, now=NOW)
     assert (rows, total) == ([], 0)
 
 
@@ -944,7 +950,7 @@ def _direct_ip_survivor_count(conn, key, value, now):
     axes with special semantics) the same rule the UI documents for that
     axis, so this check cannot pass merely by re-running the code under
     test against itself."""
-    if key in ("last_seen_source", "access"):
+    if key == "last_seen_source":
         if value == "ABSENT":
             return conn.execute(
                 f"SELECT COUNT(*) FROM inventory_ip_host_derived WHERE {key} IS NULL"
@@ -997,7 +1003,7 @@ def test_ip_caveat_clause_flips_with_actual_survival_on_every_select_axis(combin
     now = "2026-08-18T00:00:00+00:00"
     axis_values = {
         "mcp_confidence": targets._MCP_CONFIDENCE_OPTIONS,
-        "access": targets._ACCESS_OPTIONS,
+        "mcp_state": targets._MCP_STATE_OPTIONS,
         "last_seen_source": targets._LAST_SEEN_SOURCE_OPTIONS,
         "takeover": tuple(targets.TAKEOVER_LABELS),
         "kind": targets._KIND_OPTIONS,
@@ -1204,13 +1210,16 @@ def test_displayed_count_in_rendered_body_matches_the_query_total(conn):
 def test_probe_target_total_matches_an_independent_port_grain_count_for_every_filter_value(combined_conn):
     # Ground truth derived directly from `inventory_derived` by a query
     # `probe_target_total` never runs itself, over every value any of the
-    # three axes actually takes on this fixture set - twelve pairs, matching
-    # the story's own real-census measurement (4 mcp_confidence x 4 access x
-    # 4 arm). Exercises filters under an active filter, not just the default
-    # view (D49's own trap: the unfiltered page agreed by construction).
+    # three axes actually takes on this fixture set. RV08 swaps access for
+    # mcp_state (its replacement as a /targets filter axis) - this fixture
+    # combination carries 4 mcp_confidence + 7 mcp_state + 4 arm values, not
+    # the 4/4/4 access gave D49, since mcp_state is the full 11-state
+    # taxonomy rather than the 4-value access axis. Exercises filters under
+    # an active filter, not just the default view (D49's own trap: the
+    # unfiltered page agreed by construction).
     conn = combined_conn
     ground_truth = {}
-    for key in ("mcp_confidence", "access", "arm"):
+    for key in ("mcp_confidence", "mcp_state", "arm"):
         for (value,) in conn.execute(
             f"SELECT DISTINCT {key} FROM inventory_derived WHERE {key} IS NOT NULL"
         ).fetchall():
@@ -1218,16 +1227,19 @@ def test_probe_target_total_matches_an_independent_port_grain_count_for_every_fi
                 f"SELECT COUNT(*) FROM inventory_derived WHERE {key} = ?", (value,)
             ).fetchone()[0]
 
-    assert len(ground_truth) == 12
+    assert len(ground_truth) == 15
     for (key, value), expected in ground_truth.items():
         got = targets.probe_target_total(conn, {key: value}, NOW)
         assert got == expected, (key, value, got, expected)
 
 
-def test_probe_target_total_reconciles_with_funnels_own_confidence_and_access_bands(combined_conn):
+def test_probe_target_total_reconciles_with_funnels_own_confidence_and_state_bands(combined_conn):
     # The cross-route check D49 requires: /targets' port-grain figure under
     # a filter must equal /funnel's own figure for the same label - not just
-    # on the default/unfiltered view.
+    # on the default/unfiltered view. RV08: /targets no longer offers an
+    # access axis, so the reconciliation runs over mcp_state instead
+    # (funnel's own per-tier mcp_state breakdown, RV04's confidence_state_
+    # breakdown, flattened across every tier).
     conn = combined_conn
     header = funnel.header_counts(conn)
     conf_bands = funnel.confidence_bands(conn, header["host_rows"], header["probe_targets"])
@@ -1235,12 +1247,13 @@ def test_probe_target_total_reconciles_with_funnels_own_confidence_and_access_ba
     for band, counts in conf_bands.items():
         assert targets.probe_target_total(conn, {"mcp_confidence": band}, NOW) == counts["probe_targets"]
 
-    mcp_host_rows = conn.execute(funnel.MCP_POSITIVE_HOST_ROWS_SQL).fetchone()[0]
-    mcp_targets = conn.execute(funnel.MCP_POSITIVE_TARGETS_SQL).fetchone()[0]
-    acc_bands = funnel.access_bands(conn, mcp_host_rows, mcp_targets)
-    assert set(acc_bands) == {"OPEN", "AUTH_GATED", "DISABLED", "UNREACHED"}
-    for band, counts in acc_bands.items():
-        assert targets.probe_target_total(conn, {"access": band}, NOW) == counts["probe_targets"]
+    state_breakdown = funnel.confidence_state_breakdown(conn, conf_bands)
+    state_targets = {}
+    for states in state_breakdown.values():
+        state_targets.update(states)
+    assert state_targets  # this fixture combination must exercise at least one state
+    for state, expected in state_targets.items():
+        assert targets.probe_target_total(conn, {"mcp_state": state}, NOW) == expected
 
 
 def test_probe_target_total_reconciles_with_funnels_own_per_arm_composition(combined_conn):
@@ -1360,6 +1373,10 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
     # losing port is OPEN (an access=OPEN orphan), and a second host whose
     # representative port IS OPEN but carries a second, UNREACHED port (an
     # access=OPEN hidden) - both nonzero under the same filter value.
+    # RV08: access is retired as a /targets filter axis (mcp_state replaces
+    # it) - the fixture now carries a THIRD host so the same two-sided shape
+    # survives under mcp_state=MCP_OPEN_UNCONFIRMED alone (see the fixture's
+    # own MANIFEST.json for the exact mechanics).
     for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA, FIXTURE_D99_TWO_SIDED):
         load.load_snapshot(fixture, db_path)
 
@@ -1371,7 +1388,7 @@ def test_count_line_states_the_grain_gap_for_every_filter_value_where_it_is_nonz
     derive.ensure_view(check_conn)
     ground_truth = {}
     for key in (
-        "mcp_confidence", "access", "last_seen_source",
+        "mcp_confidence", "mcp_state", "last_seen_source",
         "arm", "snapshot", "domain_class", "paas_zone", "kind",
     ):
         for (value,) in check_conn.execute(
@@ -1683,7 +1700,7 @@ def test_render_body_with_malformed_filter_value_says_so_and_drops_the_filter(co
 # above in this file).
 _ENUM_FILTER_BOGUS = {
     "mcp_confidence": "not-a-real-tier",
-    "access": "not-a-real-access",
+    "mcp_state": "not-a-real-state",
     "last_seen_source": "not-a-real-source",
     "takeover": "not-a-real-code",
     "arm": "not-a-real-arm",
@@ -1715,11 +1732,13 @@ def test_render_body_with_a_valid_snapshot_value_filters_normally_with_no_note(c
 # --- D54: an unfiltered zero-row result explains itself, naming the filter --
 
 def test_render_body_with_a_filter_combination_matching_nothing_names_the_filters(conn):
-    body = targets.render_body(conn, "mcp_confidence=CONFIRMED&access=DISABLED", now=NOW)
+    # MCP_PRESENT_UNREACHED (stale.example, INDICATED) never coincides with
+    # mcp_confidence=CONFIRMED on this fixture.
+    body = targets.render_body(conn, "mcp_confidence=CONFIRMED&mcp_state=MCP_PRESENT_UNREACHED", now=NOW)
     unescaped = html.unescape(body)
     assert "No rows match the active filter" in unescaped
     assert "mcp_confidence=CONFIRMED" in unescaped
-    assert "access=DISABLED" in unescaped
+    assert "mcp_state=MCP_PRESENT_UNREACHED" in unescaped
 
 
 # --- D54: host LIKE wildcards must be literal, and a NUL byte is rejected ---

@@ -74,5 +74,43 @@
     ],
     "ssl": null,
     "target_id": "open-hides-unreached.example:8080"
+  },
+  {
+    "aliases": [],
+    "authority": "unconfirmed-hides-unreached.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 443,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:443 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "unconfirmed-hides-unreached.example:443"
+  },
+  {
+    "aliases": [],
+    "authority": "unconfirmed-hides-unreached.example",
+    "connect_ips": [],
+    "kind": "name",
+    "meta": {},
+    "paths": [],
+    "port": 8080,
+    "sources": [
+      {
+        "evidence": "medium: banner session-id leak",
+        "observed_at": "2026-08-05T00:00:00Z",
+        "query": "port:8080 mcp-session-id",
+        "source": "shodan"
+      }
+    ],
+    "ssl": null,
+    "target_id": "unconfirmed-hides-unreached.example:8080"
   }
 ]

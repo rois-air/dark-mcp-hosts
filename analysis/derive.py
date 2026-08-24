@@ -168,6 +168,11 @@ RESOLUTION_STATUS_GLOSS = {
     "DEAD_A_RECORD": "name still resolves, nothing answers — registered, not a takeover target",
     "ALIVE_MCP": "resolves and served MCP as of the last probe",
     "ALIVE_NOT_MCP": "resolves and answered HTTP, but not MCP",
+    # RV08: the sixth resolution_status value (352 rows on the real census) -
+    # s3_classify.py's own fallback when every DNS query for the host came
+    # back SERVFAIL/timeout rather than a definitive NXDOMAIN/OK, so neither
+    # "alive" nor "dark" could be established at all.
+    "INCONCLUSIVE": "DNS lookups failed transiently (SERVFAIL/timeout) — neither alive nor dark could be confirmed",
 }
 
 

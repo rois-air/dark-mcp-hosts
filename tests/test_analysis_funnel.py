@@ -1936,6 +1936,22 @@ def _targets_host_row_total(targets_body):
     return int(row.group(1).replace(",", ""))
 
 
+def _targets_open_total(srv, zone):
+    """RV08 retired the access axis/filter from /targets (mcp_state replaces
+    it), and single-value mcp_state filtering (today's only option - RV10's
+    multi-select hasn't landed) cannot express access='OPEN' in one request,
+    since OPEN is itself the union of two mcp_state values
+    (derive.OPEN_STATES). Reconstructed here as the sum of the two states'
+    own host-row totals - safe because a host carries exactly one mcp_state,
+    so the two queries can never double-count the same host."""
+    total = 0
+    for state in sorted(derive.OPEN_STATES):
+        status, body = _get(srv, f"/targets?paas_zone={zone}&mcp_state={state}")
+        assert status == 200
+        total += _targets_host_row_total(body)
+    return total
+
+
 def test_paas_zone_open_column_matches_the_access_axis_over_http():
     # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel and /targets
     # routes rather than calling render_body()/derivations functions
@@ -1948,12 +1964,12 @@ def test_paas_zone_open_column_matches_the_access_axis_over_http():
     # census disagreed on - plus a plain-MCP_OPEN control host on
     # netlify.app. Before D76's fix (open_count tested `mcp_state =
     # 'MCP_OPEN'` only) this test fails on exactly those six zones: their
-    # funnel cell reads 0 while /targets?access=OPEN already reads 1,
-    # because access='OPEN' is MCP_OPEN OR MCP_OPEN_UNCONFIRMED
-    # (derive.py's OPEN_STATES). Every other watchlist zone is either the
-    # netlify.app control (both definitions already agree: 1) or unprobed
-    # (0 vs 0) - neither can mismatch, so this fixture can only ever fail on
-    # those six.
+    # funnel cell reads 0 while /targets's own OPEN population (see
+    # _targets_open_total) already reads 1, because access='OPEN' is
+    # MCP_OPEN OR MCP_OPEN_UNCONFIRMED (derive.py's OPEN_STATES). Every
+    # other watchlist zone is either the netlify.app control (both
+    # definitions already agree: 1) or unprobed (0 vs 0) - neither can
+    # mismatch, so this fixture can only ever fail on those six.
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -1966,13 +1982,11 @@ def test_paas_zone_open_column_matches_the_access_axis_over_http():
             mismatched = []
             for zone in sorted(classify.ZONE_WATCHLIST):
                 funnel_open = _paas_zone_open_cell(funnel_body, zone)
-                status, targets_body = _get(srv, f"/targets?paas_zone={zone}&access=OPEN")
-                assert status == 200
-                targets_open = _targets_host_row_total(targets_body)
+                targets_open = _targets_open_total(srv, zone)
                 if funnel_open != targets_open:
                     mismatched.append(zone)
             assert not mismatched, (
-                f"funnel Open cell disagrees with /targets?access=OPEN for: {mismatched}"
+                f"funnel Open cell disagrees with /targets's own OPEN population for: {mismatched}"
             )
         finally:
             srv.shutdown()
@@ -2004,12 +2018,12 @@ def test_paas_zone_open_cell_can_diverge_from_targets_by_grain_over_http(tmp_pat
     # D76 fixed the STATE mismatch (access='OPEN' vs mcp_state='MCP_OPEN'),
     # but its own fixture is every-host-single-port, so "any port OPEN" (the
     # zone card, reading `inventory_derived`) and "strongest port OPEN" (the
-    # host rollup `/targets?access=OPEN` reads, `inventory_host_derived`) are
-    # necessarily the same port there - the existing test passes on that
-    # fixture for the wrong reason. This fixture's one host has an OPEN port
-    # (:8443) shadowed by a same-strength AUTH_GATED port at a lower number
-    # (:443, which wins the rollup's tie-break), so the two counts genuinely
-    # disagree here.
+    # host rollup - `/targets`'s own OPEN population, `_targets_open_total`,
+    # reads `inventory_host_derived`) are necessarily the same port there -
+    # the existing test passes on that fixture for the wrong reason. This
+    # fixture's one host has an OPEN port (:8443) shadowed by a same-strength
+    # AUTH_GATED port at a lower number (:443, which wins the rollup's
+    # tie-break), so the two counts genuinely disagree here.
     db_path = str(tmp_path / "d96.sqlite")
     load.load_snapshot(FIXTURE_D96_OPEN_GRAIN_MISMATCH, db_path)
 
@@ -2041,12 +2055,10 @@ def test_paas_zone_open_cell_can_diverge_from_targets_by_grain_over_http(tmp_pat
         probed, mcp_present, open_count = _paas_zone_row_cells(stripped, _D96_ZONE)
         assert (probed, mcp_present, open_count) == (1, 1, 1)
 
-        # AC1: the funnel's Open cell and /targets?access=OPEN's own host-row
-        # count genuinely disagree on this zone - which is exactly why the
-        # caveat must name the grain rather than claim identity.
-        status, targets_open_body = _get(srv, f"/targets?paas_zone={_D96_ZONE}&access=OPEN")
-        assert status == 200
-        targets_open = _targets_host_row_total(targets_open_body)
+        # AC1: the funnel's Open cell and /targets's own OPEN host-row count
+        # genuinely disagree on this zone - which is exactly why the caveat
+        # must name the grain rather than claim identity.
+        targets_open = _targets_open_total(srv, _D96_ZONE)
         assert (open_count, targets_open) == (1, 0)
 
         # AC3: Probed and MCP present are NOT grain-sensitive - the rollup

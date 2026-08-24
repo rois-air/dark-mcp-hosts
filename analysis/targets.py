@@ -87,7 +87,10 @@ _LAST_SEEN_LIVE_WIDEST_DAYS = max(_LAST_SEEN_LIVE_RANGES.values())
 # Straight `column = ?` filters - the column already exists under this exact
 # name on both halves of the host-grain union.
 _EQUALITY_FILTERS = (
-    "mcp_confidence", "arm", "snapshot", "kind",
+    # RV08: mcp_state is never NULL (every row carries one of T12's 11
+    # states, even the non-MCP ones) - unlike `access`, it needs no ABSENT
+    # branch and fits the plain equality loop.
+    "mcp_confidence", "mcp_state", "arm", "snapshot", "kind",
 )
 
 # Every column selected out of the host-grain union, before the
@@ -182,7 +185,7 @@ def ip_keyed_summary(conn):
     return {"total": total, "mcp_positive": mcp_positive, "open_count": open_count}
 
 FILTER_KEYS = (
-    "mcp_confidence", "access", "last_seen_live", "last_seen_source",
+    "mcp_confidence", "mcp_state", "last_seen_live", "last_seen_source",
     "takeover", "arm", "snapshot", "domain_class", "paas_zone",
     "kind", "host", "dark_reach",
 )
@@ -278,18 +281,6 @@ def _apply_filters(filters, now):
     if takeover:
         where.append("takeover_code = ?")
         params.append(takeover)
-
-    # D107: `access` is NULL by construction on every non-MCP-positive row
-    # (derive.py's D04 axis split) - 11,154 of them on the real census, with
-    # no option in _ACCESS_OPTIONS able to select them. Same ABSENT idiom as
-    # last_seen_source just above.
-    access = filters.get("access")
-    if access:
-        if access == "ABSENT":
-            where.append("access IS NULL")
-        else:
-            where.append("access = ?")
-            params.append(access)
 
     last_seen_source = filters.get("last_seen_source")
     if last_seen_source:
@@ -532,10 +523,12 @@ def _e(value):
 
 
 _MCP_CONFIDENCE_OPTIONS = ("CONFIRMED", "PROBABLE", "INDICATED", "NONE")
-# D107: ABSENT added the same way last_seen_source's already works -
-# `access` is NULL on every row that isn't MCP-positive (derive.py's
-# D04 axis split), and none of the four states could select those rows.
-_ACCESS_OPTIONS = ("OPEN", "AUTH_GATED", "DISABLED", "UNREACHED", "ABSENT")
+# RV08: mcp_state replaces the Access column/filter (mcp_confidence stays -
+# it is the coarse view a reader sorts and scans by). `derive.STATE_GLOSS`
+# already lists T12's full 11-state taxonomy in one fixed order shared with
+# the port-expand rows below - reused here rather than re-listed, so a state
+# added there is automatically a selectable filter value here too.
+_MCP_STATE_OPTIONS = tuple(derive.STATE_GLOSS)
 # D57: PROBE/SEED alone left the NULL-source rows (last_seen_live_reason
 # named, no date at all) with no way to select them - this axis was short
 # of the full inventory by exactly that count. ABSENT is handled the same
@@ -888,8 +881,8 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     # offers can never be "valid" either.
     filters["mcp_confidence"], mcp_confidence_note = _validate_choice(
         filters["mcp_confidence"], _MCP_CONFIDENCE_OPTIONS, "MCP confidence value", "all confidence levels")
-    filters["access"], access_note = _validate_choice(
-        filters["access"], _ACCESS_OPTIONS, "access value", "all access states")
+    filters["mcp_state"], mcp_state_note = _validate_choice(
+        filters["mcp_state"], _MCP_STATE_OPTIONS, "mcp_state value", "all mcp states")
     filters["last_seen_source"], last_seen_source_note = _validate_choice(
         filters["last_seen_source"], _LAST_SEEN_SOURCE_OPTIONS, "last-seen source", "all sources")
     filters["takeover"], takeover_note = _validate_choice(
@@ -932,7 +925,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     filter_html = "".join([
         _select_field("mcp_confidence", _opt_pairs(_MCP_CONFIDENCE_OPTIONS), filters["mcp_confidence"], "MCP confidence"),
-        _select_field("access", _opt_pairs(_ACCESS_OPTIONS), filters["access"], "Access"),
+        _select_field("mcp_state", _opt_pairs(_MCP_STATE_OPTIONS), filters["mcp_state"], "MCP state"),
         _select_field("last_seen_live", _last_seen_live_options(resolved_now.date().isoformat()), filters["last_seen_live"], "Last seen live"),
         _select_field("last_seen_source", _opt_pairs(_LAST_SEEN_SOURCE_OPTIONS), filters["last_seen_source"], "Last seen source"),
         _select_field("takeover", _TAKEOVER_OPTIONS, filters["takeover"], "Takeover"),
@@ -962,7 +955,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     # D36: "enum values get a human gloss on first use" (DASHBOARD.md's card
     # style rule) - one seen-set per axis, scoped to this single render, so
     # the gloss appears once per axis rather than once per row.
-    seen_confidence, seen_access, seen_state, seen_resolution = set(), set(), set(), set()
+    seen_confidence, seen_state, seen_resolution = set(), set(), set()
 
     body_rows = []
     for row in rows:
@@ -976,10 +969,14 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
             {**persisted, "expand": exp_val, "page": str(page), "page_size": str(page_size)}
         )
         confidence_cell = cards.first_use_pill(row["mcp_confidence"], derive.CONFIDENCE_GLOSS, derive.CONFIDENCE_PILL, seen_confidence)
-        access_cell = (
-            cards.first_use_pill(row["access"], derive.ACCESS_GLOSS, derive.ACCESS_PILL, seen_access)
-            if row["access"] else "—"
-        )
+        # RV08: replaces the Access column - mcp_state is strictly more
+        # expressive (access is a pure function of it, RV04's own
+        # measurement), so filtering on both was filtering one column twice.
+        mcp_state_cell = cards.first_use_gloss(row["mcp_state"], derive.STATE_GLOSS, seen_state)
+        # RV08: the genuinely missing column - resolution_status never had
+        # its own cell on this table at all, even though every other enum
+        # column here gets the same human-gloss treatment.
+        probe_result_cell = cards.first_use_gloss(row["resolution_status"], derive.RESOLUTION_STATUS_GLOSS, seen_resolution)
         # D42: a NULL last_seen_live always renders a REASON where a date
         # would go (last_seen_cell) - .null marks that cell as reason-
         # instead-of-date, the same treatment the pager's own empty-page
@@ -988,7 +985,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
         body_rows.append(
             f'<tr><td class="exp"><a href="?{toggle_qs}">{arrow}</a></td>'
             f'<td class="mono">{_e(host)}</td><td class="n">{row["port_count"]:,}</td>'
-            f'<td>{confidence_cell}</td><td>{access_cell}</td>'
+            f'<td>{confidence_cell}</td><td>{mcp_state_cell}</td><td>{probe_result_cell}</td>'
             f'<td{last_seen_cls}>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'
             f'<td>{_e(row["last_seen_source"]) or "—"}</td>'
             f'{takeover_cell_html(row["takeover_code"])}'
@@ -1009,7 +1006,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
                 body_rows.append(
                     f'<tr class="sub"><td></td>'
                     f'<td class="mono">:{port_row["port"]} → {state_cell}</td>'
-                    f'<td colspan="8">{detail}</td></tr>'
+                    f'<td colspan="9">{detail}</td></tr>'
                 )
 
     if not rows and total > 0:
@@ -1034,8 +1031,8 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
     else:
         table_html = (
             '<div class="tblwrap"><table><thead><tr>'
-            "<th></th><th>Host</th><th class=\"n\">Ports</th><th>Confidence</th><th>Access</th>"
-            "<th>Last seen live</th><th>Source</th><th>Takeover</th><th>Checked</th><th>Arm</th>"
+            "<th></th><th>Host</th><th class=\"n\">Ports</th><th>Confidence</th><th>MCP state</th>"
+            "<th>Probe result</th><th>Last seen live</th><th>Source</th><th>Takeover</th><th>Checked</th><th>Arm</th>"
             "</tr></thead><tbody>"
             + "".join(body_rows)
             + "</tbody></table></div>"
@@ -1066,7 +1063,7 @@ def render_body(conn, query_string, page_size=DEFAULT_PAGE_SIZE, now=None):
 
     notes = [n for n in (
         page_note, size_note, zone_note, host_note,
-        mcp_confidence_note, access_note, last_seen_source_note, takeover_note,
+        mcp_confidence_note, mcp_state_note, last_seen_source_note, takeover_note,
         arm_note, snapshot_note, domain_class_note, kind_note,
         last_seen_live_note, dark_reach_note, expand_note,
     ) if n]

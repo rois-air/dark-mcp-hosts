@@ -1324,13 +1324,13 @@ _PAAS_ZONE_CAVEAT = (
     f"{_PAAS_ZONE_NEVER_LOOKED_CLAUSE} {_PAAS_ZONE_LOOKED_ZERO_CLAUSE} "
     "Zones are always rendered even at zero, because a zone missing from a table reads "
     "as \"checked, clean\". Every column here is counted by distinct host name (host "
-    "grain, not probe targets), and \"Open\" is the same access='OPEN' STATE as the "
-    "Access band above and <code>/targets?access=OPEN</code> — MCP_OPEN or "
-    "MCP_OPEN_UNCONFIRMED, never MCP_OPEN alone. Its COUNT can still differ from "
-    "<code>/targets?access=OPEN</code>'s: this column counts a host if ANY of its ports "
-    "is OPEN, while /targets rolls each host up to its single strongest port and reads "
-    "OPEN only when that port itself is OPEN — a host whose open port is shadowed by a "
-    "stronger auth-gated port elsewhere counts here but not there."
+    "grain, not probe targets), and \"Open\" is the same access='OPEN' STATE as "
+    "<code>mcp_state</code>'s <code>MCP_OPEN</code> or <code>MCP_OPEN_UNCONFIRMED</code> "
+    "on <code>/targets</code>, never <code>MCP_OPEN</code> alone. Its COUNT can still "
+    "differ from that: this column counts a host if ANY of its ports is OPEN, while "
+    "/targets rolls each host up to its single strongest port and reads OPEN only when "
+    "that port itself is OPEN — a host whose open port is shadowed by a stronger "
+    "auth-gated port elsewhere counts here but not there."
 )
 _PAAS_ZONE_HEADERS = ["Zone", "Seeded & probed", "MCP present", "Open", "Seen by"]
 
