@@ -4104,3 +4104,34 @@ VERIFIED_PASS: T37 — All 7 acceptance criteria hold against actual code (acqui
 READY_FOR_VERIFICATION: T38
 
 VERIFIED_PASS: T38 — all 5 acceptance criteria checked against actual code (acquire.py _sinkhole_records/_process_domain_row/main) and re-run tests, not implementer claims. pytest: 527 passed, 4 skipped, offline. test_purchase_points_apex_and_every_observed_subdomain_in_one_call asserts exact single setHosts call payload (apex + sub, different-apex name excluded); test_dry_run_never_issues_a_set_hosts_call confirms zero calls in --dry-run. Confirmed the lone test_no_network_at_import.py isolation failure is pre-existing (reproduces identically on prior commit 304efd0, before T38). darkhosts/ untouched; set_hosts lives only in acquire.py.
+
+## T24 - Censys as a second seed source, alongside Shodan (not replacing it) (re-confirmed)
+
+### What was implemented
+Nothing new, again. Re-checked from scratch this run rather than trusting
+the prior note: read `adapters.py` (censys_export, filter_usable_names,
+_censys_selected_services, _censys_header_values, _censys_endpoint_evidence,
+_censys_names, _censys_meta, merge_targets), `cli.py`'s --seed-censys wiring
+and the "at least one of" check (line ~338), and `s1_seed.py`'s censys_path
+plumbing. All present, already an ancestor of HEAD (commit 9ed2ea7 + two
+follow-up fixes), still `passes:false` in prd.json only because the verifier
+has not run on it yet (no VERIFIED_PASS/rejection note anywhere for T24).
+
+### Files changed
+None. Verification only, second pass.
+
+### Learnings
+- All 9 acceptance criteria hold against current code (see per-AC mapping in
+  this run's plan message) — matched_services-only selection, case/separator
+  -insensitive header map lookup, merge_targets meta/source union, identical
+  ip-target shape on no-usable-name, observed_at from scan_time, one shared
+  filter_usable_names helper for both adapters, --seed-censys in the CLI
+  "at least one of" gate, fixture scrubbed to TEST-NET-3/.example, and
+  endpoint.http treated as optional so a metadata-only MCP-classified
+  endpoint still yields a target without KeyError.
+- `python3 -m pytest -q`: 527 passed, 4 skipped, offline (suite grew since
+  the last T24 note because T35-T38 landed in between; still fully green).
+- Confirms the earlier implementer note wasn't stale/wrong — this is a
+  verifier-queue gap, not a code gap.
+
+READY_FOR_VERIFICATION: T24
