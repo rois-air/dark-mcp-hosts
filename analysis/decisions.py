@@ -3,14 +3,24 @@
 A reviewer's decision must survive a pipeline re-run and must never
 reappear unchanged once resolved, so it cannot live in the per-run "runs"
 tree - that tree is per-run and this layer is forbidden to write to it anyway.
-It lives in `analysis-db/`, the only writable path this layer has.
+It lives beside the sqlite database it is opened against - by default
+`analysis-db/`, the only writable path this layer has, but never a literal
+resolved against the process working directory: `decisions.jsonl` always
+sits in the same directory as `db_path`, so the table and its export can
+never become two different stores.
 
 `write_decision` is the ONLY writer: every call inserts one row into
-`review_decision` and appends one line to `decisions.jsonl` (in that
-order), superseding any previously-live row for the same (target_id, host)
-key first. No decision reaches the JSONL without reaching the table, and
-none reaches the table without reaching the JSONL, because there is
-exactly one function that does either.
+`review_decision`, appends one line to `decisions.jsonl`, and only then
+commits - all inside the same transaction window. A jsonl append that
+fails (unwritable directory, full disk) rolls the insert back with it, and
+a commit that fails after a successful append undoes that append too, so
+no decision ever reaches one store without reaching the other, because
+there is exactly one function that writes to either.
+
+The read side (`read_decision`, `read_history`) opens the database
+read-only and never issues a schema-modifying statement - a GET must not
+mutate the schema of whatever database it is pointed at, and an absent
+decision table reads as "no decision recorded", not as an error.
 
 A NULL host is a real key, not a missing one - 533 of 571 review rows in
 the 2026-08-22 arms carry host NULL. sqlite's UNIQUE treats two NULLs in a
@@ -53,6 +63,25 @@ class DecisionError(ValueError):
 
 def _host_key(host):
     return host if host is not None else ""
+
+
+def _default_jsonl_path(db_path):
+    """R18/F13: the export always lives beside the database it exports, so
+    the table and the export are the same store even when a caller (a test,
+    the server) points `db_path` somewhere other than the package default -
+    never resolved against the process working directory."""
+    return os.path.join(os.path.dirname(db_path) or ".", "decisions.jsonl")
+
+
+def _open_readonly(db_path):
+    return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+
+
+def _table_exists(conn, name):
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone()
+    return row is not None
 
 
 def ensure_schema(conn):
@@ -99,11 +128,12 @@ def write_decision(
         raise DecisionError("a rejection requires a non-empty reason")
 
     db_path = db_path or DB_PATH
-    jsonl_path = jsonl_path or JSONL_PATH
+    jsonl_path = jsonl_path or _default_jsonl_path(db_path)
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
 
     host_key = _host_key(host)
     conn = sqlite3.connect(db_path)
+    jsonl_prev_size = None
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("BEGIN")
@@ -138,21 +168,36 @@ def write_decision(
                 "UPDATE review_decision SET superseded_by=? WHERE id=?",
                 (new_id, previous_id),
             )
+
+        # F16: the export happens INSIDE the still-open transaction, before
+        # the commit - so a failed append (unwritable directory, full disk)
+        # rolls the insert back with it instead of leaving a committed row
+        # with no corresponding exported line. Nothing above this point has
+        # touched disk outside the db's own journal.
+        record = {
+            "id": new_id, "target_id": target_id, "host": host, "verdict": verdict,
+            "reason": reason, "reviewer": reviewer, "ts": ts, "run_id": run_id,
+            "supersedes": previous_id,
+        }
+        os.makedirs(os.path.dirname(jsonl_path) or ".", exist_ok=True)
+        jsonl_prev_size = os.path.getsize(jsonl_path) if os.path.exists(jsonl_path) else 0
+        with open(jsonl_path, "a") as f:
+            f.write(json.dumps(record) + "\n")
+
         conn.commit()
     except BaseException:
         conn.rollback()
+        # The append can only have happened after jsonl_prev_size was set -
+        # if the transaction still didn't make it to a commit (e.g. the
+        # commit itself failed after a successful append), the appended
+        # line is undone too, so the table and the export never diverge in
+        # either direction.
+        if jsonl_prev_size is not None and os.path.exists(jsonl_path):
+            with open(jsonl_path, "r+") as f:
+                f.truncate(jsonl_prev_size)
         raise
     finally:
         conn.close()
-
-    record = {
-        "id": new_id, "target_id": target_id, "host": host, "verdict": verdict,
-        "reason": reason, "reviewer": reviewer, "ts": ts, "run_id": run_id,
-        "supersedes": previous_id,
-    }
-    os.makedirs(os.path.dirname(jsonl_path) or ".", exist_ok=True)
-    with open(jsonl_path, "a") as f:
-        f.write(json.dumps(record) + "\n")
 
     return new_id
 
@@ -176,15 +221,22 @@ def decision_store_stamp(conn):
 def read_decision(target_id, host, db_path=None):
     """The live (non-superseded) decision for (target_id, host), or None -
     the console's read side of the store, used to show a reviewer their own
-    recorded verdict without re-deriving anything. Never creates the DB file
-    (a bare `sqlite3.connect` on a missing path would) - no decision has
-    ever been recorded is a real, common answer, not an error."""
+    recorded verdict without re-deriving anything. Opens the database
+    read-only (sqlite's `mode=ro` URI, same convention as `load.py`'s
+    reader) and never issues a schema-modifying statement - R18/F15: a GET
+    must not mutate the schema of whatever database it is pointed at, and
+    must not raise just because that database happens to be unwritable. No
+    decision table at all, or no matching row, are both a real, common
+    answer (`None`), not an error. Never creates the DB file (a bare
+    `sqlite3.connect` on a missing path would) - no decision has ever been
+    recorded is likewise a real, common answer."""
     db_path = db_path or DB_PATH
     if not os.path.exists(db_path):
         return None
-    conn = sqlite3.connect(db_path)
+    conn = _open_readonly(db_path)
     try:
-        ensure_schema(conn)
+        if not _table_exists(conn, "review_decision"):
+            return None
         row = conn.execute(
             "SELECT verdict, reason, reviewer, ts, run_id FROM review_decision "
             "WHERE target_id=? AND host_key=? AND superseded_by IS NULL",
@@ -203,15 +255,16 @@ def read_decision(target_id, host, db_path=None):
 def read_history(target_id, host, db_path=None):
     """R09: every decision ever recorded for (target_id, host), live or
     superseded, oldest first - the audit trail `write_decision`'s
-    supersede-chain leaves behind. Same no-DB-file-created convention as
-    `read_decision`: no history is a real, common answer (`[]`), not an
-    error."""
+    supersede-chain leaves behind. Same read-only, schema-preserving,
+    no-DB-file-created convention as `read_decision`: no history is a real,
+    common answer (`[]`), not an error."""
     db_path = db_path or DB_PATH
     if not os.path.exists(db_path):
         return []
-    conn = sqlite3.connect(db_path)
+    conn = _open_readonly(db_path)
     try:
-        ensure_schema(conn)
+        if not _table_exists(conn, "review_decision"):
+            return []
         rows = conn.execute(
             "SELECT id, verdict, reason, reviewer, ts, run_id, superseded_by "
             "FROM review_decision WHERE target_id=? AND host_key=? ORDER BY id",
