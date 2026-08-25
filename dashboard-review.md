@@ -506,3 +506,32 @@ responsive layout that adapts to viewport, and let the reader adjust or hide col
 Per the ruling above, a drag-to-resize handle is presentation and therefore allowed; if the
 chosen column set needs to persist across a page turn, it goes in the URL like every other
 filter. **Dashboard UX is a first-class requirement here, not a finishing touch.**
+
+# v2 — review decisions authorize spending  **DECIDED, 2026-08-25**
+
+The user has decided: **a confirmed review decision IS sufficient authorization to acquire
+the name.** The acquire tool (`/data/dev/dark-mcp-hosts-acquire`, `acquire.py`) reads
+current `review_decision` rows and buys the domain or claims the tenant slot, unattended on
+cron, bounded only by `ACQUIRE_MAX_PRICE_PER_DOMAIN` / `ACQUIRE_MAX_SPEND_PER_RUN`. There is
+deliberately no validation join between approvals and findings.
+
+**The UI must declare it.** v1's control said "called takeoverable — nothing publishes until
+a human signs it off" over Confirmed / Rejected / Still unknown - which describes a
+PUBLICATION gate. That wording is now false: the click spends money. Requirements for the
+v2 review page:
+
+- The decision control states, at the control, that confirming authorizes acquisition -
+  purchase of a domain or claim of a tenant slot - not merely publication.
+- The name that would be acquired is shown at the point of decision, and the registrable
+  domain is NAMED BY THE HUMAN rather than inferred. `s4_takeover._registrable_domain` is a
+  documented last-two-labels heuristic, fine for asking RDAP a question and not fine for
+  spending; the current pool contains a multi-label ccTLD where it is load-bearing.
+- The mechanism is shown too, because the three confirmations differ: buy a lapsed domain,
+  claim a free tenant slot, or attach a dangling custom domain. The pipeline's forthcoming
+  `verdict.claimable.via` (rdap / custom_domain / tenant_slot) is the source.
+- Confirming is deliberately harder to fat-finger than rejecting. There is no validation
+  join downstream, so this control is the last human gate.
+
+**MEASURED, 2026-08-25:** the `review_decision` table does not exist yet - zero decisions
+have ever been recorded. So no decision was collected under the old wording and nothing
+needs re-confirming. The v2 control is the first one anybody will ever click.
