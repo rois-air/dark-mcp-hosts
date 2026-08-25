@@ -394,14 +394,27 @@ while the envelope itself is fine. Extract defensively.
 Cost floor: a trivial call measured at **$0.08**, driven by ~37k tokens of cached
 system-prompt overhead per invocation. Every chat turn carries it.
 
-**D28 decision: `snapshots/` stays out of scope for `fs_read`.** It is a symlink
-to `/data/dev/dark-mcp-hosts/snapshots` — a sibling repo's tree, not this repo's.
-`resolve()` already refuses it correctly (it resolves outside `REPO_ROOT`), and
-that refusal is not weakened: admitting a second root would let the chat splice
-a foreign project's files into an off-box `claude -p` call, for a `MANIFEST.json`
-/ `SHA256SUMS` / `RUN-*.md` provenance need that is real but not urgent enough to
-widen the read boundary. A future story can add snapshots' checksummed manifests
-as an explicit, narrowly-scoped second root if that need becomes pressing.
+**D28 decision: `snapshots/` stays out of scope for `fs_read`.** Admitting it
+would let the chat splice frozen census files into an off-box `claude -p` call,
+for a `MANIFEST.json` / `SHA256SUMS` / `RUN-*.md` provenance need that is real
+but not urgent enough to widen the read boundary. A future story can add the
+checksummed manifests as an explicit, narrowly-scoped exception if that need
+becomes pressing.
+
+*Amended 2026-08-25, when this branch landed on mainline.* The decision above
+was originally enforced by nothing but a fact about the disk: in the dashboard's
+own repo `snapshots/` was a **symlink** to `/data/dev/dark-mcp-hosts/snapshots`,
+so `resolve()` put it outside `REPO_ROOT` and containment refused it for free.
+The dashboard now lives in the repo that symlink pointed at. `snapshots/` is an
+ordinary directory inside the root, containment has nothing to say about it, and
+`fs_read` served it — the test guarding this was the one failure in an otherwise
+green 1,723-test suite, and it failed for the right reason.
+
+The rule is now in `_DENIED_DIRS`, together with `runs/`, `watch/` and
+`acquire/`, which were never denied at all and are the same category: gitignored
+because they hold real host identifiers. The denied set is now exactly that
+category, and a test pins it to a written-out list so adding a directory to
+`.gitignore` for this reason without adding it here fails loudly.
 
 ---
 

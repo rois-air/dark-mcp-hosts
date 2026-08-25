@@ -7,9 +7,14 @@ Scoping is done by resolving symlinks and checking containment
 (`Path.relative_to`), never by string-matching '..' - a traversal string
 check is trivially defeated by a symlink that points outside the root
 while its own path string never mentions '..'. Resolving symlinks is
-correct and is not weakened for any path, including snapshots/ - it is a
-symlink to a sibling repo's tree outside this repo's audit boundary
-(D28: recorded as deliberately out of scope, see DASHBOARD.md).
+correct and is not weakened for any path.
+
+snapshots/ used to be excluded by that containment check alone, because in
+the dashboard's own repo it was a symlink into a SIBLING tree and resolved
+outside root. That is gone: the dashboard now lives in the repo the symlink
+used to point at, so snapshots/ is an ordinary directory inside root and
+nothing refused it. The D28 decision never changed - only the accident that
+enforced it did. It is a rule now, in _DENIED_DIRS, where a machine reads it.
 
 Denial messages never echo a path that isn't provably inside REPO_ROOT -
 never the raw caller-supplied `path` (D28: it can itself be an absolute
@@ -28,10 +33,15 @@ READ_CAP = 64 * 1024  # bytes; matches T14's SSE read budget for consistency
 
 # D28: directories that are refused by name, checked on the resolved path's
 # first component under root - never reachable through this tool regardless
-# of file type. analysis-db/ holds the census DB, data/ the Shodan seed
-# export: both are exactly what CLAUDE.md says must never leave this box,
-# and everything read here is spliced into a prompt handed to `claude -p`.
-_DENIED_DIRS = {".git", "data", "out", "analysis-db"}
+# of file type. Everything read here is spliced into a prompt handed to
+# `claude -p`, so the set is exactly the gitignored dirs that hold real host
+# identifiers: analysis-db/ the census DB, data/ the seed export, out/ the
+# candidate dump, runs/ live pipeline output, snapshots/ the frozen census,
+# watch/ the daily diffs, acquire/ the approvals file. They are gitignored
+# for one reason - the contents must never leave this box - and a prompt is
+# a way off the box.
+_DENIED_DIRS = {".git", "data", "out", "analysis-db",
+                "runs", "snapshots", "watch", "acquire"}
 
 _AUDIT_LOG_PATH = REPO_ROOT / "analysis-db" / "fs_read.log"
 _logger = logging.getLogger(__name__)

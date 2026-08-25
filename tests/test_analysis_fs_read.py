@@ -205,15 +205,40 @@ def test_denial_emits_one_log_line(root, caplog):
     assert len(deny_lines) == 1
 
 
-def test_snapshots_symlink_is_out_of_scope():
-    # D28: snapshots/ is a symlink to a sibling repo's tree, outside this
-    # repo's audit boundary - decided out of scope, recorded in
-    # DASHBOARD.md, and resolve() correctly refuses it like any other
-    # symlink-out. Exercised against the real repo root deliberately.
-    with pytest.raises(fs_read.AccessDenied):
-        fs_read.read_file(
-            "snapshots/2026-08-13-shodan-censys-18085/MANIFEST.json"
-        )
+# Written out, NOT derived from fs_read._DENIED_DIRS. A parametrization that
+# reads the set under test can only ever confirm what the set already says -
+# drop "snapshots" from the set and such a test stops generating the case
+# instead of failing. The expectation is the last thing that should change.
+_REAL_HOST_DIRS = ["acquire", "analysis-db", "data", "out",
+                   "runs", "snapshots", "watch"]
+
+
+@pytest.mark.parametrize("denied", _REAL_HOST_DIRS)
+def test_every_denied_dir_is_refused_even_as_a_real_directory(root, denied):
+    # D28. The file that matters here is REAL and INSIDE root: containment
+    # cannot refuse it, so only the name rule can. Previously this was one
+    # test asserting snapshots/ specifically, and it asserted it against the
+    # real repo tree - which passed only while snapshots/ happened to be a
+    # symlink into a sibling repo and resolved outside root. The dashboard
+    # now lives in that sibling repo, snapshots/ is an ordinary directory,
+    # and the old test failed. The decision was never wrong; it was resting
+    # on a fact about someone's disk instead of on a line of code.
+    d = root / denied
+    d.mkdir()
+    (d / "MANIFEST.json").write_text('{"host": "real.example"}\n')
+
+    with pytest.raises(fs_read.AccessDenied) as exc:
+        fs_read.read_file(f"{denied}/MANIFEST.json", root=root)
+    assert "denied directory" in str(exc.value)
+
+
+def test_the_denied_set_covers_every_gitignored_real_host_dir():
+    # The set is not arbitrary: it is the gitignored directories that hold
+    # real host identifiers. If a new one is added to .gitignore for that
+    # reason and not here, the chat panel can read it into a `claude -p`
+    # prompt. Named explicitly rather than parsed out of .gitignore, which
+    # also carries patterns (*.jsonl, .env) that are not directories.
+    assert fs_read._DENIED_DIRS == {".git", *_REAL_HOST_DIRS}
 
 
 def test_no_network_at_import(monkeypatch):
