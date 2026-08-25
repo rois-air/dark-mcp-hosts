@@ -24,7 +24,25 @@ import json
 import os
 import re
 
-PRD_PATH = os.path.join(os.path.dirname(__file__), "..", "prd.json")
+# ponytail: the live PRD's filename is per-branch, not global. Root prd.json
+# belongs to the pipeline on main; this line names its own (see archive/README).
+# First existing candidate wins; none existing means no PRD governs this branch
+# right now, and the sweeps that read it skip rather than fail. Env override so
+# a v2 PRD can land anywhere without editing this.
+_REPO = os.path.join(os.path.dirname(__file__), "..")
+PRD_PATH = next(
+    (c for c in (
+        os.environ.get("CENSUS_PRD"),
+        os.path.join(_REPO, "census-prd.json"),
+        os.path.join(_REPO, "prd.json"),
+    ) if c and os.path.exists(c)),
+    os.path.join(_REPO, "census-prd.json"),
+)
+
+
+def prd_exists():
+    """Is there a PRD governing this branch? Sweeps skip when there isn't."""
+    return os.path.exists(PRD_PATH)
 
 # A possessive/contraction apostrophe ("mockup's own", "don't") sits right
 # against a letter on at least one side; a delimiting quote mark does not -

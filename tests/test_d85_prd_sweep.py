@@ -44,6 +44,14 @@ import pytest
 from analysis import funnel, load, runs, server, targets
 from tests import prdcheck
 
+# ponytail: these sweeps read the branch's live PRD. v1's is closed and archived
+# and v2's is not written yet, so there is nothing to sweep - skip rather than
+# fail on an absent file. Deleting them instead would lose the machinery v2 wants.
+pytestmark = pytest.mark.skipif(
+    not prdcheck.prd_exists(),
+    reason=f"no live PRD at {prdcheck.PRD_PATH} - nothing to sweep",
+)
+
 HERE = os.path.dirname(__file__)
 
 # The same four-fixture combination test_analysis_funnel.py's own `conn`
