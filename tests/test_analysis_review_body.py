@@ -163,8 +163,12 @@ def test_body_escaped_over_http_and_renders_as_a_leaf_text_node(tmp_path):
         srv.shutdown()
         srv.server_close()
 
-    # Asserted on the bytes: the escaped forms are present, the raw markup is not.
-    assert "<script>" not in body
+    # Asserted on the bytes: the escaped forms are present, the raw markup is
+    # not. Checked against the malicious literal specifically, not a blanket
+    # "<script>" ban - the page chrome itself legitimately carries one
+    # trusted <script> tag (RV34's nav-pending indicator) that has nothing
+    # to do with this capture body.
+    assert f'<script>alert("{marker}")</script>' not in body
     assert "<img src=x" not in body
     assert '<div class="unclosed">' not in body
     assert "&lt;script&gt;" in body
