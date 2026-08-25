@@ -190,7 +190,12 @@ def test_unlisted_platform_still_groups_with_the_right_count(tmp_path):
     # or anywhere else in the repo's source.
     repo_root = os.path.dirname(HERE)
     for dirpath, _dirnames, filenames in os.walk(repo_root):
-        if any(part in dirpath for part in (".git", "snapshots", "analysis-db", "__pycache__")):
+        # "archive" joins the list for the same reason progress.txt is exempt
+        # below: it holds CLOSED records - the v1 PRD and its narration log -
+        # which quote this fixture's sentinel while describing this very test.
+        # The guard catches a hardcoded platform list in LIVE source; nothing
+        # under archive/ is live source.
+        if any(part in dirpath for part in (".git", "snapshots", "analysis-db", "__pycache__", "archive")):
             continue
         for filename in filenames:
             # progress.txt is the ralph loop's narration log, not a source list: it
