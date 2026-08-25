@@ -711,6 +711,43 @@ RV12/RV13 convert it.
 
 ---
 
+## RV14 — read-only JSON routes, contract-tested against the HTML
+
+With RV12/RV13's payloads extracted, each screen's `build_payload` (or `build_runs_payload`/
+`build_drilldown_payload`) is a pure function of the DB, taking no connection at render time.
+RV14 exposes those same calls as JSON, on the same 127.0.0.1-only process — no new listener,
+no new port, no auth: `GET /funnel.json`, `GET /targets.json` (accepts the same query-string
+filters as `/targets`), `GET /runs.json`, `GET /drill.json?snapshot=...` (same fallback rule
+as `/drill`: an unknown `snapshot` value falls back to the latest loaded run and the payload
+carries a `note` saying so, same as the HTML page does — D46, never a silent substitution).
+Each JSON route is GET/HEAD only; POST/PUT/DELETE/etc. answer 405 with an `Allow: GET, HEAD`
+header, derived from the same route-map mechanism (`server._allowed_methods`) the HTML routes
+already use (D110), so a JSON route can never fall out of sync with what it actually serves.
+
+**Why this can't diverge from the HTML by construction.** `server.py`'s JSON handler
+(`_build_json_get_response`) calls the exact same `build_payload`/`build_runs_payload`/
+`build_drilldown_payload` function the HTML route's `render_body`/`render_runs_body`/
+`render_drilldown_body` calls internally — never a second, JSON-specific query. The one new
+piece is `payload.to_jsonable` — the same recursive walk `assert_no_html` already does over a
+payload tree, turned into a converter: a `Figure` (or any other namedtuple — `derivations.Card`,
+`cards.PartitionSpec`) becomes a plain field→value dict, a `set` (hosts, arm names) becomes a
+sorted list, a `datetime` anchor becomes its ISO string. `tests/test_analysis_json_routes.py`
+is the contract test the story requires: it drives a real running server against the same
+committed fixtures `test_payload_contract.py` uses, fetches both `/funnel` and `/funnel.json`
+for the identical query, and asserts every named figure's `value` (comma-formatted, matching
+`funnel._n`) and `caveat` (plain text) appear in the rendered HTML — so a figure computed only
+in `build_payload` and never actually rendered (or vice versa) fails this test, not a future
+bug report.
+
+**One deliberate narrowing.** A handful of `cards.render_card` kwargs bags nested inside the
+funnel payload (`paas_zone`'s own `pill` dict) carry a Python formatter *function* as a value —
+render configuration, not a data fact. `to_jsonable` renders a callable as its own name
+(`"<function:_seen_by_pill_variant>"`) rather than crashing `json.dumps` or silently dropping
+the key; a JSON consumer has no use for pill styling logic itself, only for the values it
+would style, which are already present as plain figures/rows elsewhere in the same payload.
+
+---
+
 ## Stories
 
 `analysis/` on `main` currently holds only `hosting.py` and `censys_seed.py` —

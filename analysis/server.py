@@ -11,13 +11,14 @@ per host (R10, analysis/recheck.py) - never issued from a GET handler.
 """
 import html
 import http.server
+import json
 import os
 import sqlite3
 import threading
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlsplit
 
-from . import chat, claimable, decisions, funnel, load, recheck, review, runs, targets
+from . import chat, claimable, decisions, funnel, load, payload, recheck, review, runs, targets
 
 DEFAULT_PORT = 8765
 
@@ -449,15 +450,34 @@ _ROUTES = {
     "/claimable": "claimable",
 }
 
-# D110: every route answers GET/HEAD; only /drill also takes POST (the chat
-# form). The 405 Allow header for any other method is derived from this map
-# rather than hardcoded, so it can never fall out of sync with what a route
-# actually serves.
+# RV14: read-only JSON siblings of the four extracted payloads (funnel/RV12,
+# targets+runs+drilldown/RV13) - same 127.0.0.1-only process, no new
+# listener. Kept as their own path->pane map (never merged into `_ROUTES`)
+# because their allowed methods differ from their HTML namesake: `/drill`
+# takes POST (the chat form), `/drill.json` never does - it has no form to
+# submit, only a payload to read.
+_JSON_ROUTES = {
+    "/funnel.json": "funnel",
+    "/targets.json": "targets",
+    "/runs.json": "runs",
+    "/drill.json": "drill",
+}
+
+# D110: every HTML route answers GET/HEAD; only /drill also takes POST (the
+# chat form). Every JSON route answers GET/HEAD only. The 405 Allow header
+# for any other method is derived from these maps rather than hardcoded, so
+# it can never fall out of sync with what a route actually serves.
 _METHODS_BY_ROUTE = {"drill": ("GET", "HEAD", "POST")}
 
 
-def _allowed_methods(route):
-    return _METHODS_BY_ROUTE.get(route, ("GET", "HEAD"))
+def _allowed_methods(path):
+    if path in _JSON_ROUTES:
+        return ("GET", "HEAD")
+    return _METHODS_BY_ROUTE.get(_ROUTES.get(path), ("GET", "HEAD"))
+
+
+def _known_path(path):
+    return path in _ROUTES or path in _JSON_ROUTES
 
 # D27: mockup.html's #drill `.chat` panel - `.head` line, `.body` holding
 # the transcript (empty until a turn has been asked), the `.ask` form, and
@@ -525,18 +545,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _reject_unsupported_method(self):
         try:
             split = urlsplit(self.path)
-            route = _ROUTES.get(split.path)
-            if route is None:
+            if not _known_path(split.path):
                 self._send(404, "not found")
                 return
-            self._send(405, "method not allowed", extra_headers={"Allow": ", ".join(_allowed_methods(route))})
+            self._send(
+                405, "method not allowed",
+                extra_headers={"Allow": ", ".join(_allowed_methods(split.path))},
+            )
         except Exception as exc:
             self._send_error(exc)
 
     def do_GET(self):
         try:
-            status, body = self._build_get_response()
-            self._send(status, body)
+            if urlsplit(self.path).path in _JSON_ROUTES:
+                status, body = self._build_json_get_response()
+                self._send(status, body, content_type="application/json")
+            else:
+                status, body = self._build_get_response()
+                self._send(status, body)
         except Exception as exc:
             self._send_error(exc)
 
@@ -546,8 +572,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # send_error(501). Same route logic as GET (including the page
         # cache), the body is simply never written to the wire.
         try:
-            status, body = self._build_get_response()
-            self._send(status, body, write_body=False)
+            if urlsplit(self.path).path in _JSON_ROUTES:
+                status, body = self._build_json_get_response()
+                self._send(status, body, content_type="application/json", write_body=False)
+            else:
+                status, body = self._build_get_response()
+                self._send(status, body, write_body=False)
         except Exception as exc:
             # D80: _send_error used to write its body unconditionally, so a
             # HEAD that hit a render exception got the equivalent GET's
@@ -555,6 +585,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # violation) - the one path D57's do_HEAD didn't route through
             # its own write_body=False.
             self._send_error(exc, write_body=False)
+
+    def _build_json_get_response(self):
+        """RV14: the JSON sibling of `_build_get_response` - same page cache
+        (keyed the same way, off `self.path`, which already differs from
+        the HTML route's own path so the two can never collide), same
+        `build_payload` call the HTML route's `render_body` uses, so the two
+        can never compute a figure differently - only how each is finally
+        serialised (JSON here, HTML there) differs."""
+        split = urlsplit(self.path)
+        tab = _JSON_ROUTES[split.path]
+        # No JSON route's cache stamp needs a live connection (unlike
+        # `/review`'s HTML page - see `_build_get_response`), so a cache hit
+        # here never touches the database, same discipline
+        # `test_unchanged_get_is_served_without_touching_the_database` pins
+        # for the HTML routes.
+        cache_key = self.server.cache_key(self.path)
+        cached = self.server.cached_page(cache_key)
+        if cached is not None:
+            return 200, cached
+        conn = self.server.get_conn()
+        if tab == "targets":
+            payload_ = targets.build_payload(conn, split.query, now=targets.census_now(conn))
+        elif tab == "funnel":
+            payload_ = funnel.build_payload(conn, watch_dir=self.server.watch_dir)
+        elif tab == "runs":
+            payload_ = runs.build_runs_payload(conn)
+        else:  # drill
+            params = dict(parse_qsl(split.query))
+            snapshot, note = runs.resolve_snapshot(conn, params.get("snapshot"))
+            payload_ = dict(runs.build_drilldown_payload(conn, snapshot))
+            # D46's own rule, carried into the JSON payload: a `?snapshot=`
+            # that names no loaded run still falls back to the latest one,
+            # but must say so - the HTML route already renders this note
+            # (server.py's do_GET), so a JSON-only consumer needs the same
+            # fact rather than an unexplained silent substitution.
+            payload_["note"] = note
+        body = json.dumps(payload.to_jsonable(payload_))
+        self.server.store_page(cache_key, body)
+        return 200, body
 
     def _build_get_response(self):
         split = urlsplit(self.path)
@@ -609,6 +678,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             split = urlsplit(self.path)
             route = _ROUTES.get(split.path)
             if route is None:
+                if split.path in _JSON_ROUTES:
+                    # RV14: every JSON route is GET/HEAD only - no form to
+                    # submit, so the route is known (405, not 404).
+                    self._send(
+                        405, "method not allowed",
+                        extra_headers={"Allow": ", ".join(_allowed_methods(split.path))},
+                    )
+                    return
                 self._send(404, "not found")
                 return
             if route not in ("drill", "review"):
@@ -618,7 +695,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # header must list every method the route really serves
                 # (GET and HEAD, not just GET), so it is derived rather
                 # than hardcoded.
-                self._send(405, "method not allowed", extra_headers={"Allow": ", ".join(_allowed_methods(route))})
+                self._send(
+                    405, "method not allowed",
+                    extra_headers={"Allow": ", ".join(_allowed_methods(split.path))},
+                )
                 return
             raw_length = self.headers.get("Content-Length")
             try:
@@ -774,10 +854,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         page = render_page("review", render_banner(data), body)
         return 200, page
 
-    def _send(self, status, body, extra_headers=None, write_body=True):
+    def _send(self, status, body, extra_headers=None, write_body=True, content_type="text/html; charset=utf-8"):
         encoded = body.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(encoded)))
         for name, value in (extra_headers or {}).items():
             self.send_header(name, value)

@@ -27,8 +27,10 @@ payload itself (req 4).
 stdlib only: collections + html + re. No file I/O, no network.
 """
 import collections
+import datetime
 import html as html_lib
 import re
+import sqlite3
 
 # `population` names the scope a figure's value is counted over (e.g. "21
 # names - 9.5%"); `caveat` is a plain-text sentence qualifying the value
@@ -100,6 +102,46 @@ def plain_text(html_fragment):
     entity into its literal character (`&amp;` -> `&`), which also satisfies
     `assert_no_html`'s entity check as a side effect."""
     return html_lib.unescape(_TAG_STRIP_RE.sub("", html_fragment)).strip()
+
+
+def to_jsonable(value):
+    """RV14: the same recursive walk `assert_no_html` already does, turned
+    into a converter rather than a checker - so a `build_payload` dict (a
+    `Figure`, a `derivations.Card`, a `cards.PartitionSpec`, a `sqlite3.Row`,
+    a `set` of hosts/arms, a `datetime` anchor, plain dict/list/tuple
+    nesting) becomes exactly what `json.dumps` can serialise, with nothing
+    hand-picked field-by-field. Any namedtuple (checked via `_fields`,
+    before the generic tuple/list branch - a namedtuple is itself a tuple
+    subclass) becomes a plain field->value dict; a `set` becomes a sorted
+    list, since JSON has no set type and every set this package builds
+    (hosts, arm names) sorts safely; a `datetime` becomes its ISO string.
+
+    ponytail: a handful of `cards.render_card` kwargs bags (funnel.py's
+    per-zone `pill` dict) carry a Python formatter FUNCTION as a value -
+    render config, not a data fact, and not meaningfully JSON-able. Rather
+    than crash `json.dumps` on it or silently drop the key, a callable is
+    rendered as its own name so it's visibly a function reference, never
+    mistaken for real data; upgrade path if a JSON consumer ever needs pill
+    styling is to expose the STRATEGY (e.g. the column values themselves),
+    not the function.
+
+    Anything already JSON-native (str/int/float/bool/None) passes through
+    unchanged."""
+    if hasattr(value, "_fields"):
+        return {field: to_jsonable(v) for field, v in zip(value._fields, value)}
+    if isinstance(value, sqlite3.Row):
+        return {key: to_jsonable(value[key]) for key in value.keys()}
+    if isinstance(value, dict):
+        return {key: to_jsonable(v) for key, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [to_jsonable(v) for v in value]
+    if isinstance(value, set):
+        return sorted(to_jsonable(v) for v in value)
+    if isinstance(value, datetime.datetime):
+        return value.isoformat()
+    if callable(value):
+        return f"<function:{getattr(value, '__name__', repr(value))}>"
+    return value
 
 
 def render_coverage_caveat_html(figure):
