@@ -304,7 +304,58 @@ textarea{width:100%;min-height:58px;border:1px solid var(--line);border-radius:7
   color:var(--ink);padding:9px 11px;font:13.5px/1.5 inherit;resize:vertical;margin-top:6px}
 .foot{color:var(--mut);font-size:12.5px}
 .foot b{color:var(--ink)}
+/* RV34: a pending navigation dims the outgoing page (still readable, marked
+   stale) and puts a small spinner on the exact control that was activated -
+   both classes are added by _NAV_PENDING_SCRIPT on click/submit and are
+   never present in server-rendered markup, so no route ever emits them
+   (see _CSS_COVERAGE_EXEMPT, the test file's own coverage exemption set). */
+body.nav-pending>.wrap{opacity:.5;transition:opacity .15s;pointer-events:none}
+body.nav-pending header.top{opacity:.7;transition:opacity .15s}
+.activating{position:relative;pointer-events:none}
+.activating::after{content:"";display:inline-block;width:.85em;height:.85em;margin-left:.45em;
+  border:2px solid currentColor;border-right-color:transparent;border-radius:50%;
+  vertical-align:-2px;animation:nav-spin .6s linear infinite}
+@keyframes nav-spin{to{transform:rotate(360deg)}}
 """
+
+# RV34: progressive enhancement only - every link is a plain `<a href>` and
+# every form a plain GET/POST, so with scripting unavailable this script
+# simply never runs and nothing changes (AC3). With it: a delegated click/
+# submit listener (capture phase, so it always sees the event before any
+# per-page code) marks the activated control and the whole page as pending
+# BEFORE the browser starts the actual navigation, and disables the
+# submitting form's own buttons so a second click can't queue a second slow
+# request (AC2). `pageshow` clears both classes on arrival - covers both a
+# normal fresh render (which never has them to begin with) and a bfcache
+# restore of a page that was left mid-navigation (AC4). No preventDefault
+# anywhere: the real navigation this was layered on top of is untouched.
+_NAV_PENDING_SCRIPT = """<script>
+(function(){
+  function isPlainClick(e){
+    return e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+  }
+  document.addEventListener("click", function(e){
+    var a = e.target.closest("a[href]");
+    if (!a || e.defaultPrevented || !isPlainClick(e)) return;
+    if (a.target && a.target !== "" && a.target !== "_self") return;
+    document.body.classList.add("nav-pending");
+    a.classList.add("activating");
+  }, true);
+  document.addEventListener("submit", function(e){
+    var form = e.target;
+    if (e.defaultPrevented) return;
+    document.body.classList.add("nav-pending");
+    form.classList.add("activating");
+    var controls = form.querySelectorAll("button, input[type=submit]");
+    for (var i = 0; i < controls.length; i++) controls[i].disabled = true;
+  }, true);
+  window.addEventListener("pageshow", function(){
+    document.body.classList.remove("nav-pending");
+    var stuck = document.querySelectorAll(".activating");
+    for (var i = 0; i < stuck.length; i++) stuck[i].classList.remove("activating");
+  });
+})();
+</script>"""
 
 
 class MissingDatabaseError(Exception):
@@ -480,6 +531,7 @@ def render_page(active, banner_html, body_html):
 {banner_html}
 {body_html}
 </div>
+{_NAV_PENDING_SCRIPT}
 </body></html>"""
 
 

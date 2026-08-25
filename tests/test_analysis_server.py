@@ -1069,11 +1069,17 @@ def _emitted_classes(html_bodies):
 # tests/test_analysis_review_visual_planes.py and the rest of the
 # tests/test_analysis_review_*.py suite, which render review.render_body
 # directly over a fixture runs_dir.
+#
+# RV34: "nav-pending" and "activating" are never present in server-rendered
+# markup at all - _NAV_PENDING_SCRIPT adds them client-side, on click/submit,
+# to a page already sitting in the browser. A curl-style fetch (what this
+# test does) can never observe them; behavioural coverage for them lives in
+# tests/test_analysis_rv34_loading_indicator.py, which drives a real browser.
 _CSS_COVERAGE_EXEMPT = {
-    "btn", "c", "cols", "dec", "deck", "discriminating", "evidence", "foot",
-    "gist", "grp", "hd", "meta", "name", "num", "opts", "panel", "port", "q",
-    "qtab", "qtabs", "queue", "rb", "recheck", "region", "rh", "save", "sb",
-    "scope", "sh",
+    "activating", "btn", "c", "cols", "dec", "deck", "discriminating",
+    "evidence", "foot", "gist", "grp", "hd", "meta", "name", "nav-pending",
+    "num", "opts", "panel", "port", "q", "qtab", "qtabs", "queue", "rb",
+    "recheck", "region", "rh", "save", "sb", "scope", "sh",
 }
 
 
@@ -1094,6 +1100,11 @@ def test_every_style_class_is_emitted_by_some_route_or_explicitly_exempt(tmp_pat
         bodies = [style_body]
         for path in (
             "/funnel", "/targets", "/targets?kind=ip", "/targets?page=99999",
+            # RV31 regression, fixed here: a checked axis's "clear" link
+            # (`.clear`) never rendered anywhere this sweep hit, so it read
+            # as dead CSS. `mcp_state` has a checked value in this fixture
+            # mix, which is what makes the link appear at all.
+            "/targets?mcp_state=MCP_OPEN",
             "/runs", "/drill", "/drill?q=why&sql=SELECT+1",
         ):
             _, body = _get(srv, path)

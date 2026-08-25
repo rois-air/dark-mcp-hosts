@@ -1531,8 +1531,15 @@ def render_payload(payload_):
     # guard: EVERY rejection note was a live crash vector. `form_html`/
     # `caveats_html` are entirely developer-authored and stay the only place
     # a stray pooled percentage can hide.
+    # RV31 regression, fixed here: `active_filters_html` also echoes the
+    # visitor's raw filter values (in prose, not a `value="..."` attribute),
+    # so it belongs beside `page_note_html`/`table_html` in that same
+    # exclusion, not inside the developer-authored text this guard checks -
+    # a `%`-bearing filter (D54's own AC5 example, `?host=%25`) was 500ing.
     cards.assert_no_bare_percentage(
-        "targets", form_html + caveats_html, allowed_patterns=(re.compile(r'value="[^"]*"'),)
+        "targets",
+        (form_html + caveats_html).replace(active_filters_html, ""),
+        allowed_patterns=(re.compile(r'value="[^"]*"'),),
     )
 
     page = (
