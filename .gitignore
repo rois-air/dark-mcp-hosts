@@ -46,3 +46,12 @@ snapshots
 analysis-db/
 *.sqlite
 census.sqlite
+
+# RV18 spike (spike/rv18-frontend/): throwaway Flutter project. Only the
+# source (lib/, pubspec.yaml, web/) and the measurement harness are evidence
+# for the decision record; the SDK-generated build output and IDE files are
+# not.
+spike/rv18-frontend/flutter_app/build/
+spike/rv18-frontend/flutter_app/.dart_tool/
+spike/rv18-frontend/flutter_app/.idea/
+spike/rv18-frontend/flutter_app/*.iml

@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>RV18 spike - DOM/vanilla-JS candidate</title>
+<style>
+  body { font-family: monospace; margin: 1rem; }
+  nav a, nav button { margin-right: 0.5rem; }
+  #sql, #body-inspect, #headers-inspect { white-space: pre-wrap; border: 1px solid #ccc; padding: 0.5rem; }
+  table { border-collapse: collapse; }
+  td, th { border: 1px solid #999; padding: 0.25rem; }
+</style>
+</head>
+<body>
+<nav>
+  <a href="#state" id="nav-state">State card</a>
+  <a href="#sql-section" id="nav-sql">SQL</a>
+  <a href="#body-section" id="nav-body">Capture body</a>
+  <a href="#headers-section" id="nav-headers">Capture headers</a>
+  <button id="btn-reload" type="button">Reload</button>
+</nav>
+<h1>RV18 spike: plain DOM / vanilla JS candidate</h1>
+<section id="state">
+  <h2 id="heading"></h2>
+  <p id="meaning"></p>
+  <table id="state-table"></table>
+</section>
+<section id="hostname-section">
+  <h2>Synthetic hostname token</h2>
+  <p id="hostname-token" style="font-family: monospace;"></p>
+</section>
+<section id="sql-section">
+  <h2>SQL behind the card above (real, from the RV14 API)</h2>
+  <pre id="sql"></pre>
+</section>
+<section id="body-section">
+  <h2>Synthetic long capture response body (real bodies are snippet-length by design; this stands in to stress-test find-in-page/selection over a long block)</h2>
+  <pre id="body-inspect"></pre>
+</section>
+<section id="headers-section">
+  <h2>Synthetic capture headers block</h2>
+  <pre id="headers-inspect" tabindex="0"></pre>
+</section>
+<script src="app.js"></script>
+</body>
+</html>

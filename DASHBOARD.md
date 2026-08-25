@@ -748,6 +748,77 @@ would style, which are already present as plain figures/rows elsewhere in the sa
 
 ---
 
+## RV18 — frontend platform spike: find-in-page fails completely on Flutter Web/CanvasKit, measured by hand
+
+Gated on RV14 (the JSON API had to exist first, so a candidate client is an additive experiment
+against a stable contract, not a migration). The spike built the DRILLDOWN — the screen the
+review named as the gate, because it is where long response bodies, SQL text and capture headers
+live — against the real `/drill.json` route, for two candidates: a **plain DOM/vanilla-JS client**
+(the incumbent, in the comparison rather than assumed away) and a **Flutter Web app** (default
+build: `flutter build web` on Flutter 3.44.2 picks **CanvasKit**, confirmed by grepping the
+generated `flutter_bootstrap.js` for `"renderer":"canvaskit"` rather than assumed from the
+`--wasm-dry-run` warning). Throwaway code lives in `spike/rv18-frontend/` — a Python proxy
+(`spike_server.py`) that serves both static clients from one origin and forwards `/api/*` to a
+real `python -m analysis serve` process (avoiding a CORS detour that has nothing to do with the
+question being measured), a `dom_client/` app, a `flutter_app/` Flutter project, and
+`run_spike.py`, a Playwright harness that drives a real Chromium. No dashboard file was touched;
+`/drill.json`'s contract is unchanged.
+
+**Method, stated up front because AC3 requires it.** Headless Chrome has no browser chrome at
+all — no tabs, no address bar, no find bar — so **no browser-automation tool, in any browser,
+can drive the literal Ctrl-F UI**; this is a limit of browser automation itself, not of this
+harness. The operative, hands-on substitute: Chrome's find-in-page walks rendered **DOM text
+nodes**, so "is the string present in `document.body.innerText`, and does a DOM text locator
+resolve it" is the mechanism find-in-page itself relies on — checked directly in a real page via
+Playwright, not asserted from Flutter's own docs. Select-and-copy was checked by reading the
+**real OS clipboard** after a genuine mouse double-click + `Ctrl+A`/`Ctrl+C`, not
+`window.getSelection()` (which Flutter's own reimplemented selection does not populate — checked
+and confirmed empty even where the OS clipboard read succeeded). Keyboard navigation was checked
+by sending real `Tab` keypresses and reading `document.activeElement` after each.
+
+**Result 1 — find-in-page.** Four independent strings (a marker buried mid-paragraph in a
+12,944-byte synthetic capture body, a phrase from the real SQL text `/drill.json` returns, a
+synthetic hostname token, a marker inside a synthetic headers block) were each searched for in
+`document.body.innerText` after the page settled:
+
+| candidate | marker in body | phrase in SQL | hostname | headers marker |
+|---|---|---|---|---|
+| DOM/vanilla JS | present | present | present | present |
+| Flutter Web/CanvasKit | **absent** | **absent** | **absent** | **absent** |
+
+The Flutter build has **zero DOM elements with an `id` and zero with a `tabindex`** at rest — the
+entire rendered surface is a `<canvas>` inside a `flutter-view` custom element, confirmed by
+`document.querySelectorAll("*").length` returning single digits beyond the static HTML shell.
+Ctrl-F would find nothing, on any of the four strings, every time.
+
+**Result 2 — select-and-copy.** The review's correction stands, sharpened: double-clicking the
+canvas + `Ctrl+A`/`Ctrl+C` **does** put real text on the OS clipboard — confirmed by an exact
+length match against the source string for both the SQL block (1,745 bytes, byte-identical to
+`/drill.json`'s own `card.sql`) and the synthetic long body (12,944 bytes). But `Ctrl+A` is
+scoped to **whichever `SelectableText` widget is under the click point**, not the document —
+clicking on a bold, non-selectable label a few pixels off the value beside it copies nothing or
+copies stale content from wherever focus last was. The DOM candidate's native `Ctrl+A` selects
+the whole page regardless of click position, every time — a difference the review's own
+"imperfect across a virtualized list" caveat undersells: it is imperfect on a completely static,
+one-screen page too, not only under virtualization.
+
+**Result 3 — keyboard navigation.** The DOM candidate's `Tab` order visits six real, distinct
+elements (four nav links, the reload button, the headers panel) and wraps cleanly. The Flutter
+build's default `Tab` order reaches a hidden `flt-semantics-placeholder` element — Flutter's own
+"enable accessibility" affordance — then cycles between the `flutter-view` host and `<body>`,
+**never landing on an individual button or link**. Activating the placeholder (`Enter`) did not
+change this in the observed session. Keyboard users cannot reach individual controls by `Tab`
+under Flutter's default (semantics-disabled) web build.
+
+**Outcome — the finding, not a workaround.** Per requirement 5, this is reported as a finding
+rather than designed around: **the drilldown gate fails for Flutter Web/CanvasKit.** Find-in-page
+over a long response body — the one thing the DOM gives for free — does not exist on that
+candidate under any build configuration this spike exercised. AC4 holds: the HTML renderer is
+still the shipping frontend, `/drill.json`'s contract is unchanged, and no pipeline or dashboard
+behaviour changed — this story shipped a decision record and throwaway code only.
+
+---
+
 ## Stories
 
 `analysis/` on `main` currently holds only `hosting.py` and `censys_seed.py` —
