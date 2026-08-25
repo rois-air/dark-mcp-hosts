@@ -835,5 +835,45 @@
     "claim_tenant_slot": "MEDIUM",
     "claim_evidence": "claim_custom_domain false on structure, not on a vendor statement: a ts.net name is derived from the tailnet, and Funnel serves only the node's own MagicDNS name - there is no feature that attaches an external custom domain to a ts.net hostname, so mechanism A has nothing to attach.",
     "caveat": "claim_tenant_slot is UNKNOWN and is the load-bearing question: nothing in Tailscale's documentation states whether a deleted tailnet's name returns to the pool. Names come in two shapes with very different exposure - auto-generated hex (tail177fbd.ts.net, 40 of the 43 seen) is drawn from a large enough space that re-acquiring a SPECIFIC one may be infeasible even if recycling happens, while the word-pair form (chicken-kanyu.ts.net, 3 of 43) is a much smaller dictionary space. Funnel gives a hijacked name real public DNS and a Let's Encrypt certificate, so the impact if it is claimable is a fully working HTTPS endpoint on a name clients already trust. Resolve by testing tailnet deletion and rename behaviour before treating any of this as actionable."
+  },
+  {
+    "platform": "Smithery",
+    "cname_patterns": [
+      "*.run.tools"
+    ],
+    "body_fingerprint": null,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
+    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 244 names in the 08-22 scrape, 242 of them sourced from smithery itself. Both mechanisms are UNKNOWN on purpose -- nothing here has been read against Smithery's docs. 215 of the 244 take the <server>--<owner>.run.tools shape, so the slot is namespaced by owner; the remaining 29 are bare single-label (exa, github, gmail, slack), which look like first-party reservations rather than user slots. Grade both mechanisms before trusting any verdict on this zone."
+  },
+  {
+    "platform": "Apify Actors",
+    "cname_patterns": [
+      "*.apify.actor"
+    ],
+    "body_fingerprint": null,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
+    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 73 names in the 08-22 scrape. 57 take the <owner>--<actor>.apify.actor shape; 16 are single-label. Same standing as Smithery -- the zone is recognised so its rows read PLATFORM_UNRESEARCHED instead of PLATFORM_UNVENDORED, and nothing more is claimed."
+  },
+  {
+    "platform": "Alpic",
+    "cname_patterns": [
+      "*.alpic.live"
+    ],
+    "body_fingerprint": null,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
+    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 68 names in the 08-22 scrape. ALL 68 match <name>-<8 hex>.alpic.live (some under a staging. label), i.e. the slot carries a generated suffix nobody chose -- the same shape that justifies slot_generated_pattern on Azure App Service. The pattern is deliberately NOT set here: on Azure it rests on a documented sentence about secure unique default hostnames, and no equivalent has been read for Alpic. Shape observed, not yet evidence. This is where a research round on this zone should start."
+  },
+  {
+    "platform": "Supabase",
+    "cname_patterns": [
+      "*.supabase.co"
+    ],
+    "body_fingerprint": null,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
+    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 53 names in the 08-22 scrape. All 51 real ones are exactly 20 lowercase letters (the other 2 were {project_ref} doc placeholders, dropped at seed time) -- a project ref, generated rather than chosen. Same reasoning as Alpic: slot_generated_pattern is NOT set, because the shape is an observation and the field needs a documented release/reuse policy behind it. Note also that a Supabase project ref addresses a database API, not a tenant web slot; whether the tenant-slot mechanism even applies here is itself an open question."
   }
 ]
