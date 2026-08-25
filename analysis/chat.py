@@ -1,6 +1,9 @@
-"""D15/D16/D27: the chat panel in mockup.html's #drill - the model WRITES SQL
-and may ask to READ one repo file, this module is the only thing that ever
-RUNS either.
+"""D15/D16/D27/RV15: the chat panel in mockup.html's #drill - the model picks,
+per question, between WRITING SQL and READING one repo file as peer tools
+(neither is the default move - many real questions, including the ones asked
+during this project's own design sessions, are answered by reading
+s3_classify.py or platforms.py rather than by querying), and this module is
+the only thing that ever RUNS either.
 
 Two `claude` subprocess calls per turn, never more:
 
@@ -73,6 +76,16 @@ _NOT_CHECKED_UNPARSEABLE_NARRATION = (
 _UNPARSEABLE_NARRATION = (
     "The model's reply could not be parsed as JSON. The raw reply is shown "
     "above as evidence instead of being treated as an answer."
+)
+# RV15 req3: a question genuinely answerable from neither tool must be able
+# to say so plainly, without the model inventing a query for appearance's
+# sake. This is the fallback wording ONLY when the model's reply parsed to a
+# valid JSON object that named neither "sql" nor "read" nor a "note"
+# explaining why - a real parse failure still uses _UNPARSEABLE_NARRATION
+# above, because that reply was never a deliberate, legible decision.
+_NO_TOOL_NARRATION = (
+    "The model determined this question is not answerable from a query or "
+    "a file read."
 )
 
 _FENCE_RE = re.compile(r"```[^\n`]*\n(.*?)```", re.DOTALL)
@@ -181,20 +194,27 @@ def _schema_text(db_path):
     return "\n".join(r[0] for r in rows)
 
 
-def _sql_prompt(question, schema_text):
+def _tool_choice_prompt(question, schema_text):
     return (
-        "You are the SQL-writing half of a read-only chat over a recon "
-        "database. You do not see any row of data yourself - you write one "
-        "query, the server runs it read-only, and a follow-up turn will "
-        "show you exactly the rows it returned.\n\n"
-        "You may also name ONE file in this repo to have read, when the "
-        "question is about how the code or docs work rather than about the "
-        "data itself - the server reads it, you never get a shell.\n\n"
+        "You are the first half of a read-only chat over a recon database. "
+        "You have two PEER tools - pick whichever actually answers the "
+        "question, both, or neither; neither one is the default move:\n\n"
+        "- Write one read-only SQL query. You do not see any row yourself "
+        "here - the server runs it read-only, and a follow-up turn will "
+        "show you exactly the rows it returned.\n"
+        "- Name ONE file in this repo to have read. Use this when the "
+        "question is about how the code or docs decide something (e.g. how "
+        "a classification rule works) rather than about the data itself - "
+        "the server reads it, you never get a shell. A file read is "
+        "exactly as checked an answer as a query is.\n\n"
         f"Schema:\n{schema_text}\n\nQuestion: {question}\n\n"
         "Reply with ONLY a JSON object with keys: "
         '"sql" (string, a single read-only SELECT statement, omit if not '
-        'needed) and "read" (string, a repo-relative file path, omit if '
-        "not needed). Include at least one of the two."
+        'needed), "read" (string, a repo-relative file path, omit if not '
+        'needed), and "note" (string - use ONLY if you are naming neither '
+        '"sql" nor "read": say plainly why this question is not answerable '
+        "from a query or a file read. Never invent a query or name a file "
+        'just to have named one.).'
     )
 
 
@@ -243,7 +263,7 @@ def _failure_turn(question, message, n_calls, steps=None):
 def ask(question, db_path=None, run_fn=None, row_limit=None, evidence_row_limit=None):
     """Run one chat turn. Returns a dict:
     `question`, `steps` (ordered list of {"kind": ...} dicts - "sql",
-    "rows", "read", "error", "read_error" or "raw"), `narration`,
+    "rows", "read", "error", "read_error", "raw" or "note"), `narration`,
     `not_checked` (or None) and `cost_note`. Never raises - on a bad or
     unparseable LLM reply, a missing `claude` binary, a non-zero exit or an
     oversized result - and never executes a query outside D05's read-only
@@ -254,21 +274,34 @@ def ask(question, db_path=None, run_fn=None, row_limit=None, evidence_row_limit=
     n_calls = 0
 
     try:
-        sql_stdout = _run_claude(_sql_prompt(question, _schema_text(db_path)), run_fn)
+        sql_stdout = _run_claude(_tool_choice_prompt(question, _schema_text(db_path)), run_fn)
     except ClaudeCallError as exc:
         return _failure_turn(question, str(exc), n_calls)
     n_calls += 1
     sql_data, sql_raw = _parse_reply(sql_stdout)
     query = sql_data.get("sql") if sql_data else None
     read_path = sql_data.get("read") if sql_data else None
+    note = sql_data.get("note") if sql_data else None
     has_query = isinstance(query, str) and bool(query.strip())
     has_read = isinstance(read_path, str) and bool(read_path.strip())
 
     if not has_query and not has_read:
+        if sql_data is not None:
+            # A reply that parsed cleanly but named neither tool is a
+            # deliberate decision, not a parse failure - RV15 req3. Show the
+            # model's own reason plainly rather than the generic
+            # "could not be parsed" wording, which would misreport a clean
+            # decline as a malformed reply.
+            has_note = isinstance(note, str) and bool(note.strip())
+            steps = [{"kind": "note", "text": note}] if has_note else []
+            narration = note if has_note else _NO_TOOL_NARRATION
+        else:
+            steps = [{"kind": "raw", "text": sql_raw}]
+            narration = _UNPARSEABLE_NARRATION
         return {
             "question": question,
-            "steps": [{"kind": "raw", "text": sql_raw}],
-            "narration": _UNPARSEABLE_NARRATION,
+            "steps": steps,
+            "narration": narration,
             "not_checked": _NOT_CHECKED_NO_QUERY,
             "cost_note": _cost_note(n_calls),
         }
@@ -405,6 +438,10 @@ def render_transcript_html(turn):
             html_parts.append(f'<div class="step"><div class="t">SQL error</div><pre>{_e(step["message"])}</pre></div>')
         elif kind == "raw":
             html_parts.append(f'<div class="step"><div class="t">Unparseable reply</div><pre>{_e(step["text"])}</pre></div>')
+        elif kind == "note":
+            html_parts.append(
+                f'<div class="step"><div class="t">Neither tool used</div><pre>{_e(step["text"])}</pre></div>'
+            )
         elif kind == "read":
             note = " (truncated)" if step.get("truncated") else ""
             html_parts.append(

@@ -213,6 +213,102 @@ def test_read_outside_repo_root_is_refused_and_displayed(db_path):
     assert "Read refused" in html
 
 
+def test_answer_grounded_in_a_file_read_alone_is_not_marked_not_checked(db_path):
+    # RV15 AC1: a turn answered from a file read with no SQL is a fully
+    # checked answer - not_checked stays whatever the model (correctly)
+    # says, never forced non-None just because there was no query.
+    sql_reply = _envelope(json.dumps({"read": "analysis/classify.py"}))
+    narr_reply = _envelope(json.dumps({
+        "narration": "domain_class is decided by classify.py's zone table.",
+        "not_checked": None,
+    }))
+    run_fn, calls = _fake_run([sql_reply, narr_reply])
+
+    turn = chat.ask("how is domain_class decided", db_path=db_path, run_fn=run_fn)
+
+    assert turn["not_checked"] is None
+    kinds = [s["kind"] for s in turn["steps"]]
+    assert kinds == ["read"]
+    assert turn["steps"][0]["path"] == "analysis/classify.py"
+    assert len(calls) == 2
+
+
+def test_declining_both_tools_states_the_reason_without_a_parse_error_label(db_path):
+    # RV15 AC2 + req3: a reply that parses cleanly but deliberately names
+    # neither tool is shown plainly - never mislabelled as unparseable, and
+    # never forced to fabricate a query just to have named one.
+    sql_reply = _envelope(json.dumps({
+        "note": "this asks for my opinion, not something in the data or the code",
+    }))
+    run_fn, calls = _fake_run([sql_reply])
+
+    turn = chat.ask("what do you think of this project", db_path=db_path, run_fn=run_fn)
+
+    assert len(calls) == 1  # no narration call - nothing was consulted
+    assert turn["narration"] == "this asks for my opinion, not something in the data or the code"
+    assert turn["not_checked"] == chat._NOT_CHECKED_NO_QUERY
+    kinds = [s["kind"] for s in turn["steps"]]
+    assert kinds == ["note"]
+    assert "raw" not in kinds
+
+    html = chat.render_transcript_html(turn)
+    assert "Neither tool used" in html
+    assert "Unparseable reply" not in html
+
+
+def test_declining_both_tools_with_no_note_still_names_that_nothing_was_consulted(db_path):
+    sql_reply = _envelope(json.dumps({}))
+    run_fn, calls = _fake_run([sql_reply])
+
+    turn = chat.ask("q", db_path=db_path, run_fn=run_fn)
+
+    assert len(calls) == 1
+    assert turn["narration"] == chat._NO_TOOL_NARRATION
+    assert turn["not_checked"] == chat._NOT_CHECKED_NO_QUERY
+
+
+def test_a_genuinely_unparseable_reply_is_still_reported_as_unparseable_not_a_decline(db_path):
+    # The neither-tool decline path (above) must not swallow the real parse
+    # failure path - they use different narration wording (RV15 req3 is about
+    # a deliberate, legible decision, not text that never parsed at all).
+    run_fn, calls = _fake_run([_envelope("I'm not able to help with that request.")])
+
+    turn = chat.ask("anything", db_path=db_path, run_fn=run_fn)
+
+    assert turn["narration"] == chat._UNPARSEABLE_NARRATION
+    assert turn["narration"] != chat._NO_TOOL_NARRATION
+    kinds = [s["kind"] for s in turn["steps"]]
+    assert kinds == ["raw"]
+
+
+def test_tool_choice_prompt_presents_sql_and_file_read_as_peers(db_path):
+    # RV15 req1: neither tool is presented as the default move.
+    sql_reply = _envelope(json.dumps({"sql": "SELECT target_id FROM state LIMIT 1"}))
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    run_fn, calls = _fake_run([sql_reply, narr_reply])
+
+    chat.ask("q", db_path=db_path, run_fn=run_fn)
+
+    first_prompt = calls[0][1]["input"]
+    assert "PEER" in first_prompt
+    assert "SQL-writing half" not in first_prompt
+    assert "Include at least one of the two" not in first_prompt
+    assert "as checked an answer as a query is" in first_prompt
+
+
+def test_the_narrator_boundary_line_still_travels_on_every_narration_call(db_path):
+    # RV15 req4: the narrator boundary is unchanged and must not be
+    # weakened while req1's prompt rewrite happens.
+    sql_reply = _envelope(json.dumps({"sql": "SELECT target_id FROM state LIMIT 1"}))
+    narr_reply = _envelope(json.dumps({"narration": "ok", "not_checked": None}))
+    run_fn, calls = _fake_run([sql_reply, narr_reply])
+
+    chat.ask("q", db_path=db_path, run_fn=run_fn)
+
+    narration_prompt = calls[1][1]["input"]
+    assert "issue a verdict on dark-state, resolution, RDAP or takeover" in narration_prompt
+
+
 def test_no_network_at_import(monkeypatch):
     import importlib
     import socket
