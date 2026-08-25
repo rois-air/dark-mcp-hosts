@@ -143,6 +143,10 @@ pre{background:var(--code);border:1px solid var(--line);border-radius:6px;paddin
 .pill.m{background:var(--b4);color:var(--mut)}
 .count{font-size:13px;color:var(--mut);margin-left:auto;align-self:flex-end;padding-bottom:5px}
 .exp{color:var(--mut);cursor:pointer;user-select:none;font-size:12px}
+.exp a{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;
+  border-radius:6px;color:var(--mut);text-decoration:none;font-size:14px}
+.exp a:hover{background:var(--accent-soft);color:var(--ink)}
+.exp a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 tr.sub td{background:var(--bg);font-size:13px;color:var(--mut)}
 .null{color:var(--mut);font-style:italic;font-size:13px}
 .tblwrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:9px}

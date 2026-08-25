@@ -1308,13 +1308,18 @@ def render_payload(payload_):
     seen_confidence, seen_state, seen_resolution = set(), set(), set()
 
     body_rows = []
-    for row in rows:
+    for idx, row in enumerate(rows):
         host = row["host"]
+        # RV28: a stable, page-scoped fragment anchor so the expand/collapse
+        # link can return the reader to the row they clicked instead of the
+        # top of the reloaded page. Positional (not host-derived) so it needs
+        # no escaping for use inside a URL fragment.
+        row_id = f"t-row-{idx}"
         if host in expanded:
             still_expanded = expanded - {host}
-            arrow, exp_val = "▾", ",".join(sorted(still_expanded))
+            arrow, exp_val, exp_label = "▾", ",".join(sorted(still_expanded)), f"Collapse {host}'s ports"
         else:
-            arrow, exp_val = "▸", ",".join(sorted(expanded | {host}))
+            arrow, exp_val, exp_label = "▸", ",".join(sorted(expanded | {host})), f"Expand {host}'s ports"
         toggle_qs = filters_to_query_string(
             {**persisted, "expand": exp_val, "page": str(page), "page_size": str(page_size)}
         )
@@ -1333,7 +1338,8 @@ def render_payload(payload_):
         # message already gets.
         last_seen_cls = ' class="null"' if row["last_seen_live"] is None else ""
         body_rows.append(
-            f'<tr><td class="exp"><a href="?{toggle_qs}">{arrow}</a></td>'
+            f'<tr id="{row_id}"><td class="exp">'
+            f'<a href="?{toggle_qs}#{row_id}" aria-label="{_e(exp_label)}">{arrow}</a></td>'
             f'<td class="mono">{_e(host)}</td><td class="n">{row["port_count"]:,}</td>'
             f'<td>{confidence_cell}</td><td>{mcp_state_cell}</td><td>{probe_result_cell}</td>'
             f'<td{last_seen_cls}>{_e(last_seen_cell(row["last_seen_live"], row["last_seen_live_reason"]))}</td>'

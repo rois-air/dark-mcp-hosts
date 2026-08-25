@@ -759,6 +759,56 @@ def test_expanding_a_second_row_does_not_collapse_the_first(conn):
     assert stale_toggle  # found - proves the set carries all three, not just the clicked one
 
 
+# --- RV28: the expander is a real control, with a scroll anchor --------------
+
+def test_expand_link_carries_a_fragment_anchor_to_its_own_row(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    # multi.example is index 6 (0-based) in the host-sorted, 8-row fixture.
+    assert 'id="t-row-6"' in body
+    hrefs = re.findall(r'href="\?([^"]*)"', body)
+    toggle = next(h for h in hrefs if "expand=multi.example" in h)
+    assert toggle.endswith("#t-row-6")
+
+
+def test_expand_anchor_is_present_and_unique_for_a_row_far_down_the_page(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    # stale.example sorts last (index 7) in the 8-row fixture - "far down".
+    assert body.count('id="t-row-7"') == 1
+    hrefs = re.findall(r'href="\?([^"]*)"', body)
+    toggle = next(h for h in hrefs if "expand=stale.example" in h)
+    assert toggle.endswith("#t-row-7")
+    # every row anchor on the page is unique
+    row_ids = re.findall(r'id="(t-row-\d+)"', body)
+    assert len(row_ids) == len(set(row_ids)) == 8
+
+
+def test_expander_has_an_accessible_name_and_is_not_a_bare_glyph(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    assert 'aria-label="Expand multi.example' in body
+    # a real hit area, not a bare inline glyph with no styling hook
+    assert '.exp a{' in server._STYLE
+
+
+def test_collapsing_carries_the_same_row_anchor_as_expanding(conn):
+    body = targets.render_body(conn, "expand=multi.example", now=NOW)
+    assert 'id="t-row-6"' in body
+    assert 'aria-label="Collapse multi.example' in body
+    # the collapse link for multi.example's own row still targets its row id
+    own_row_toggle = re.search(r'id="t-row-6".*?href="\?([^"]*)"', body, re.S).group(1)
+    assert own_row_toggle.endswith("#t-row-6")
+
+
+def test_expand_and_collapse_work_with_scripting_unavailable(conn):
+    # RV28 AC5: no JS is involved at all - expand/collapse is a plain link
+    # with a query string and a fragment, so it works with scripting off.
+    collapsed = targets.render_body(conn, "", now=NOW)
+    assert "<script" not in collapsed
+    expanded = targets.render_body(conn, "expand=multi.example", now=NOW)
+    assert "<script" not in expanded
+    assert expanded.count('class="sub"') == 2
+    assert 'id="t-row-6"' in expanded
+
+
 # --- D109: `expand` is a link-persisted value too, and must be validated ------
 
 def test_expand_naming_an_unknown_host_is_named_and_dropped_from_every_link(conn):
