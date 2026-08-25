@@ -232,7 +232,12 @@ _BANNED_IMPORT_MODULES = {
     "aiohttp": set(),
     "urllib.request": set(),
     "socket": set(),
-    "dns": {"s2_probe.py", "s4_takeover.py", "rdap.py", "cli.py"},
+    # util_net.py joined on the rebase onto main: bf35df7 moved resolver
+    # construction there (`make_resolver`). It is import-lane only - building a
+    # Resolver binds no socket - and the CALL lane below deliberately still
+    # withholds `dns.resolve` from it, so the shared helper can hand out a
+    # resolver without becoming a place that quietly performs lookups.
+    "dns": {"s2_probe.py", "s4_takeover.py", "rdap.py", "cli.py", "util_net.py"},
     "http.client": set(),
     "smtplib": set(),
     "telnetlib": set(),

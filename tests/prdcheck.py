@@ -25,16 +25,16 @@ import os
 import re
 
 # ponytail: the live PRD's filename is per-branch, not global. Root prd.json
-# belongs to the pipeline on main; this line names its own (see archive/README).
-# First existing candidate wins; none existing means no PRD governs this branch
-# right now, and the sweeps that read it skip rather than fail. Env override so
-# a v2 PRD can land anywhere without editing this.
+# belongs to the pipeline on main and is NOT a candidate here - the rebase
+# proved why: main's prd.json arrived, this list fell through to it, and the
+# census sweeps started asserting census copy against the PIPELINE's stories.
+# Candidates are census-owned only; none existing means no PRD governs this
+# branch right now, and the sweeps skip rather than fail.
 _REPO = os.path.join(os.path.dirname(__file__), "..")
 PRD_PATH = next(
     (c for c in (
         os.environ.get("CENSUS_PRD"),
         os.path.join(_REPO, "census-prd.json"),
-        os.path.join(_REPO, "prd.json"),
     ) if c and os.path.exists(c)),
     os.path.join(_REPO, "census-prd.json"),
 )
