@@ -49,9 +49,16 @@ DOMAIN_STATUSES = {
     "REGISTRAR_ERROR",
 }
 PLATFORM_STATUSES = {
-    "CLAIMED", "CLAIM_FAILED", "ALREADY_HELD", "PLATFORM_ERROR",
-    "MECHANISM_UNSUPPORTED", "DRY_RUN",
+    "CLAIMED", "CLAIMED_UNVERIFIED", "CLAIM_FAILED", "ALREADY_HELD",
+    "PLATFORM_ERROR", "MECHANISM_UNSUPPORTED", "DRY_RUN",
 }
+
+# A slot we captured is NEVER released. There is deliberately no delete/destroy
+# call anywhere in this module: deleting a held slot hands it straight back to
+# whoever was going to take it, which is the exact outcome this tool exists to
+# prevent. The asymmetry decides it - a junk project is clutter, a deleted real
+# hold is a re-opened vulnerability. Anything we created and did not want is
+# logged with its id for a human to remove by hand.
 ALL_STATUSES = DOMAIN_STATUSES | PLATFORM_STATUSES
 
 # One-year bounded hold (ACQUIRE.md "Renewal"): auto-renew stays off, so this
@@ -276,9 +283,6 @@ class VercelClient:
                           {"name": name, "project": project_id, "target": "production",
                            "files": files})
 
-    def delete_project(self, project_id):
-        return self._call("DELETE", f"/v9/projects/{project_id}")
-
 
 def _default_vercel_client():
     return VercelClient(httpx.Client(), token=VERCEL_TOKEN)
@@ -349,49 +353,66 @@ class RailwayClient:
             {"serviceId": service_id, "environmentId": self._environment_id})
         return data["serviceInstanceRedeploy"]
 
-    def delete_service(self, service_id):
-        return self._call(
-            "mutation($id: String!) { serviceDelete(id: $id) }", {"id": service_id})
-
 
 def _default_railway_client():
     return RailwayClient(httpx.Client(), token=RAILWAY_TOKEN,
                          project_id=RAILWAY_PROJECT_ID, environment_id=RAILWAY_ENVIRONMENT_ID)
 
 
-def _vercel_rewrite_config(slot):
-    """vercel.json: a server-side REWRITE, not a redirect, so an MCP POST
-    arrives at the sinkhole intact instead of being dropped. The slot travels
-    in the destination PATH, so the sinkhole identifies the source without
-    trusting forwarded headers."""
-    return {"rewrites": [{"source": "/(.*)",
-                          "destination": f"{ACQUIRE_SINKHOLE_URL}/vercel/{slot}/$1"}]}
+# Marks every placeholder response as ours, in BOTH modes. The live check reads
+# this header rather than a status code, so "do we hold this slot" stays a
+# question about whose deploy is answering - not about what it answers.
+HOLD_HEADER = "x-darkhosts-hold"
 
 
-def _live_check(live_client, hostname):
-    """The one step that distinguishes a real hold from a project that
-    quietly got a different alias: GET the target hostname itself and
-    confirm it actually proxies to the sinkhole.
+def _vercel_placeholder_config(slot):
+    """vercel.json for the placeholder.
 
-    ponytail: "proxies to the sinkhole" is checked as "GET returns 200" -
-    sinkhole serving is a different, not-yet-built branch (ACQUIRE.md "out of
-    scope"), so its response contract doesn't exist yet either. Tighten this
-    once it does (e.g. assert a slot-identifying body/header) instead of
-    trusting any 200.
+    With no sinkhole deployed, serve a plain 404 for every path: the slot is
+    occupied (which is the whole defensive point) and stale MCP clients fail
+    closed. Once ACQUIRE_SINKHOLE_URL is set this becomes a server-side
+    REWRITE - not a redirect, so an MCP POST arrives intact instead of being
+    dropped - with the slot in the destination PATH so the sinkhole identifies
+    the source without trusting forwarded headers.
+
+    Switching modes is config plus a redeploy, never a code change.
+    """
+    if ACQUIRE_SINKHOLE_URL:
+        return {"rewrites": [{"source": "/(.*)",
+                              "destination": f"{ACQUIRE_SINKHOLE_URL}/vercel/{slot}/$1"}],
+                "headers": [{"source": "/(.*)",
+                             "headers": [{"key": HOLD_HEADER, "value": slot}]}]}
+    return {"routes": [{"src": "/(.*)", "status": 404,
+                        "headers": {HOLD_HEADER: slot}}]}
+
+
+def _live_check(live_client, hostname, slot):
+    """Confirm the target hostname is answered by OUR placeholder.
+
+    Checked on the HOLD_HEADER, never on the status code: the no-sinkhole
+    placeholder deliberately returns 404, and a 404 is also what an unclaimed
+    slot returns - so status alone cannot tell "we hold it" from "nobody does".
+    The header can, and it keeps working unchanged when the sinkhole lands and
+    the placeholder starts proxying instead.
     """
     try:
         resp = live_client.get(f"https://{hostname}/")
     except Exception:
         return False
-    return resp.status_code == 200
+    return resp.headers.get(HOLD_HEADER) == slot
 
 
 def _claim_vercel_slot(row, vercel_client, live_client):
     """Claim procedure (ACQUIRE.md "Tenant slots"): create the project named
     for the whole target label; require the returned domains to contain the
-    EXACT target hostname; deploy the placeholder; GET the target hostname
-    and confirm it proxies to the sinkhole. Any step failing deletes the
-    project and reports CLAIM_FAILED.
+    EXACT target hostname; deploy the placeholder; GET the target hostname and
+    confirm our own placeholder answers it.
+
+    Once the exact match passes WE HOLD THE SLOT, and nothing after that point
+    can undo it - a failed deploy or an unconfirmed live check reports
+    CLAIMED_UNVERIFIED and leaves the hold standing. The project is never
+    deleted (see PLATFORM_STATUSES). CLAIM_FAILED means only one thing: we did
+    not capture the target hostname.
 
     A `custom_domain` row is the other supported mechanism - the dangling
     CUSTOM DOMAIN, `claim_custom_domain: true` in ACQUIRE.md's terms - same
@@ -413,38 +434,52 @@ def _claim_vercel_slot(row, vercel_client, live_client):
             if hostname not in domains:
                 raise VercelError(
                     f"exact match failed: {hostname!r} not in returned domains {domains}")
-        vercel_json = _vercel_rewrite_config(slot)
-        vercel_client.deploy_placeholder(project_id, slot, vercel_json)
-        if not _live_check(live_client, hostname):
-            raise VercelError("live GET did not confirm the sinkhole proxy")
-        result["status"] = "CLAIMED"
+        # From here the slot is ours. Everything below reports, never rolls back.
         result["project_id"] = project_id
         result["hostname"] = hostname
-        result["vercel_json"] = vercel_json
+        try:
+            vercel_json = _vercel_placeholder_config(slot)
+            vercel_client.deploy_placeholder(project_id, slot, vercel_json)
+            result["vercel_json"] = vercel_json
+            confirmed = _live_check(live_client, hostname, slot)
+        except Exception as exc:
+            result["status"] = "CLAIMED_UNVERIFIED"
+            result["reason"] = f"held, but placeholder deploy failed: {exc}"
+            return result
+        result["status"] = "CLAIMED" if confirmed else "CLAIMED_UNVERIFIED"
+        if not confirmed:
+            result["reason"] = "held, but the live check did not see our placeholder"
         return result
     except Exception as exc:
-        if project is not None:
-            try:
-                vercel_client.delete_project(project["id"])
-            except Exception:
-                pass
         result["status"] = "CLAIM_FAILED"
         result["reason"] = str(exc)
+        if project is not None:
+            # Created but did not capture the target: retained, never deleted,
+            # and surfaced by id so a human can remove it deliberately.
+            result["orphan_project_id"] = project.get("id")
+            result["orphan_needs_manual_cleanup"] = True
         return result
 
 
 def _railway_nginx_config(slot):
-    """nginx placeholder config (ACQUIRE.md "Placeholder"): proxy_pass to the
-    sinkhole with the slot in the destination path - same discipline as
-    Vercel's rewrite, so the sinkhole identifies the source without trusting
-    forwarded headers - plus an X-Original-Host header per this story's
-    requirement. Config only: no application code."""
+    """nginx placeholder config, same two modes as Vercel's.
+
+    No sinkhole: return 404 for every path - slot occupied, clients fail
+    closed. Sinkhole set: proxy_pass with the slot in the destination path and
+    X-Original-Host, same discipline as the Vercel rewrite. Config only, no
+    application code, and flipping modes is a variable change plus a redeploy.
+    """
+    if ACQUIRE_SINKHOLE_URL:
+        body = (f"        proxy_pass {ACQUIRE_SINKHOLE_URL}/railway/{slot}/;\n"
+                "        proxy_set_header X-Original-Host $host;\n")
+    else:
+        body = "        return 404;\n"
     return (
         "server {\n"
         "    listen 8080;\n"
         "    location / {\n"
-        f"        proxy_pass {ACQUIRE_SINKHOLE_URL}/railway/{slot}/;\n"
-        "        proxy_set_header X-Original-Host $host;\n"
+        f"        add_header {HOLD_HEADER} {slot} always;\n"
+        f"{body}"
         "    }\n"
         "}\n"
     )
@@ -455,8 +490,11 @@ def _claim_railway_slot(row, railway_client, live_client):
     (ACQUIRE.md "Claim procedure"): create the service named for the slot,
     require the generated domain to be an EXACT match for
     "<slot>.up.railway.app", deploy the nginx placeholder, GET the target
-    hostname and confirm it proxies to the sinkhole. Any step failing
-    deletes the service and reports CLAIM_FAILED."""
+    hostname and confirm our own placeholder answers it.
+
+    Same rule as Vercel: once the exact match passes the slot is ours and
+    nothing after it rolls back. A failed deploy or unconfirmed live check is
+    CLAIMED_UNVERIFIED; the service is never deleted."""
     result = dict(row)
     slot = row["slot"]
     hostname = f"{slot}.up.railway.app"
@@ -468,23 +506,28 @@ def _claim_railway_slot(row, railway_client, live_client):
         if domain != hostname:
             raise RailwayError(
                 f"exact match failed: requested {hostname!r}, got {domain!r}")
-        nginx_conf = _railway_nginx_config(slot)
-        railway_client.deploy_placeholder(service_id, nginx_conf)
-        if not _live_check(live_client, hostname):
-            raise RailwayError("live GET did not confirm the sinkhole proxy")
-        result["status"] = "CLAIMED"
+        # From here the slot is ours. Everything below reports, never rolls back.
         result["service_id"] = service_id
         result["hostname"] = hostname
-        result["nginx_conf"] = nginx_conf
+        try:
+            nginx_conf = _railway_nginx_config(slot)
+            railway_client.deploy_placeholder(service_id, nginx_conf)
+            result["nginx_conf"] = nginx_conf
+            confirmed = _live_check(live_client, hostname, slot)
+        except Exception as exc:
+            result["status"] = "CLAIMED_UNVERIFIED"
+            result["reason"] = f"held, but placeholder deploy failed: {exc}"
+            return result
+        result["status"] = "CLAIMED" if confirmed else "CLAIMED_UNVERIFIED"
+        if not confirmed:
+            result["reason"] = "held, but the live check did not see our placeholder"
         return result
     except Exception as exc:
-        if service is not None:
-            try:
-                railway_client.delete_service(service["id"])
-            except Exception:
-                pass
         result["status"] = "CLAIM_FAILED"
         result["reason"] = str(exc)
+        if service is not None:
+            result["orphan_service_id"] = service.get("id")
+            result["orphan_needs_manual_cleanup"] = True
         return result
 
 
@@ -563,6 +606,13 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_name
     result["expires_at"] = now.replace(year=now.year + HOLD_YEARS).isoformat()
     result["whois_privacy"] = "ON"
     result["auto_renew"] = "OFF"
+    # Registration IS the hold; routing is a separate, later concern. With no
+    # sinkhole deployed yet there is nothing to point at, and a name with no
+    # A record NXDOMAINs - stale clients fail closed, which is the defensive
+    # outcome anyway. Records get written on a later run once the IP exists.
+    if not ACQUIRE_SINKHOLE_IP:
+        result["dns_records_pending"] = True
+        return result
     records = _sinkhole_records(domain, observed_names)
     try:
         registrar.set_hosts(domain, records)

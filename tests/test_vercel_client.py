@@ -98,7 +98,12 @@ def test_deploy_placeholder_ships_a_single_vercel_json_file():
     assert body["files"] == [{"file": "vercel.json", "data": json.dumps(vercel_json)}]
 
 
-def test_delete_project_treats_204_as_success_with_no_body():
-    client, http = _client({
-        ("DELETE", "/v9/projects/prj_abc123"): (204, None)})
-    assert client.delete_project("prj_abc123") == {}
+def test_the_client_has_no_release_capability_at_all():
+    """A slot we captured is never released, so the call that could release it
+    does not exist. Enforced here rather than by discipline: re-adding
+    delete_project() means deleting this test, which is a decision someone
+    makes on purpose instead of a line that slips through review."""
+    assert not hasattr(acquire.VercelClient, "delete_project")
+    assert not [a for a in dir(acquire.VercelClient)
+                if not a.startswith("_")
+                and any(b in a for b in ("delete", "destroy", "remove"))]

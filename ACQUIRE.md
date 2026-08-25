@@ -79,7 +79,10 @@ item. **Never a silent skip.**
    pipeline's existing `--dry-run` convention and is the pre-flight for every
    real pass.
 6. On purchase, write DNS: an A record for the apex **and one per observed name
-   under it**, all pointing at `ACQUIRE_SINKHOLE_IP`. Observed names come from
+   under it**, all pointing at `ACQUIRE_SINKHOLE_IP`. With no sinkhole IP set
+   the purchase still happens — registration IS the hold — and the row records
+   `dns_records_pending`; a name with no A record NXDOMAINs, so clients fail
+   closed either way. Observed names come from
    `watch.watched_names()` filtered by suffix — every MCP-suspect name the
    census ever saw under that apex, not just the latest run's. Owning the apex
    already denies an attacker every other name, so the record set only decides
@@ -138,18 +141,38 @@ label as a project name** and lets the platform decide.
    Vercel will happily hand you `<label>-<yourteam>.vercel.app` instead — a
    success response that captured nothing.
 3. Deploy the placeholder.
-4. GET the target hostname and confirm it proxies to the sinkhole.
-5. Any step failing deletes the project and logs `CLAIM_FAILED`.
+4. GET the target hostname and confirm **our own placeholder** answers it,
+   checked on an `x-darkhosts-hold` header rather than a status code — the
+   no-sinkhole placeholder returns 404 on purpose, and so does an unclaimed
+   slot, so status alone cannot tell the two apart.
 
-Only step 4 distinguishes a real hold from a project that quietly got a
-different alias.
+**Nothing is ever deleted.** Once step 2 passes the slot is ours, and no later
+failure releases it: a failed deploy or an unconfirmed live check reports
+`CLAIMED_UNVERIFIED` and the hold stands. Deleting there would hand the slot
+straight back to whoever was going to take it — the asymmetry decides it, since
+a junk project is clutter and a released hold is a re-opened vulnerability.
+There is deliberately no delete/destroy call anywhere in the module, and a test
+asserts the clients have no such capability.
+
+`CLAIM_FAILED` means one thing only: we did not capture the target hostname.
+Anything created along the way is retained and surfaced by id
+(`orphan_needs_manual_cleanup`) for a human to remove deliberately.
 
 ### Placeholder
 
-Server-side proxy, so requests arrive intact rather than as a redirect an MCP
-`POST` would drop. Two declarative artifacts, no application code:
+Two modes, switched by whether `ACQUIRE_SINKHOLE_URL` is set. Flipping between
+them is config plus a redeploy, never a code change.
 
-- **Vercel** — `vercel.json`:
+**No sinkhole yet (current state)** — serve a plain **404 for every path**. The
+slot is occupied, which is the whole defensive point, and stale MCP clients fail
+closed. Both placeholders still set `x-darkhosts-hold: <slot>` so the live check
+can recognise our own deploy.
+
+**Once the sinkhole is deployed** — server-side proxy, so requests arrive intact
+rather than as a redirect an MCP `POST` would drop. Two declarative artifacts, no
+application code:
+
+- **Vercel** — `vercel.json` rewrite:
   `{"source": "/(.*)", "destination": "https://<sinkhole>/vercel/<slot>/$1"}`
 - **Railway** — `nginx` image, `proxy_pass` to the sinkhole with
   `X-Original-Host`.
@@ -163,8 +186,10 @@ transfer and edge requests. The domains lane has no equivalent cost.
 
 ### Statuses
 
-`CLAIMED` · `CLAIM_FAILED` · `ALREADY_HELD` · `PLATFORM_ERROR` ·
-`MECHANISM_UNSUPPORTED` (e.g. a Railway custom-domain row)
+`CLAIMED` · `CLAIMED_UNVERIFIED` (held, placeholder unconfirmed — the expected
+state until the sinkhole exists) · `CLAIM_FAILED` (did not capture the target) ·
+`ALREADY_HELD` · `PLATFORM_ERROR` · `MECHANISM_UNSUPPORTED` (e.g. a Railway
+custom-domain row)
 
 ### Evidence feedback
 

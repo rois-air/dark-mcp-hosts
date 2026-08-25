@@ -38,7 +38,6 @@ class FakeVercelClient:
         self.created = []
         self.attached = []
         self.deployed = []
-        self.deleted = []
 
     def create_project(self, name):
         if "create_project" in self.errors:
@@ -61,22 +60,24 @@ class FakeVercelClient:
             raise self.errors["deploy_placeholder"]
         self.deployed.append((project_id, name, vercel_json))
 
-    def delete_project(self, project_id):
-        self.deleted.append(project_id)
-
 
 class FakeLiveClient:
-    """hostname -> whatever status_code confirms (or fails to confirm) the
-    sinkhole proxy. A hostname absent from `ok_hosts` reads as a 404."""
+    """hostname -> whether OUR placeholder answers it. Confirmation is the
+    HOLD_HEADER, never the status code: the no-sinkhole placeholder returns
+    404 on purpose, and so does an unclaimed slot.
 
-    def __init__(self, ok_hosts=()):
-        self.ok_hosts = set(ok_hosts)
+    `slots` maps hostname -> slot value echoed in the header; a hostname
+    absent from it answers with no header at all."""
+
+    def __init__(self, slots=None):
+        self.slots = dict(slots or {})
         self.requested = []
 
     def get(self, url):
         self.requested.append(url)
         host = url.split("://", 1)[1].split("/", 1)[0]
-        return type("R", (), {"status_code": 200 if host in self.ok_hosts else 404})()
+        headers = ({acquire.HOLD_HEADER: self.slots[host]} if host in self.slots else {})
+        return type("R", (), {"status_code": 404, "headers": headers})()
 
 
 def _run(tmp_path, monkeypatch, approvals_rows, vercel_client, live_client,
@@ -91,14 +92,19 @@ def _run(tmp_path, monkeypatch, approvals_rows, vercel_client, live_client,
 
 # ---- claim procedure ---------------------------------------------------
 
-def test_a_different_alias_deletes_the_project_and_logs_claim_failed(tmp_path, monkeypatch):
+def test_a_different_alias_logs_claim_failed_and_retains_the_project(tmp_path, monkeypatch):
     """Vercel's create can succeed while capturing nothing - a project named
-    <label> may be handed <label>-<yourteam>.vercel.app instead."""
+    <label> may be handed <label>-<yourteam>.vercel.app instead. That is the
+    ONLY meaning of CLAIM_FAILED: we did not capture the target hostname.
+
+    The project is still not deleted. Nothing in this module can release a
+    resource, so an unwanted one is surfaced by id for a human instead."""
     vercel = FakeVercelClient(domains_by_project={"prj_foo-bar": ["foo-bar-otherteam.vercel.app"]})
     live = FakeLiveClient()
     rows = _run(tmp_path, monkeypatch, [{"platform": "vercel", "slot": "foo-bar"}], vercel, live)
     assert rows[0]["status"] == "CLAIM_FAILED"
-    assert vercel.deleted == ["prj_foo-bar"]
+    assert rows[0]["orphan_project_id"] == "prj_foo-bar"
+    assert rows[0]["orphan_needs_manual_cleanup"] is True
     assert vercel.deployed == []          # never got as far as deploying
     assert live.requested == []           # or checking liveness
 
@@ -106,21 +112,37 @@ def test_a_different_alias_deletes_the_project_and_logs_claim_failed(tmp_path, m
 def test_exact_match_then_successful_live_check_logs_claimed(tmp_path, monkeypatch):
     monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_URL", "https://sink.example")
     vercel = FakeVercelClient(domains_by_project={"prj_foo-bar": ["foo-bar.vercel.app"]})
-    live = FakeLiveClient(ok_hosts={"foo-bar.vercel.app"})
+    live = FakeLiveClient(slots={"foo-bar.vercel.app": "foo-bar"})
     rows = _run(tmp_path, monkeypatch, [{"platform": "vercel", "slot": "foo-bar"}], vercel, live)
     assert rows[0]["status"] == "CLAIMED"
     assert rows[0]["hostname"] == "foo-bar.vercel.app"
-    assert vercel.deleted == []
     assert live.requested == ["https://foo-bar.vercel.app/"]
 
 
-def test_successful_create_but_failed_live_check_still_deletes_and_fails(tmp_path, monkeypatch):
+def test_captured_but_unconfirmed_keeps_the_hold_as_claimed_unverified(tmp_path, monkeypatch):
+    """The exact match passed, so THE SLOT IS OURS. An unconfirmed live check
+    after that point is a reporting problem, never a reason to release it -
+    deleting here would hand the slot straight back to whoever was going to
+    take it. Expected state until the sinkhole is deployed."""
     vercel = FakeVercelClient(domains_by_project={"prj_foo-bar": ["foo-bar.vercel.app"]})
-    live = FakeLiveClient(ok_hosts=())  # nothing confirms
+    live = FakeLiveClient()  # nothing confirms
     rows = _run(tmp_path, monkeypatch, [{"platform": "vercel", "slot": "foo-bar"}], vercel, live)
-    assert rows[0]["status"] == "CLAIM_FAILED"
-    assert vercel.deleted == ["prj_foo-bar"]
+    assert rows[0]["status"] == "CLAIMED_UNVERIFIED"
+    assert rows[0]["project_id"] == "prj_foo-bar"
+    assert rows[0]["hostname"] == "foo-bar.vercel.app"
+    assert "orphan_project_id" not in rows[0]
     assert vercel.deployed, "the placeholder was deployed before the live check ran"
+
+
+def test_a_failed_placeholder_deploy_also_keeps_the_hold(tmp_path, monkeypatch):
+    vercel = FakeVercelClient(
+        domains_by_project={"prj_foo-bar": ["foo-bar.vercel.app"]},
+        errors={"deploy_placeholder": RuntimeError("deploy blew up")})
+    live = FakeLiveClient()
+    rows = _run(tmp_path, monkeypatch, [{"platform": "vercel", "slot": "foo-bar"}], vercel, live)
+    assert rows[0]["status"] == "CLAIMED_UNVERIFIED"
+    assert rows[0]["project_id"] == "prj_foo-bar"
+    assert live.requested == []
 
 
 def test_custom_domain_claim_attaches_instead_of_checking_domains(tmp_path, monkeypatch):
@@ -128,7 +150,7 @@ def test_custom_domain_claim_attaches_instead_of_checking_domains(tmp_path, monk
     hostname is the approved dangling custom domain, not <slot>.vercel.app,
     and there's no alias ambiguity to check."""
     vercel = FakeVercelClient()
-    live = FakeLiveClient(ok_hosts={"dangling.example.com"})
+    live = FakeLiveClient(slots={"dangling.example.com": "foo-bar"})
     rows = _run(tmp_path, monkeypatch,
                [{"platform": "vercel", "slot": "foo-bar", "custom_domain": "dangling.example.com"}],
                vercel, live)
@@ -140,15 +162,33 @@ def test_custom_domain_claim_attaches_instead_of_checking_domains(tmp_path, monk
 
 # ---- the placeholder ----------------------------------------------------
 
-def test_the_generated_vercel_json_rewrites_to_the_sinkhole_with_the_slot_in_the_path(
-        tmp_path, monkeypatch):
+def test_with_no_sinkhole_the_placeholder_serves_404_for_every_path(tmp_path, monkeypatch):
+    """The sinkhole is not deployed yet. Hold the slot anyway and fail stale
+    clients closed - a 404 for everything - while still marking the response
+    as ours so the live check can recognise it."""
+    monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_URL", None)
+    vercel = FakeVercelClient(domains_by_project={"prj_foo-bar": ["foo-bar.vercel.app"]})
+    live = FakeLiveClient(slots={"foo-bar.vercel.app": "foo-bar"})
+    rows = _run(tmp_path, monkeypatch, [{"platform": "vercel", "slot": "foo-bar"}], vercel, live)
+    assert rows[0]["status"] == "CLAIMED"
+    _, _, vercel_json = vercel.deployed[0]
+    assert vercel_json == {"routes": [{"src": "/(.*)", "status": 404,
+                                       "headers": {acquire.HOLD_HEADER: "foo-bar"}}]}
+    assert "rewrites" not in vercel_json
+
+
+def test_once_the_sinkhole_url_is_set_the_placeholder_rewrites_to_it(tmp_path, monkeypatch):
+    """Switching the placeholder from 404 to proxy is config plus a redeploy,
+    never a code change."""
     monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_URL", "https://sink.example")
     vercel = FakeVercelClient(domains_by_project={"prj_foo-bar": ["foo-bar.vercel.app"]})
-    live = FakeLiveClient(ok_hosts={"foo-bar.vercel.app"})
+    live = FakeLiveClient(slots={"foo-bar.vercel.app": "foo-bar"})
     _run(tmp_path, monkeypatch, [{"platform": "vercel", "slot": "foo-bar"}], vercel, live)
     _, _, vercel_json = vercel.deployed[0]
-    assert vercel_json == {"rewrites": [{"source": "/(.*)",
-                                        "destination": "https://sink.example/vercel/foo-bar/$1"}]}
+    assert vercel_json["rewrites"] == [
+        {"source": "/(.*)", "destination": "https://sink.example/vercel/foo-bar/$1"}]
+    assert vercel_json["headers"][0]["headers"] == [
+        {"key": acquire.HOLD_HEADER, "value": "foo-bar"}]
 
 
 # ---- rate limiting --------------------------------------------------------
@@ -157,7 +197,7 @@ def test_the_rate_limiter_paces_successive_creates_on_an_injected_clock(tmp_path
     monkeypatch.setattr(acquire, "ACQUIRE_PLATFORM_CLAIM_RATE", 2.0)  # min interval 0.5s
     vercel = FakeVercelClient(domains_by_project={
         f"prj_{s}": [f"{s}.vercel.app"] for s in ("one", "two", "three")})
-    live = FakeLiveClient(ok_hosts={"one.vercel.app", "two.vercel.app", "three.vercel.app"})
+    live = FakeLiveClient(slots={f"{s}.vercel.app": s for s in ("one", "two", "three")})
     clock = {"t": 0.0}
     slept = []
 
@@ -182,7 +222,7 @@ def test_dry_run_creates_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     approvals = _write_approvals(tmp_path, [{"platform": "vercel", "slot": "foo-bar"}])
     vercel = FakeVercelClient(domains_by_project={"prj_foo-bar": ["foo-bar.vercel.app"]})
-    live = FakeLiveClient(ok_hosts={"foo-bar.vercel.app"})
+    live = FakeLiveClient(slots={"foo-bar.vercel.app": "foo-bar"})
     out_path = acquire.main(approvals, dry_run=True, registrar_client=FakeRegistrar(),
                             vercel_client=vercel, live_client=live)
     written = json.load(open(out_path))

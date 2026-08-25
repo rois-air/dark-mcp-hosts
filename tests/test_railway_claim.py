@@ -37,7 +37,6 @@ class FakeRailwayClient:
         self.errors = errors or {}
         self.created = []
         self.deployed = []
-        self.deleted = []
 
     def create_service(self, name):
         if "create_service" in self.errors:
@@ -55,22 +54,20 @@ class FakeRailwayClient:
             raise self.errors["deploy_placeholder"]
         self.deployed.append((service_id, nginx_conf))
 
-    def delete_service(self, service_id):
-        self.deleted.append(service_id)
-
 
 class FakeLiveClient:
-    """hostname -> whatever status_code confirms (or fails to confirm) the
-    sinkhole proxy. A hostname absent from `ok_hosts` reads as a 404."""
+    """Confirmation is the HOLD_HEADER, never a status code - the no-sinkhole
+    placeholder returns 404 on purpose, and so does an unclaimed slot."""
 
-    def __init__(self, ok_hosts=()):
-        self.ok_hosts = set(ok_hosts)
+    def __init__(self, slots=None):
+        self.slots = dict(slots or {})
         self.requested = []
 
     def get(self, url):
         self.requested.append(url)
         host = url.split("://", 1)[1].split("/", 1)[0]
-        return type("R", (), {"status_code": 200 if host in self.ok_hosts else 404})()
+        headers = ({acquire.HOLD_HEADER: self.slots[host]} if host in self.slots else {})
+        return type("R", (), {"status_code": 404, "headers": headers})()
 
 
 def _run(tmp_path, monkeypatch, approvals_rows, railway_client, live_client,
@@ -85,15 +82,18 @@ def _run(tmp_path, monkeypatch, approvals_rows, railway_client, live_client,
 
 # ---- claim procedure ---------------------------------------------------
 
-def test_a_different_domain_deletes_the_service_and_logs_claim_failed(tmp_path, monkeypatch):
+def test_a_different_domain_logs_claim_failed_and_retains_the_service(tmp_path, monkeypatch):
     """Railway's generated domain is not guaranteed to match the requested
-    service name - a create can succeed while capturing nothing."""
+    service name - a create can succeed while capturing nothing. That is the
+    only meaning of CLAIM_FAILED, and even then the service is retained:
+    nothing in this module can release a resource."""
     railway = FakeRailwayClient(domain_by_service={"svc_foo-bar": "foo-bar-2.up.railway.app"})
     live = FakeLiveClient()
     rows = _run(tmp_path, monkeypatch, [{"platform": "railway", "slot": "foo-bar"}],
                railway, live)
     assert rows[0]["status"] == "CLAIM_FAILED"
-    assert railway.deleted == ["svc_foo-bar"]
+    assert rows[0]["orphan_service_id"] == "svc_foo-bar"
+    assert rows[0]["orphan_needs_manual_cleanup"] is True
     assert railway.deployed == []         # never got as far as deploying
     assert live.requested == []           # or checking liveness
 
@@ -101,23 +101,40 @@ def test_a_different_domain_deletes_the_service_and_logs_claim_failed(tmp_path, 
 def test_exact_match_then_successful_live_check_logs_claimed(tmp_path, monkeypatch):
     monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_URL", "https://sink.example")
     railway = FakeRailwayClient(domain_by_service={"svc_foo-bar": "foo-bar.up.railway.app"})
-    live = FakeLiveClient(ok_hosts={"foo-bar.up.railway.app"})
+    live = FakeLiveClient(slots={"foo-bar.up.railway.app": "foo-bar"})
     rows = _run(tmp_path, monkeypatch, [{"platform": "railway", "slot": "foo-bar"}],
                railway, live)
     assert rows[0]["status"] == "CLAIMED"
     assert rows[0]["hostname"] == "foo-bar.up.railway.app"
-    assert railway.deleted == []
     assert live.requested == ["https://foo-bar.up.railway.app/"]
 
 
-def test_successful_create_but_failed_live_check_still_deletes_and_fails(tmp_path, monkeypatch):
+def test_captured_but_unconfirmed_keeps_the_hold_as_claimed_unverified(tmp_path, monkeypatch):
+    """The exact match passed, so the slot is OURS. Releasing it because a
+    later check was inconclusive would hand it back to whoever was going to
+    take it. Expected state until the sinkhole is deployed."""
     railway = FakeRailwayClient(domain_by_service={"svc_foo-bar": "foo-bar.up.railway.app"})
-    live = FakeLiveClient(ok_hosts=())  # nothing confirms
+    live = FakeLiveClient()  # nothing confirms
     rows = _run(tmp_path, monkeypatch, [{"platform": "railway", "slot": "foo-bar"}],
                railway, live)
-    assert rows[0]["status"] == "CLAIM_FAILED"
-    assert railway.deleted == ["svc_foo-bar"]
+    assert rows[0]["status"] == "CLAIMED_UNVERIFIED"
+    assert rows[0]["service_id"] == "svc_foo-bar"
+    assert "orphan_service_id" not in rows[0]
     assert railway.deployed, "the placeholder was deployed before the live check ran"
+
+
+def test_with_no_sinkhole_the_nginx_placeholder_returns_404_for_every_path(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_URL", None)
+    railway = FakeRailwayClient(domain_by_service={"svc_foo-bar": "foo-bar.up.railway.app"})
+    live = FakeLiveClient(slots={"foo-bar.up.railway.app": "foo-bar"})
+    rows = _run(tmp_path, monkeypatch, [{"platform": "railway", "slot": "foo-bar"}],
+               railway, live)
+    assert rows[0]["status"] == "CLAIMED"
+    conf = railway.deployed[0][1]
+    assert "return 404;" in conf
+    assert "proxy_pass" not in conf
+    assert f"add_header {acquire.HOLD_HEADER} foo-bar always;" in conf
 
 
 # ---- custom domains: documented dead end -------------------------------
@@ -127,7 +144,7 @@ def test_railway_custom_domain_row_logs_mechanism_unsupported_no_claim_attempted
     """claim_custom_domain: false in platforms.json - Railway demands a TXT
     record before routing, so this mechanism is never attempted."""
     railway = FakeRailwayClient(domain_by_service={"svc_foo-bar": "foo-bar.up.railway.app"})
-    live = FakeLiveClient(ok_hosts={"foo-bar.up.railway.app"})
+    live = FakeLiveClient(slots={"foo-bar.up.railway.app": "foo-bar"})
     rows = _run(tmp_path, monkeypatch,
                [{"platform": "railway", "slot": "foo-bar",
                  "custom_domain": "dangling.example.com"}],
@@ -143,7 +160,7 @@ def test_the_generated_nginx_config_proxies_to_the_sinkhole_and_sets_original_ho
         tmp_path, monkeypatch):
     monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_URL", "https://sink.example")
     railway = FakeRailwayClient(domain_by_service={"svc_foo-bar": "foo-bar.up.railway.app"})
-    live = FakeLiveClient(ok_hosts={"foo-bar.up.railway.app"})
+    live = FakeLiveClient(slots={"foo-bar.up.railway.app": "foo-bar"})
     _run(tmp_path, monkeypatch, [{"platform": "railway", "slot": "foo-bar"}], railway, live)
     _, nginx_conf = railway.deployed[0]
     assert "proxy_pass https://sink.example/railway/foo-bar/;" in nginx_conf
@@ -156,8 +173,7 @@ def test_the_rate_limiter_paces_successive_creates_on_an_injected_clock(tmp_path
     monkeypatch.setattr(acquire, "ACQUIRE_PLATFORM_CLAIM_RATE", 2.0)  # min interval 0.5s
     railway = FakeRailwayClient(domain_by_service={
         f"svc_{s}": f"{s}.up.railway.app" for s in ("one", "two", "three")})
-    live = FakeLiveClient(ok_hosts={"one.up.railway.app", "two.up.railway.app",
-                                    "three.up.railway.app"})
+    live = FakeLiveClient(slots={"one.up.railway.app": "one", "two.up.railway.app": "two", "three.up.railway.app": "three"})
     clock = {"t": 0.0}
     slept = []
 
@@ -182,7 +198,7 @@ def test_dry_run_creates_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     approvals = _write_approvals(tmp_path, [{"platform": "railway", "slot": "foo-bar"}])
     railway = FakeRailwayClient(domain_by_service={"svc_foo-bar": "foo-bar.up.railway.app"})
-    live = FakeLiveClient(ok_hosts={"foo-bar.up.railway.app"})
+    live = FakeLiveClient(slots={"foo-bar.up.railway.app": "foo-bar"})
     out_path = acquire.main(approvals, dry_run=True, registrar_client=FakeRegistrar(),
                             railway_client=railway, live_client=live)
     written = json.load(open(out_path))

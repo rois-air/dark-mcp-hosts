@@ -94,7 +94,12 @@ def test_deploy_placeholder_upserts_the_config_then_redeploys():
     assert redeploy_vars["serviceId"] == "svc_abc123"
 
 
-def test_delete_service_posts_the_id():
-    client, http = _client({"serviceDelete": "delete_service_ok.json"})
-    client.delete_service("svc_abc123")
-    assert http.calls[0][2]["variables"] == {"id": "svc_abc123"}
+def test_the_client_has_no_release_capability_at_all():
+    """A slot we captured is never released, so the call that could release it
+    does not exist. Enforced here rather than by discipline: re-adding
+    delete_service() means deleting this test, which is a decision someone
+    makes on purpose instead of a line that slips through review."""
+    assert not hasattr(acquire.RailwayClient, "delete_service")
+    assert not [a for a in dir(acquire.RailwayClient)
+                if not a.startswith("_")
+                and any(b in a for b in ("delete", "destroy", "remove"))]
