@@ -1,6 +1,13 @@
 """R02: read one target's whole pipeline history out of a run directory,
-read-only, without loading 02_captures.jsonl (128-229MB in the loaded arms)
-into memory.
+read-only.
+
+RV27: 02_captures.jsonl (128-229MB in the loaded arms) is no longer scanned
+fresh per call - a bulk caller asking about every target in a run (the
+claimable-endpoints page) re-parsing the whole file once per target is
+exactly the O(rows x filesize) blow-up that made `/claimable` never return.
+It is now parsed once per (path, mtime_ns, size) identity into a
+target_id-keyed index, reused for every other target in the same run
+directory - see test_a_second_target_in_the_same_run_reuses_the_index below.
 
 Fully offline: every fixture run directory is built under tmp_path in the
 test itself, never read from a live snapshot.
@@ -78,9 +85,9 @@ def test_read_captures_returns_only_the_requested_target_in_file_order(tmp_path)
     assert got[1]["body_snippet"] == "second"
 
 
-# --- AC2: json.loads is never called for a non-matching line ----------------
+# --- RV27: the file is parsed once per run directory, not once per target ---
 
-def test_read_captures_never_parses_json_for_a_non_matching_line(tmp_path, monkeypatch):
+def test_a_second_target_in_the_same_run_reuses_the_index(tmp_path, monkeypatch):
     rows = [
         _capture_row("other.example:443", "/mcp"),
         _capture_row(_TARGET, "/mcp"),
@@ -99,10 +106,15 @@ def test_read_captures_never_parses_json_for_a_non_matching_line(tmp_path, monke
 
     monkeypatch.setattr(pr.json, "loads", counting_loads)
 
-    got = pr.read_captures(run_dir, _TARGET)
+    first = pr.read_captures(run_dir, _TARGET)
+    assert len(first) == 2
+    assert len(calls) == len(rows), "the first call for this run directory parses every line once"
 
-    assert len(got) == 2
-    assert len(calls) == 2, "json.loads must run only for the matching lines, not every line"
+    calls.clear()
+    second = pr.read_captures(run_dir, "another.example:443")
+
+    assert len(second) == 1
+    assert calls == [], "a second target in the SAME run directory must not re-parse the file"
 
 
 # --- AC3: read-only - no file touched, no new path created -----------------

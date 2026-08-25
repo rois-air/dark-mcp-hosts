@@ -11,17 +11,27 @@ Read-only, always: every file here is opened for reading only, nothing is
 created, truncated or moved, and no index/cache file is ever placed beside
 the data - a frozen snapshot is chmod a-w and SHA256SUMS must keep verifying.
 
-02_captures.jsonl is 128-229MB in the loaded arms, so it is scanned line by
-line, and a line is only ever json.loads'd once a cheap substring check
-shows the requested target_id could be on it - the file is never held whole
-in memory, and JSON is never parsed for a line that cannot match.
+02_captures.jsonl is 128-229MB in the loaded arms. A single ad hoc lookup
+(the review panel, one target at a time) still pays for that with one linear
+scan and no full-file index, because a page that only ever asks about one
+target has no use for the other 999,999 rows' worth of parsed structure.
 
-R19: a run's candidates.json (10-17MB in the loaded arms) is looked up once
-per target by the review queue, so it is cached in-process per run
-directory rather than re-parsed on every `read_candidate` call. The cache
-key folds in the file's own (mtime_ns, size), so a re-run of the pipeline
-that rewrites the file is picked up on the next call rather than served
-stale - no cache file is ever written beside the data.
+R19/RV27: a page that asks about EVERY target in a run - first R19's review
+queue (`read_candidate`), now RV27's claimable-endpoints page, which walks
+every verdict row and re-opens 01/02/03 for each one - cannot afford that
+per-call linear scan repeated once per row: re-scanning a 130-229MB file once
+per one of several thousand rows is exactly the O(rows x filesize) blow-up
+that made `/claimable` never return (RV27). So every `read_*` function below
+is backed by a per-run-directory INDEX (target_id -> its own rows), built by
+one linear pass the first time any target in that file is asked for and
+reused for every other target afterwards - in memory, in-process, never
+written beside the data. The cache key folds in the file's own
+`(mtime_ns, size)`, exactly like R19's `_candidates_index`, so a re-run of
+the pipeline that rewrites the file is picked up on the next call rather
+than served stale. A run directory touched only for one target still pays
+for the whole file's parse cost up front (worse than the old grep-first scan
+for that one call), which is the trade RV27 accepts: bounded per RUN
+directory, not per ROW, is what makes a bulk page bounded at all.
 
 Two "we don't know" sentinels, never collapsed into a real answer:
 - A whole missing file (05_llm.json most commonly, since neither loaded arm
@@ -73,6 +83,29 @@ CANDIDATES_REL_PATHS = (
 )
 
 
+_JSON_ARRAY_CACHE = {}  # path -> ((mtime_ns, size), {target_id: [rows, file order]})
+
+
+def _json_array_index(path):
+    """RV27: a JSON-array stage file (01/03/04/05), parsed once per
+    (path, mtime_ns, size) identity into a target_id-keyed index, exactly
+    R19's `_candidates_index` pattern - a bulk page that asks about every
+    target in the file pays for one parse of it, not one parse per target
+    asked about."""
+    stat = os.stat(path)
+    identity = (stat.st_mtime_ns, stat.st_size)
+    cached = _JSON_ARRAY_CACHE.get(path)
+    if cached is not None and cached[0] == identity:
+        return cached[1]
+    with open(path) as f:
+        rows = json.load(f)
+    index = {}
+    for row in rows:
+        index.setdefault(row.get("target_id"), []).append(row)
+    _JSON_ARRAY_CACHE[path] = (identity, index)
+    return index
+
+
 def _load_row_list(run_dir, filename, target_id):
     """UNKNOWN if `filename` doesn't exist; else the first row whose
     target_id matches, or None if the file exists but has no such row - a
@@ -81,12 +114,8 @@ def _load_row_list(run_dir, filename, target_id):
     path = os.path.join(run_dir, filename)
     if not os.path.exists(path):
         return UNKNOWN
-    with open(path) as f:
-        rows = json.load(f)
-    for row in rows:
-        if row.get("target_id") == target_id:
-            return row
-    return None
+    matches = _json_array_index(path).get(target_id)
+    return matches[0] if matches else None
 
 
 def read_seed(run_dir, target_id):
@@ -108,13 +137,47 @@ def read_verdicts(run_dir, target_id):
     path = os.path.join(run_dir, VERDICTS_FILE)
     if not os.path.exists(path):
         return UNKNOWN
-    with open(path) as f:
-        rows = json.load(f)
-    return [row for row in rows if row.get("target_id") == target_id]
+    return list(_json_array_index(path).get(target_id, []))
 
 
 def read_llm(run_dir, target_id):
     return _load_row_list(run_dir, LLM_FILE, target_id)
+
+
+_CAPTURES_CACHE = {}  # path -> ((mtime_ns, size), {target_id: [rows, file order]})
+
+
+def _captures_index(path):
+    """RV27: 02_captures.jsonl parsed by one linear pass per
+    (path, mtime_ns, size) identity into a target_id-keyed index, `method`
+    already split into `http_method`/`probe_mode` - the same one-parse-per-
+    file-identity trade `_json_array_index` makes for the JSON-array stages,
+    applied to the JSONL one. A single-target caller (the review panel)
+    still pays for the whole file's parse on its first touch of a given run
+    directory; a bulk caller (claimable.py, walking every verdict row) pays
+    it exactly once instead of once per row - see the module docstring."""
+    stat = os.stat(path)
+    identity = (stat.st_mtime_ns, stat.st_size)
+    cached = _CAPTURES_CACHE.get(path)
+    if cached is not None and cached[0] == identity:
+        return cached[1]
+    index = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if "method" in row:
+                row = dict(row)
+                value = row.pop("method")
+                if value in _HTTP_VERBS:
+                    row["http_method"] = value
+                elif value == _LADDER_MODE_VALUE:
+                    row["probe_mode"] = value
+            index.setdefault(row.get("target_id"), []).append(row)
+    _CAPTURES_CACHE[path] = (identity, index)
+    return index
 
 
 def read_captures(run_dir, target_id):
@@ -125,23 +188,7 @@ def read_captures(run_dir, target_id):
     path = os.path.join(run_dir, CAPTURES_FILE)
     if not os.path.exists(path):
         return UNKNOWN
-    rows = []
-    with open(path) as f:
-        for line in f:
-            if target_id not in line:
-                continue
-            row = json.loads(line)
-            if row.get("target_id") != target_id:
-                continue
-            if "method" in row:
-                row = dict(row)
-                value = row.pop("method")
-                if value in _HTTP_VERBS:
-                    row["http_method"] = value
-                elif value == _LADDER_MODE_VALUE:
-                    row["probe_mode"] = value
-            rows.append(row)
-    return rows
+    return list(_captures_index(path).get(target_id, []))
 
 
 def _candidates_path(run_dir):

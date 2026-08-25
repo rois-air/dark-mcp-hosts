@@ -288,18 +288,37 @@ def _ladder_table_html(ladder, label_map):
     return f'<table><thead><tr><th class="n">Rows</th><th>Tier</th><th>What puts a row here</th></tr></thead><tbody>{rows}</tbody></table>'
 
 
+# RV27: each rendered `<details>` costs a real, if now-indexed, per-target
+# evidence read plus non-trivial HTML string building - on the real 8,627-row
+# union this still means one page carrying tens of megabytes of markup, a
+# figure that only grows as the pipeline adds runs. So the number of rows any
+# one tier renders in full is bounded; the tier's own COUNT (the heading, the
+# ladder table, the legend) is never affected - only which rows get their
+# five-stage evidence trail rendered is capped, and the page says so when it
+# is (AC3: bounding the render must never look like the whole population).
+MAX_DETAIL_ROWS_PER_TIER = 100
+
+
 def _mechanism_section_html(tier, count, rows_for_tier, history_by_host):
     # RV26: each row is a native <details> - expanding it reads its own
     # five-stage evidence trail (render_target's own pipeline files, plus
     # the cross-run table), with no scripting and no server round-trip.
+    shown = rows_for_tier[:MAX_DETAIL_ROWS_PER_TIER]
     rows_html = (
-        "".join(_row_details_html(r, history_by_host) for r in rows_for_tier)
-        if rows_for_tier else '<p class="gloss">No rows in this tier in the runs currently loaded.</p>'
+        "".join(_row_details_html(r, history_by_host) for r in shown)
+        if shown else '<p class="gloss">No rows in this tier in the runs currently loaded.</p>'
+    )
+    bound_html = (
+        f'<p class="caveat">Showing the first {len(shown):,} of {len(rows_for_tier):,} rows in '
+        "this tier, in full - bounded to keep the page a reasonable size; the count in this "
+        "section's own heading and every ladder above is exact for all of them.</p>"
+        if len(rows_for_tier) > len(shown) else ""
     )
     return (
         f'<div class="card"><h3>{_e(_TIER_LABEL[tier])} &mdash; {count:,} row{"s" if count != 1 else ""}</h3>'
         f'<p class="means">{_e(claim_axes.CLAIM_TIER_PROSE[tier])}</p>'
         f'<div class="caveat">{_e(_CLAIM_MECHANISM_CAVEAT[tier])}</div>'
+        f'{bound_html}'
         f'{rows_html}'
         '</div>'
     )
