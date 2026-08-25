@@ -557,3 +557,28 @@ def test_but_an_unregistered_domain_needs_no_platform_to_confirm_it():
     high = {"grade": "HIGH", "via": "rdap", "reason": None}
     assert is_claim({"served": "NOTHING", "claimable": high}) is True
     assert s4_takeover._rdap_route("UNREGISTERED") == ("HIGH", None)
+
+
+def test_no_predicate_compares_a_graded_mechanism_to_a_boolean():
+    """The bug species this file has now seen four times, caught statically.
+
+    The mechanisms were tri-state booleans and became graded strings. Every
+    predicate still written `mech(...) is True` / `is False` silently became a
+    CONSTANT - `is not True` holds for every string, `is True` for none - and
+    none of them failed loudly. Three went inert together in one commit:
+    `mech_live` (stopped spending a GET it should spend), the clean-negative
+    branch (stopped firing), and the mechanism-confirmed branch (no row could
+    reach that reason again). A fourth, `_settled_negative`, went with them.
+
+    `is`-comparison against a graded value is always a mistake now, so forbid
+    the shape rather than trusting the next reader to notice.
+    """
+    # Comments are stripped: two of them quote the retired shape on purpose,
+    # as the record of what went wrong. It is the CODE that must not carry it.
+    code = "\n".join(line.split("#", 1)[0]
+                     for line in inspect.getsource(s4_takeover).splitlines())
+    bad = re.findall(r'mech\([^)]*\)\s+is\s+(?:not\s+)?(?:True|False|None)', code)
+    assert not bad, bad
+    # ...and the positive test is one named helper, not an inline comparison
+    # repeated at three sites that can drift apart: the def plus 3 call sites.
+    assert code.count("_possible(mech,") == 4

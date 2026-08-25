@@ -120,11 +120,13 @@ def test_an_unclaimed_slot_on_a_live_name_is_takeoverable(tmp_path):
         "served": "NOTHING",
         "claimable": {"grade": "HIGH", "via": "custom_domain", "reason": None},
         "review": False,
-        # Was resolving_mechanism_confirmed. Vercel's tenant slot is graded
-        # MEDIUM rather than documented-true, so the branch that names a
-        # confirmed mechanism no longer fires; the custom-domain route still
-        # reaches HIGH and the verdict is unchanged where it counts.
-        "reason": "resolving_reclaim_undocumented",
+        # This assertion moved to resolving_reclaim_undocumented for one commit
+        # and that was WRONG - it was matching a bug, not a design change. The
+        # branch had gone inert (`mech(m) is True` against graded strings), so
+        # NO platform could reach "mechanism confirmed" any more. Restored, and
+        # the predicate is now `_possible()` so the three call sites cannot go
+        # inert one at a time again.
+        "reason": "resolving_mechanism_confirmed",
         # RDAP is not applicable to a resolving name, so nothing was parsed
         "rdap_lifecycle": None}
     # RDAP must NOT have been asked: the name resolves, so its apex is

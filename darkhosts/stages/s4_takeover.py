@@ -453,6 +453,18 @@ def _tenant_slot_route(platform, mech, slot_host):
     return _read_grade(mech("claim_tenant_slot"))
 
 
+# "Documented as possible", the graded successor to `mech(m) is True`. HIGH,
+# MEDIUM and LOW all mean somebody could take the name; they differ in how
+# strongly, not in whether. `is True` silently became a constant False when the
+# mechanisms turned into strings, so this is a named predicate rather than an
+# inline comparison - three call sites had already gone inert together.
+_POSSIBLE = ("HIGH", "MEDIUM", "LOW")
+
+
+def _possible(mech, cname_chain, platform):
+    return any(mech(m) in _POSSIBLE for m in _mechanisms(cname_chain, platform))
+
+
 def _read_grade(value):
     """A graded field out of platforms.json, plus the reason an UNKNOWN is one.
 
@@ -580,10 +592,8 @@ REASONS = {
         "every mechanism that could apply to this resolving name is documented false in platforms.json",
     "resolving_fingerprint_mismatch":
         "the confirming GET returned 404 but not the platform's own not-found body - someone else's app, not a vacant slot",
-    "resolving_tenant_slot_body_inconclusive":
-        "the platform's not-found body cannot tell a claimed account from a free one for this platform (e.g. GitHub Pages)",
     "resolving_mechanism_confirmed":
-        "the platform's own not-found body confirmed this exact name and a mechanism for it is documented true - takeoverable",
+        "the platform's own not-found body confirmed this exact name and a mechanism for it is graded possible",
     "resolving_reclaim_undocumented":
         "the platform's not-found body confirmed this exact name, but nobody has documented whether a freed slot returns to the pool",
     "resolving_mechanism_unconfirmed":
@@ -722,8 +732,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # Azure slot still answers "404 Web Site not found") to a clean negative
         # with no request. The probe is the same single GET whichever mechanism
         # applies, so buying back the coverage costs nothing.
-        mech_live = confirmable and any(
-            mech(m) is True for m in _mechanisms(cname_chain, cname_platform))
+        mech_live = confirmable and _possible(mech, cname_chain, cname_platform)
         # That gate exists to avoid SPENDING a request on a platform whose
         # mechanism nobody has established. A body stage 2 already captured for
         # this exact name costs nothing, so the reasoning does not reach it -
@@ -807,8 +816,8 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             # could not be found", for every one of them. 128 live claimed sites,
             # Notion's and X's developer docs among them, were published as
             # takeoverable at HIGH confidence.
-            if mech(mechanism) is False and not any(
-                    mech(m) is True for m in _mechanisms(cname_chain, cname_platform)):
+            if (mech(mechanism) == "NO"
+                    and not _possible(mech, cname_chain, cname_platform)):
                 # Every mechanism that could apply here is documented as
                 # prevented (see claim_evidence). That is a clean negative, not
                 # a question. Deliberately NOT symmetric with the probe gate
@@ -835,21 +844,18 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                     return _verdict("PROVIDER_FINGERPRINT",
                                     cname_platform["platform"], "high",
                                     "resolving_fingerprint_mismatch"), rdap_status
-                # An entry may set body_confirms_tenant_slot false when its
+                # The `body_confirms_tenant_slot is False` branch that used to
+                # sit here is DELETED, not disabled. It guarded the case where a
                 # fingerprint proves the RESOURCE is absent without proving the
-                # SLOT is free - the two are different namespaces. GitHub Pages
-                # is the case: the same page is served for a user who exists
-                # with no Pages site and for a username nobody holds, so the
-                # body cannot tell an occupied account from a claimable one.
-                # Only the mechanism-B lane is affected; a dangling custom
-                # domain is still confirmed by the same body.
-                slot_only = _mechanisms(cname_chain, cname_platform) == ("claim_tenant_slot",)
-                if slot_only and cname_platform.get("body_confirms_tenant_slot", True) is False:
-                    return _verdict("PROVIDER_FINGERPRINT",
-                                    cname_platform["platform"], "high",
-                                    "resolving_tenant_slot_body_inconclusive"), rdap_status
-                if any(mech(m) is True
-                       for m in _mechanisms(cname_chain, cname_platform)):
+                # SLOT is free - GitHub Pages serves the same page for a user
+                # who exists with no Pages site as for a username nobody holds.
+                # That protection did not go away, it moved: the entry now
+                # states the weaker grade outright (Pages is LOW, Vercel and
+                # Railway MEDIUM) instead of carrying a modifier for stage 4 to
+                # apply. Left in place it would have read as live protection
+                # while `test_no_entry_carries_the_deleted_fields` guaranteed
+                # the key absent and the `.get` default made it unreachable.
+                if _possible(mech, cname_chain, cname_platform):
                     return _verdict("PROVIDER_FINGERPRINT",
                                     cname_platform["platform"], "high",
                                     "resolving_mechanism_confirmed"), rdap_status
