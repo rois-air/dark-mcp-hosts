@@ -5,7 +5,7 @@ import sqlite3
 
 import pytest
 
-from analysis import derive, inventory, load
+from analysis import derivations, derive, inventory, load
 
 HERE = os.path.dirname(__file__)
 FIXTURE = os.path.join(HERE, "fixtures", "analysis_snapshot_derive")
@@ -258,3 +258,63 @@ def test_naive_and_offset_aware_same_instant_compare_equal_in_a_range_query():
     finally:
         conn.close()
     assert hosts == {"naive.example", "aware.example"}
+
+
+# --- RV30: `inventory_derived` indexes, so the funnel's watchlist/group-by
+# queries stop full-scanning it on every render - same pattern RV01 already
+# established for `inventory_derived(host)` ----------------------------------
+
+def _index_names(conn, table):
+    return {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=?", (table,)
+        )
+    }
+
+
+def test_inventory_derived_has_a_paas_zone_index_after_load(conn):
+    assert "idx_inventory_derived_paas_zone" in _index_names(conn, "inventory_derived")
+
+
+def test_inventory_derived_has_a_funnel_columns_covering_index_after_load(conn):
+    assert "idx_inventory_derived_funnel_cols" in _index_names(conn, "inventory_derived")
+
+
+def test_paas_zone_by_watchlist_query_uses_the_paas_zone_index_not_a_full_scan(conn):
+    # RV30: measured at ~1.6s cold on the real census before this index (a
+    # `SCAN i LEFT-JOIN` - the ~24-zone watchlist forcing one full table scan
+    # per zone); ~0.02s after.
+    card = derivations.paas_zone_by_watchlist(conn)
+    plan = conn.execute("EXPLAIN QUERY PLAN " + card.sql).fetchall()
+    detail = " ".join(row[-1] for row in plan)
+    assert "SEARCH inventory_derived USING INDEX idx_inventory_derived_paas_zone" in detail
+    assert "SCAN inventory_derived" not in detail
+
+
+def test_confidence_group_by_query_uses_the_funnel_columns_covering_index(conn):
+    # RV30: measured at ~0.11-0.16s cold on the real census before this
+    # index (a bare `SCAN inventory_derived` reading every fat column -
+    # `evidence`, `sources`, `dark_hosts`, `checked_at` - to answer a
+    # two-column GROUP BY); ~0.05-0.09s after.
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN "
+        "SELECT mcp_confidence, mcp_state, count(*) FROM inventory_derived "
+        "GROUP BY mcp_confidence, mcp_state"
+    ).fetchall()
+    detail = " ".join(row[-1] for row in plan)
+    assert "SCAN inventory_derived USING COVERING INDEX idx_inventory_derived_funnel_cols" in detail
+
+
+def test_residue_path_distribution_query_uses_permanent_indexes_not_an_automatic_one(conn):
+    # RV30: with no index on `inventory(target_id)`/
+    # `target_path_probe_counts(target_id, snapshot)`, SQLite built an
+    # AUTOMATIC COVERING INDEX over the FULL 65,659-row `inventory` table on
+    # every render (cost scales with the table, not the ~135-row lookup) -
+    # measured at ~0.3s on the real census; permanent indexes remove the
+    # per-render rebuild.
+    card = derivations.residue_path_count_distribution(conn)
+    plan = conn.execute("EXPLAIN QUERY PLAN " + card.sql).fetchall()
+    detail = " ".join(row[-1] for row in plan)
+    assert "AUTOMATIC COVERING INDEX" not in detail
+    assert "idx_inventory_target_id" in detail
+    assert "idx_target_path_probe_counts_target_snapshot" in detail

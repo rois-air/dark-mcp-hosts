@@ -495,7 +495,9 @@ def test_pooled_percentage_guard_runs_over_the_findings_section_too(conn, monkey
     real_findings = funnel._findings_section_html
     monkeypatch.setattr(
         funnel, "_findings_section_html",
-        lambda conn: real_findings(conn) + "<p>38% of everything probed.</p>",
+        lambda conn, paas_zone=None, paas_zone_by_source=None: (
+            real_findings(conn, paas_zone, paas_zone_by_source) + "<p>38% of everything probed.</p>"
+        ),
     )
     with pytest.raises(funnel.FunnelPooledPercentageError):
         funnel.render_body(conn)
@@ -1583,6 +1585,50 @@ def test_rendering_the_funnel_twice_issues_no_base_table_scans_either_time(conn)
             assert f"FROM {table}" not in sql and f"JOIN {table}" not in sql, (
                 f"render_body issued a base-table scan against {table!r}: {sql}"
             )
+
+
+# --- RV30: a single render pays for each expensive derivation once, not twice -
+
+def _count_statements_containing(executed, needle):
+    return sum(1 for stmt in executed if needle in stmt)
+
+
+def test_a_single_render_computes_the_paas_zone_cards_once_not_twice(conn):
+    """RV30: `build_payload` (for the funnel's own PaaS-zone Figures) and
+    the collapsed 'What this census found' cards used to independently
+    recompute the exact same watchlist/source-family derivations -
+    `_paas_zone_payload`/`_paas_zone_by_source_payload` each ran twice per
+    render, measured at 4.8s of an 8.4s render on the real census. Fixed by
+    threading `build_payload`'s already-computed dicts into the card
+    builders instead of recomputing from `conn`."""
+    executed = []
+    conn.set_trace_callback(executed.append)
+    try:
+        funnel.render_body(conn, watch_dir=None)
+    finally:
+        conn.set_trace_callback(None)
+
+    # `paas_zone_by_watchlist`'s own CTE name, unique to that query.
+    assert _count_statements_containing(executed, "zone_arms AS (") == 1
+    # `paas_zone_by_source_family`'s per-family cross join, unique to it.
+    assert _count_statements_containing(executed, "LEFT JOIN json_each(i.sources) s ON 1=1") == 1
+
+
+def test_a_single_render_computes_the_verdicts_fallback_coverage_once_not_twice(conn):
+    """RV30: on a snapshot with no watch/<date>.json run, `build_payload`'s
+    own takeoverable Figure and the rendered takeoverable rung/fallback
+    stage each independently re-ran `rdap_coverage_from_verdicts`/
+    `takeoverable_from_verdicts` - fixed by threading `_takeoverable_figure`'s
+    `meta` (which now carries the raw dicts) into `_takeoverable_stage_html`."""
+    executed = []
+    conn.set_trace_callback(executed.append)
+    try:
+        funnel.render_body(conn, watch_dir=None)
+    finally:
+        conn.set_trace_callback(None)
+
+    assert _count_statements_containing(executed, derivations.RDAP_COVERAGE_FROM_VERDICTS_SQL) == 1
+    assert _count_statements_containing(executed, derivations.TAKEOVERABLE_FROM_VERDICTS_SQL) == 1
 
 
 # --- D50: the residue caveat measures its own cohort, never asserts a constant --

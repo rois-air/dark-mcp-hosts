@@ -331,3 +331,42 @@ def test_no_render_path_queries_the_recursive_view():
             source = f.read()
         for name in build_view_names:
             assert name not in source, f"{fname} references the recursive build view {name!r}"
+
+
+# --- RV30: `inventory`/`target_path_probe_counts` indexes, so a render never
+# full-scans them - same pattern RV01 already established for
+# `inventory_derived(host)` (test_analysis_targets.py) -----------------------
+
+def _index_names(conn, table):
+    return {
+        row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=?", (table,)
+        )
+    }
+
+
+def test_inventory_has_a_resolution_status_host_index_after_load(conn):
+    assert "idx_inventory_resolution_status_host" in _index_names(conn, "inventory")
+
+
+def test_inventory_has_a_target_id_index_after_load(conn):
+    assert "idx_inventory_target_id" in _index_names(conn, "inventory")
+
+
+def test_target_path_probe_counts_has_a_target_snapshot_index_after_load(conn):
+    assert "idx_target_path_probe_counts_target_snapshot" in _index_names(conn, "target_path_probe_counts")
+
+
+def test_dark_definitions_query_uses_the_resolution_status_index_not_a_full_scan(conn):
+    # RV30: measured at ~0.18s cold on the real census (a `SCAN inventory`
+    # reading every fat column - `evidence`, `dark_hosts`, `sources` -
+    # just to answer a two-column aggregate); ~0.06s with the index.
+    plan = conn.execute(
+        "EXPLAIN QUERY PLAN "
+        "SELECT count(DISTINCT CASE WHEN resolution_status IN ('NO_DNS','DANGLING_CNAME') "
+        "THEN host END) FROM inventory"
+    ).fetchall()
+    detail = " ".join(row[-1] for row in plan)
+    # No WHERE clause here, so this is necessarily a SCAN either way; the
+    # invariant is that it reads the covering INDEX, not the table itself.
+    assert "SCAN inventory USING COVERING INDEX idx_inventory_resolution_status_host" in detail

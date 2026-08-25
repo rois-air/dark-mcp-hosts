@@ -313,6 +313,19 @@ def ensure_views(conn):
     # doing anything expensive with them - a plain table scan otherwise
     # pays for all 65,659 rows to find that quarter.
     conn.execute("CREATE INDEX idx_inventory_mcp_state ON inventory(mcp_state)")
+    # RV30: `derivations.dark_definitions`/`dark_field_disagreement` both
+    # `GROUP BY`/filter on `resolution_status` and read `host` - EXPLAIN QUERY
+    # PLAN showed a full `SCAN inventory` reading every fat column (`evidence`,
+    # `dark_hosts`, `sources`) just to answer a two-column aggregate, measured
+    # at ~0.18s on the real census. A covering index turns that into a
+    # `SCAN ... USING COVERING INDEX`, measured at ~0.06s.
+    conn.execute("CREATE INDEX idx_inventory_resolution_status_host ON inventory(resolution_status, host)")
+    # RV30: `derivations.residue_path_count_distribution` JOINs `inventory` on
+    # `target_id` for a ~135-row `high_targets` CTE - with no index, SQLite
+    # built an AUTOMATIC COVERING INDEX over the full 65,659-row table on
+    # every render (its cost scales with the table, not the ~135 probes),
+    # measured at ~0.3s. A permanent index removes that per-render rebuild.
+    conn.execute("CREATE INDEX idx_inventory_target_id ON inventory(target_id)")
 
     conn.execute(INVENTORY_HOST_VIEW_SQL)
     conn.execute(f"CREATE TABLE inventory_host AS SELECT * FROM {_INVENTORY_HOST_RECURSIVE_VIEW}")
@@ -326,6 +339,12 @@ def ensure_views(conn):
     conn.execute(SEEDLESS_STATE_TABLE_SQL)
     conn.execute(UNPROBED_SEED_TABLE_SQL)
     conn.execute(TARGET_PATH_PROBE_COUNTS_TABLE_SQL)
+    # RV30: the other half of the automatic-covering-index cost above - the
+    # same join's `LEFT JOIN target_path_probe_counts ON (target_id, snapshot)`.
+    conn.execute(
+        "CREATE INDEX idx_target_path_probe_counts_target_snapshot "
+        "ON target_path_probe_counts(target_id, snapshot)"
+    )
     assert_snapshots_seen(conn)
 
 

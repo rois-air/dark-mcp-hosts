@@ -1004,11 +1004,22 @@ def _watch_absence_reason(watch_dir):
     return None
 
 
-def _takeoverable_stage_html(conn, watch_dir, strip_rows):
+def _takeoverable_stage_html(conn, watch_dir, strip_rows, meta=None):
     total_names = header_counts(conn)["names"]
     reason = _watch_absence_reason(watch_dir)
     if reason:
-        return _fallback_coverage_stage_html(conn, total_names, reason, strip_rows)
+        # RV30: `meta` is `build_payload`'s own `_takeoverable_figure` return
+        # - on a snapshot with no watch/<date>.json run, both that call and
+        # this one used to independently re-run `rdap_coverage_from_verdicts`/
+        # `takeoverable_from_verdicts` (measured ~0.14s doubled to ~0.28s on
+        # the real census). Passing the already-queried dicts through avoids
+        # the second pass; a caller with no payload (`render_body` direct
+        # callers, tests) still gets a correct answer by recomputing.
+        fallback = meta.get("fallback") if meta else None
+        takeover = meta.get("takeover") if meta else None
+        return _fallback_coverage_stage_html(
+            conn, total_names, reason, strip_rows, fallback=fallback, takeover=takeover,
+        )
     run = watch_reader.load_run(watch_dir)
     fallback = derivations.rdap_coverage_from_verdicts(conn)
     # D72: this rung's own population is the watcher's dark rows (takeoverable
@@ -1033,7 +1044,7 @@ def _takeoverable_stage_html(conn, watch_dir, strip_rows):
     )
 
 
-def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
+def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows, fallback=None, takeover=None):
     """The Takeoverable rung when no watch/<date>.json run exists yet - D41:
     the question is not unmeasured just because the watcher hasn't run.
     Stage 4's own verdict already sits in this snapshot's `verdicts` table
@@ -1056,7 +1067,7 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     the retired `provenance` axis never had anything to reach a row's source
     set from here - unlike `watch_reader.render_takeoverable_stage`'s own
     table, which now carries a Sources column instead."""
-    fallback = derivations.rdap_coverage_from_verdicts(conn)
+    fallback = derivations.rdap_coverage_from_verdicts(conn) if fallback is None else fallback
     checked = fallback["checked"]
     coverage = payload.coverage_figure(checked, total_names)
     caveat = (
@@ -1071,7 +1082,7 @@ def _fallback_coverage_stage_html(conn, total_names, reason, strip_rows):
     # collapses into one <details> naming the takeoverable count it
     # qualifies, nested inside the same `<div class="caveat danger">` so
     # the coverage sentence still reads as one continuous statement.
-    takeover = derivations.takeoverable_from_verdicts(conn)
+    takeover = derivations.takeoverable_from_verdicts(conn) if takeover is None else takeover
     extra_caveat_html = _overstatement_caveat_html(derivations.overstatement_candidates(conn))
     if extra_caveat_html:
         caveat += _collapsed_caveat_html(
@@ -1117,7 +1128,10 @@ def _takeoverable_figure(conn, watch_dir, total_names):
             population=f"{_n(takeover['judged'])} judged — {coverage.population}",
             caveat=coverage.caveat,
         )
-        return figure, {"source": "verdicts_fallback", "reason": reason}
+        return figure, {
+            "source": "verdicts_fallback", "reason": reason,
+            "fallback": fallback, "takeover": takeover,
+        }
     run = watch_reader.load_run(watch_dir)
     checked, total = watch_reader.coverage_stats(run, total_names)
     coverage = payload.coverage_figure(checked, total)
@@ -1459,7 +1473,7 @@ def render_payload(conn, payload_, watch_dir=None):
         _stage_html("Seeded & probed", "every target any run reached", seed_val)
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
         + _stage_html("Live / dark", "narrow definition", dark_val)
-        + _takeoverable_stage_html(conn, watch_dir, strip_rows)
+        + _takeoverable_stage_html(conn, watch_dir, strip_rows, payload_["takeoverable_meta"])
         + query_details
     )
     funnel_section = (
@@ -1477,7 +1491,7 @@ def render_payload(conn, payload_, watch_dir=None):
     page = funnel_section + (
         '<details class="findings-collapse">'
         '<summary>PaaS-zone and evidence-tier findings — click to expand</summary>'
-        f'{_findings_section_html(conn)}'
+        f'{_findings_section_html(conn, payload_["paas_zone"], payload_["paas_zone_by_source"])}'
         '</details>'
     )
     # D43: this used to run over `body` (the stage card) only, so a pooled
@@ -1889,8 +1903,11 @@ def _paas_zone_payload(conn):
     }
 
 
-def _paas_zone_card_html(conn):
-    p = _paas_zone_payload(conn)
+def _paas_zone_card_html(conn, p=None):
+    # RV30: `build_payload` already computed this dict (for the funnel's own
+    # `paas_zone` Figure) - accepting it here instead of recomputing avoids
+    # re-running its watchlist queries a second time on every render.
+    p = _paas_zone_payload(conn) if p is None else p
     return cards.render_card(
         p["heading"], p["meaning"], p["card"],
         headers=p["headers"], numeric_columns=p["numeric_columns"], mono_columns=p["mono_columns"],
@@ -1946,8 +1963,10 @@ def _paas_zone_by_source_payload(conn):
     }
 
 
-def _paas_zone_by_source_card_html(conn):
-    p = _paas_zone_by_source_payload(conn)
+def _paas_zone_by_source_card_html(conn, p=None):
+    # RV30: same reuse as `_paas_zone_card_html` above - `build_payload`
+    # already paid for this dict's watchlist/source-family queries.
+    p = _paas_zone_by_source_payload(conn) if p is None else p
     return cards.render_card(
         p["heading"], p["meaning"], p["card"],
         headers=p["headers"], numeric_columns=p["numeric_columns"], mono_columns=p["mono_columns"],
@@ -2036,14 +2055,23 @@ def _evidence_tier_card_html(conn):
     )
 
 
-def _findings_section_html(conn):
+def _findings_section_html(conn, paas_zone=None, paas_zone_by_source=None):
     """The mockup's 'What this census found' section (mockup.html:244) -
     wired here because D21 is the first story to route any hand-built card
     through cards.py; the derivations themselves (D06) already returned
-    these exact rows on live data, they were simply never rendered."""
+    these exact rows on live data, they were simply never rendered.
+
+    RV30: `paas_zone`/`paas_zone_by_source` are `build_payload`'s already-
+    computed dicts, threaded through so the two PaaS-zone cards below stop
+    re-running their own watchlist queries a second time per render - on
+    the real census this pair was measured as 4.8s of an 8.4s render."""
     return cards.render_section(
         "funnel-findings",
         "What this census found",
         "ranked, most consequential first",
-        [_paas_zone_card_html(conn), _paas_zone_by_source_card_html(conn), _evidence_tier_card_html(conn)],
+        [
+            _paas_zone_card_html(conn, paas_zone),
+            _paas_zone_by_source_card_html(conn, paas_zone_by_source),
+            _evidence_tier_card_html(conn),
+        ],
     )

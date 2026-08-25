@@ -440,6 +440,28 @@ def ensure_view(conn):
     # host's first expand, a full SCAN every time. Rebuilt here every call
     # since the table itself is dropped and recreated above.
     conn.execute("CREATE INDEX idx_inventory_derived_host ON inventory_derived (host)")
+    # RV30: every PaaS-zone-watchlist query (`derivations.paas_zone_by_watchlist`,
+    # `paas_zone_by_source_family`, `paas_zone_source_family_overlap_count`) LEFT
+    # JOINs the ~24-zone watchlist against this table `ON i.paas_zone = w.zone`
+    # with no index - EXPLAIN QUERY PLAN showed `SCAN i LEFT-JOIN` (a full
+    # 65,659-row scan per watchlist zone) on the real census, measured at 1.6s
+    # for `paas_zone_by_watchlist` alone. With this index the same plan reads
+    # `SEARCH i USING INDEX ... (paas_zone=?)` and the query drops to ~0.02s.
+    conn.execute("CREATE INDEX idx_inventory_derived_paas_zone ON inventory_derived (paas_zone)")
+    # RV30: the funnel's header/composition/confidence-band queries are all
+    # `GROUP BY`s over a handful of short enum columns (`mcp_confidence`,
+    # `access`, `arm`, `snapshot`, `mcp_state`, `resolution_status`) plus
+    # `count(DISTINCT host)` - each one, unindexed, was a full `SCAN
+    # inventory_derived` that pays to read every row's fat columns (`evidence`,
+    # `sources`, `dark_hosts`, `checked_at`) it never needed. EXPLAIN QUERY
+    # PLAN confirmed a single covering index over just these columns turns
+    # every one of them into `SCAN ... USING COVERING INDEX`, regardless of
+    # which subset/order a given query groups by - measured on the real
+    # census at ~0.1-0.16s per query before, ~0.01-0.09s after.
+    conn.execute(
+        "CREATE INDEX idx_inventory_derived_funnel_cols ON inventory_derived "
+        "(mcp_confidence, access, arm, snapshot, mcp_state, resolution_status, host)"
+    )
     conn.execute(EVIDENCE_TIER_PER_TARGET_TABLE_SQL)
     conn.execute(
         "CREATE INDEX idx_evidence_tier_per_target_tier_rank ON evidence_tier_per_target(tier_rank)"
