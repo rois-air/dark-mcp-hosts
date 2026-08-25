@@ -166,6 +166,15 @@ pre{background:var(--code);border:1px solid var(--line);border-radius:6px;paddin
 .filters label{font-size:12px;color:var(--mut);display:flex;flex-direction:column;gap:3px}
 .filters select,.filters input{font:inherit;font-size:14px;padding:5px 8px;border-radius:6px;
   border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+/* RV31: checkbox-group replacement for the old <select multiple> */
+.cbgroup{border:1px solid var(--line);border-radius:6px;padding:4px 8px;display:flex;
+  flex-direction:column;gap:2px;font-size:12px;color:var(--mut);background:var(--bg)}
+.cbgroup legend{font-size:12px;color:var(--mut);padding:0 3px}
+.cbgroup legend .clear{margin-left:6px;color:var(--accent);text-decoration:none}
+.cbgroup legend .clear:hover{text-decoration:underline}
+.cbgroup label.cb{display:flex;align-items:center;gap:5px;font-size:13px;color:var(--ink);
+  white-space:nowrap}
+.active-filters{flex-basis:100%;font-size:12px;color:var(--mut)}
 .pill{display:inline-block;padding:1.5px 7px;border-radius:20px;font-size:12px;font-weight:600;
   background:var(--accent-soft);color:var(--accent);white-space:nowrap}
 .pill.g{background:var(--warn-soft);color:var(--warn)}

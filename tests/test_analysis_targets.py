@@ -372,11 +372,13 @@ def test_mcp_state_control_rendered_options_reach_every_row_over_http(tmp_path):
         stripped = re.sub(r"<style>.*?</style>", "", unfiltered, flags=re.S)
         total = int(re.search(r"showing [\d,]+-[\d,]+ of ([\d,]+)", stripped).group(1).replace(",", ""))
 
-        # RV10: mcp_state is now a <select multiple>, so the opening tag
-        # carries extra attributes (multiple/size) after the name.
-        select_html = re.search(r'<select name="mcp_state"[^>]*>(.*?)</select>', stripped, re.S).group(1)
-        option_values = [v for v in re.findall(r'<option value="([^"]*)"', select_html) if v]
-        assert option_values, "the mcp_state <select> must render at least one real option"
+        # RV31: mcp_state is now a checkbox group (no more <select multiple>),
+        # so the option list is read back from the checkbox values instead.
+        group_html = re.search(
+            r'<fieldset class="cbgroup"><legend>MCP state.*?</legend>(.*?)</fieldset>', stripped, re.S
+        ).group(1)
+        option_values = re.findall(r'<input type="checkbox" name="mcp_state" value="([^"]*)"', group_html)
+        assert option_values, "the mcp_state checkbox group must render at least one real option"
 
         covered = 0
         for value in option_values:
@@ -2007,6 +2009,58 @@ def test_zero_row_caveat_names_both_selected_values_of_a_multiselect_axis(combin
     assert "mcp_state in (MCP_OPEN_UNCONFIRMED, MCP_PRESENT_UNREACHED)" in unescaped
 
 
+# --- RV31: checkbox groups replace the native <select multiple> -------------
+
+def test_no_native_multiselect_remains_on_the_targets_page(conn):
+    body = targets.render_body(conn, "mcp_state=MCP_OPEN&arm=host", now=NOW)
+    assert "multiple" not in body
+    assert re.search(r"<select[^>]*\bmultiple\b", body) is None
+
+
+def test_active_filter_combination_is_named_in_words_even_when_rows_match(conn):
+    # AC1: unlike the pre-RV31 caveat (which only named the filter when the
+    # result set was empty), the combination must be stated on every render
+    # that has an active filter - a two-value selection on one axis names
+    # both values, not just "some are selected".
+    body = targets.render_body(conn, "mcp_state=MCP_OPEN&mcp_state=MCP_AUTH_PROTECTED", now=NOW)
+    unescaped = html.unescape(body)
+    assert "showing 1-3 of 3" in unescaped
+    assert "mcp_state in (MCP_OPEN, MCP_AUTH_PROTECTED)" in unescaped
+
+
+def test_no_filter_states_that_plainly_in_words(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    unescaped = html.unescape(body)
+    assert "No filter applied." in unescaped
+
+
+def test_clearing_an_axis_via_its_link_is_unconstrained_again(tmp_path):
+    # The one-action "clear" affordance: following it must drop only that
+    # axis's values and leave every other active filter untouched.
+    db_path = str(tmp_path / "census.sqlite")
+    load.load_snapshot(FIXTURE, db_path)
+    srv = _running_server(db_path)
+    try:
+        status, body = _get(srv, "/targets?mcp_state=MCP_OPEN&mcp_confidence=CONFIRMED")
+        assert status == 200
+        m = re.search(r'<fieldset class="cbgroup"><legend>MCP state(.*?)</legend>', body, re.S)
+        clear_href = re.search(r'<a class="clear" href="\?([^"]*)">clear</a>', m.group(1)).group(1)
+        clear_href = html.unescape(clear_href)
+        status, cleared = _get(srv, f"/targets?{clear_href}")
+        assert status == 200
+        assert "mcp_state" not in clear_href
+        assert "mcp_confidence=CONFIRMED" in clear_href
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_targets_page_filter_form_works_with_scripting_unavailable(conn):
+    body = targets.render_body(conn, "", now=NOW)
+    assert "<script" not in body
+    assert '<form class="filters" method="get">' in body
+
+
 def test_validate_choices_keeps_valid_values_and_names_every_dropped_one():
     kept, note = targets._validate_choices(
         ("MCP_OPEN", "bogus1", "bogus2"), targets._MCP_STATE_OPTIONS,
@@ -2048,14 +2102,34 @@ def test_apply_axis_suppression_multi_names_every_dropped_value_when_hidden():
     assert "were dropped" in note
 
 
-def test_select_field_multi_marks_every_current_value_selected():
-    html_out = targets._select_field_multi(
+def test_checkbox_group_multi_marks_every_current_value_checked():
+    html_out = targets._checkbox_group_multi(
         "mcp_state", [("A", "A"), ("B", "B"), ("C", "C")], ("A", "C"), "MCP state"
     )
-    assert "multiple" in html_out
-    assert '<option value="A" selected>A</option>' in html_out
-    assert '<option value="B">B</option>' in html_out
-    assert '<option value="C" selected>C</option>' in html_out
+    assert "<select" not in html_out
+    assert '<input type="checkbox" name="mcp_state" value="A" checked>' in html_out
+    assert '<input type="checkbox" name="mcp_state" value="B">' in html_out
+    assert '<input type="checkbox" name="mcp_state" value="C" checked>' in html_out
+
+
+def test_checkbox_group_multi_renders_a_clear_link_only_when_something_is_selected():
+    unselected = targets._checkbox_group_multi(
+        "mcp_state", [("A", "A")], (), "MCP state", clear_href="mcp_confidence=CONFIRMED"
+    )
+    assert "clear" not in unselected
+    selected = targets._checkbox_group_multi(
+        "mcp_state", [("A", "A")], ("A",), "MCP state", clear_href="mcp_confidence=CONFIRMED"
+    )
+    assert '<a class="clear" href="?mcp_confidence=CONFIRMED">clear</a>' in selected
+
+
+def test_clear_axis_href_drops_only_the_named_axis():
+    href = targets._clear_axis_href(
+        {"mcp_state": ("A", "B"), "arm": ("registry",)}, "mcp_state", 50
+    )
+    assert "mcp_state" not in href
+    assert "arm=registry" in href
+    assert "page_size=50" in href
 
 
 def test_as_tuple_treats_a_bare_string_as_a_single_value_and_iterables_pass_through():

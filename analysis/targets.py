@@ -916,23 +916,44 @@ def _select_field(name, options, current, label):
     return f'<label>{_e(label)}<select name="{name}">{"".join(opts)}</select></label>'
 
 
-def _select_field_multi(name, options, current_values, label):
-    """RV10: the multi-select form of `_select_field` - a native HTML
-    `<select multiple>`. A GET form serialises it as one `name=value` pair
-    per selected option, which is exactly what `render_body`'s query-string
-    parsing reads back as a tuple - the "no client-side state" contract
-    (targets.py's own module docstring) holds unchanged: the browser still
-    puts the whole filter state into the URL on submit. No `any` option -
-    selecting nothing already means unconstrained, so a sentinel value
-    would just be a second way to say that."""
-    opts = []
-    for value, text in options:
-        selected = " selected" if value in current_values else ""
-        opts.append(f'<option value="{_e(value)}"{selected}>{_e(text)}</option>')
-    size = min(max(len(options), 3), 8)
+def _clear_axis_href(persisted, key, page_size):
+    """RV31: the query string for "every currently active filter except
+    `key`, at the current page_size, back to page 1" - the href behind a
+    multi-select axis's "clear" link. Reuses `filters_to_query_string`'s own
+    empty-value dropping, so simply omitting `key` from the dict is enough;
+    no page is included, matching the Apply button's own behaviour (there is
+    no hidden `page` field in the form either, so a submit already resets to
+    page 1)."""
+    remaining = {k: v for k, v in persisted.items() if k != key}
+    return filters_to_query_string({**remaining, "page_size": str(page_size)})
+
+
+def _checkbox_group_multi(name, options, current_values, label, clear_href=None):
+    """RV31: replaces `_select_field_multi`'s native `<select multiple>` - a
+    16-line grey list box with no visible indication of what is selected or
+    that ctrl-click is the gesture to pick more than one. A checkbox shows
+    its own selected state directly, with nothing to scan. Each checked box
+    still serialises as its own `name=value` pair on submit, exactly what a
+    `<select multiple>` produced - `_parse_query_string_with_multi` reads
+    back the identical tuple either way, so the "filtered view is a URL"
+    contract (this module's docstring) is unchanged, only the control's
+    markup is. `clear_href`, given whenever this axis currently has a
+    selection, is a plain link (no script) to the same view with only this
+    axis's values dropped - the one-action affordance ctrl-click-every-item
+    never had."""
+    current = set(current_values)
+    boxes = [
+        f'<label class="cb"><input type="checkbox" name="{name}" value="{_e(value)}"'
+        f'{" checked" if value in current else ""}> {_e(text)}</label>'
+        for value, text in options
+    ]
+    clear = (
+        f' <a class="clear" href="?{clear_href}">clear</a>'
+        if clear_href is not None and current else ""
+    )
     return (
-        f'<label>{_e(label)}<select name="{name}" multiple size="{size}">'
-        f'{"".join(opts)}</select></label>'
+        f'<fieldset class="cbgroup"><legend>{_e(label)}{clear}</legend>'
+        + "".join(boxes) + "</fieldset>"
     )
 
 
@@ -1283,13 +1304,22 @@ def render_payload(payload_):
 
     filter_html = "".join([
         _select_field("mcp_confidence", filter_options["mcp_confidence"], filters["mcp_confidence"], "MCP confidence"),
-        _select_field_multi("mcp_state", filter_options["mcp_state"], filters["mcp_state"], "MCP state"),
+        _checkbox_group_multi(
+            "mcp_state", filter_options["mcp_state"], filters["mcp_state"], "MCP state",
+            clear_href=_clear_axis_href(persisted, "mcp_state", page_size),
+        ),
         _select_field("last_seen_live", filter_options["last_seen_live"], filters["last_seen_live"], "Last seen live"),
         _select_field("last_seen_source", filter_options["last_seen_source"], filters["last_seen_source"], "Last seen source"),
-        _select_field_multi("takeover", filter_options["takeover"], filters["takeover"], "Takeover"),
+        _checkbox_group_multi(
+            "takeover", filter_options["takeover"], filters["takeover"], "Takeover",
+            clear_href=_clear_axis_href(persisted, "takeover", page_size),
+        ),
         # RV03: rendered only when the axis actually holds >=2 distinct
         # values on this census - see build_payload's `axis_renders`.
-        _select_field_multi("arm", filter_options.get("arm", ()), filters["arm"], "Arm") if axis_renders["arm"] else "",
+        _checkbox_group_multi(
+            "arm", filter_options.get("arm", ()), filters["arm"], "Arm",
+            clear_href=_clear_axis_href(persisted, "arm", page_size),
+        ) if axis_renders["arm"] else "",
         _select_field("snapshot", filter_options.get("snapshot", ()), filters["snapshot"], "Snapshot") if axis_renders["snapshot"] else "",
         _select_field("domain_class", filter_options["domain_class"], filters["domain_class"], "Domain class"),
         _select_field("kind", filter_options["kind"], filters["kind"], "Kind"),
@@ -1469,8 +1499,16 @@ def render_payload(payload_):
             "probe-target count; no probe target belongs to a host absent from "
             f"the {total:,} host rows above."
         )
+    # RV31: the active filter combination is now stated in words on every
+    # render, not only inside the "no rows match" caveat - a reader with a
+    # long query string (or several checked boxes on one axis) should never
+    # have to reconstruct what is applied by re-scanning the controls.
+    active_filters_html = (
+        f'<div class="active-filters">Filtering on {_e(_active_filters_description(persisted))}.</div>'
+        if persisted else '<div class="active-filters">No filter applied.</div>'
+    )
     form_html = (
-        f'<form class="filters" method="get">{filter_html}'
+        f'<form class="filters" method="get">{filter_html}{active_filters_html}'
         f'<div class="count">{total:,} host row{"s" if total != 1 else ""} under the active '
         f'filter &middot; {port_total:,} probe target{"s" if port_total != 1 else ""} '
         f'(host row = host grain, probe target = port grain, counted directly against '
