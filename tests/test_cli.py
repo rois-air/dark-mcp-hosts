@@ -63,7 +63,10 @@ def test_dry_run_produces_output_offline(monkeypatch, tmp_path):
     assert all(r["resolution_status"] for r in rows)
 
     dark_row = next(r for r in rows if r["resolution_status"] == "DANGLING_CNAME")
-    assert dark_row["verdict_takeoverable"] == "True"
+    # The CSV lost verdict_takeoverable with the field. The two columns that
+    # replaced it carry the evidence instead of one word for two questions.
+    assert dark_row["verdict_served"] == "NOTHING"
+    assert dark_row["verdict_claimable_grade"] == "HIGH"
     assert dark_row["llm_priority"] == "high"
 
 

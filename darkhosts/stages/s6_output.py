@@ -29,12 +29,14 @@ from datetime import datetime, timezone
 from .. import config
 from ..util_io import read_jsonl, read_stage, write_stage
 from .s3_classify import MCP_POSITIVE_STATES
+from .s4_takeover import is_claim
 
 TOOL_VERSION = "1.0.0"
 
 CSV_FIELDS = [
     "target", "ip", "port", "hosts", "resolution_status", "judged_host",
-    "verdict_takeoverable", "verdict_method", "verdict_platform", "verdict_confidence",
+    "verdict_served", "verdict_claimable_grade", "verdict_claimable_via",
+    "verdict_method", "verdict_platform", "verdict_confidence",
     # review and the RDAP lifecycle were written faithfully into the JSON and
     # read by nothing. The CSV is the file a human opens, so a row flagged for
     # review that never appears in it has been recorded, not surfaced - and a
@@ -98,11 +100,11 @@ def _latest_observed_at(captures_path):
 
 def _pick_representative(verdict_recs):
     """A target may carry several per-host verdicts now (one per dark name). The
-    representative is the first takeoverable one, else the first — so a live IP
-    that harbours a takeoverable dark vhost still reads as takeoverable."""
+    representative is the first publishable one, else the first — so a live IP
+    that harbours a claimable dark vhost still reads as a finding."""
     if not verdict_recs:
         return None
-    takeover = [vr for vr in verdict_recs if vr["verdict"]["takeoverable"]]
+    takeover = [vr for vr in verdict_recs if is_claim(vr["verdict"])]
     return (takeover or verdict_recs)[0]
 
 
@@ -173,15 +175,15 @@ def _contradictions(candidate, all_verdicts=None, sibling_disagreement=False):
             found.append("mcp_served_but_slot_claimable")
         if verdict.get("review"):
             found.append("takeoverable_and_review")
-    # The waiting room: `takeover_verdicts` only holds takeoverable rows, so a
-    # row stage 4 sent to human review WITHOUT calling it takeoverable is
+    # The waiting room: `takeover_verdicts` only holds publishable rows, so a
+    # row stage 4 sent to human review that is NOT publishable is
     # invisible to the loop above even though a served MCP state contradicts
     # it exactly the same way (nobody puts authentication in front of a
     # vacant slot).
     for entry in all_verdicts or []:
         verdict = entry["verdict"]
         if (served and entry["host"] not in dark_names
-                and verdict.get("review") and not verdict.get("takeoverable")):
+                and verdict.get("review") and not is_claim(verdict)):
             found.append("mcp_served_but_review_pending")
     if sibling_disagreement:
         found.append("sibling_verdict_disagreement")
@@ -227,7 +229,7 @@ def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, no
         "rdap_status": rep.get("rdap_status") if rep else None,
         "takeover_verdicts": [
             {"host": vr.get("judged_host"), "verdict": vr["verdict"]}
-            for vr in verdict_recs if vr["verdict"]["takeoverable"]
+            for vr in verdict_recs if is_claim(vr["verdict"])
         ],
         "llm": llm_rec["llm"] if llm_rec else None,
         "observed_at": observed_at,
@@ -243,8 +245,7 @@ def _build_candidate(record, verdict_recs, llm_rec, seed_record, observed_at, no
 
 def _sort_key(candidate):
     verdict = candidate["verdict"]
-    takeoverable = bool(verdict and verdict["takeoverable"])
-    return (not takeoverable, candidate["target"])
+    return (not (verdict and is_claim(verdict)), candidate["target"])
 
 
 def _csv_row(candidate):
@@ -257,7 +258,12 @@ def _csv_row(candidate):
         "hosts": ";".join(candidate["hosts"]),
         "resolution_status": candidate["resolution_status"],
         "judged_host": candidate.get("judged_host") or "",
-        "verdict_takeoverable": verdict.get("takeoverable", ""),
+        # No verdict_takeoverable column: it was one word for two questions.
+        # A consumer wanting the old meaning reads served == NOTHING and
+        # claimable_grade == HIGH, which is `is_claim` in stage 4.
+        "verdict_served": verdict.get("served", ""),
+        "verdict_claimable_grade": (verdict.get("claimable") or {}).get("grade", ""),
+        "verdict_claimable_via": (verdict.get("claimable") or {}).get("via") or "",
         "verdict_method": verdict.get("method", ""),
         "verdict_platform": verdict.get("platform", ""),
         "verdict_confidence": verdict.get("confidence", ""),
@@ -403,9 +409,7 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
             "targets_classified": len(state),
             "dark_candidates": len(verdicts),
             "llm_judged": len(llm_records),
-            "takeoverable": sum(
-                1 for r in verdicts if r["verdict"]["takeoverable"]
-            ),
+            "claims": sum(1 for r in verdicts if is_claim(r["verdict"])),
         },
         # Zero on a healthy run. A non-zero count is a pipeline defect, not
         # a finding - see _contradictions.

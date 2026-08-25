@@ -32,7 +32,8 @@ def _run_dir(tmp_path):
     ]))
     (d / "04_verdicts.json").write_text(json.dumps([
         {"target_id": "b.example:80", "host": "b.example",
-         "verdict": {"takeoverable": True, "method": "RDAP_UNREGISTERED"}},
+         "verdict": {"served": "NOTHING", "method": "RDAP_UNREGISTERED",
+                     "claimable": {"grade": "HIGH", "via": "rdap", "reason": None}}},
     ]))
     (d / "05_llm.json").write_text(json.dumps(
         [{"target_id": "a.example:443", "llm": {"is_plausibly_mcp": None}}]))

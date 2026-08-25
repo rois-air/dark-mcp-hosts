@@ -7,9 +7,8 @@
       "*.s3.*.amazonaws.com"
     ],
     "body_fingerprint": "The specified bucket does not exist",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "AWS S3 docs: a website bucket's name 'must match your domain name exactly' and bucket names are one global first-come namespace - 'After you delete a bucket ... another AWS account in the same partition can use the same bucket name for a new bucket and can therefore potentially receive requests intended for the deleted bucket.'",
     "caveat": null
   },
@@ -21,9 +20,8 @@
       "*.herokussl.com"
     ],
     "body_fingerprint": "There's nothing here, yet.",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Heroku Dev Center custom-domains: 'Any Heroku user can attempt to add any domain to their app. Instead of explicitly verifying domain ownership, Heroku enforces the following rules...' - the only rule is that a domain sits on one app at a time, so a domain the original app released is claimable by anyone. claim_tenant_slot FALSE (2026-08-23). The question is a conjunction and Heroku documents the two halves with OPPOSITE answers. The name IS freed: 'when you delete a Heroku application, its globally unique name immediately becomes available to other users' (heroku.com/blog/mitigating-subdomain-reuse, 2023-07-20) - no hold or cooling-off period is documented anywhere. But the hostname is NOT inherited: since 2023-06-14 every new app's built-in domain is APPNAME-IDENTIFIER.herokuapp.com with a 12-character random identifier, added expressly 'to avoid domain takeovers when apps are deleted or renamed' (devcenter.heroku.com/changelog-items/2597, effective 2023-05-25; devcenter.heroku.com/articles/app-names-and-subdomains, last updated 2026-01-13 - both verified directly). An attacker who claims a freed name therefore lands on a DIFFERENT hostname. This also covers the other two patterns for separate reasons: herokudns.com targets are per-app random haikus no other account can request, and herokussl.com is the legacy SSL endpoint.",
     "caveat": "Heroku app names are account/region-bound; confirm the app is actually claimable before reporting a match as takeoverable. claim_tenant_slot is UNKNOWN because this one entry spans two namespaces that answer differently: *.herokuapp.com is a user-chosen global app name, while the custom-domain target is a per-app random haiku (whispering-willow-5678.herokudns.com) no other account can ask for. Heroku documents the release-on-delete behaviour of neither. The entry no longer needs splitting per namespace: all three patterns are false, for different reasons. Two residual exceptions, neither changing the platform-level answer. (1) Heroku's own wording is 'HELPS to prevent subdomain names from being taken over', not 'prevents' - hedged, and quoted here as found. (2) Review Apps configured with a PREDICTABLE URL opt out of the identifier: 'Using a predictable URL with Review Apps can expose those apps to a possible subdomain takeover' (devcenter.heroku.com/articles/github-integration-review-apps, last updated 2026-08-20). Cedar-only opt-in, default is random. Separately: a pre-2023-06-14 app deleted today leaves a bare <name>.herokuapp.com DANGLING, and it stays dangling because no new app can obtain a bare subdomain any more - worth reporting as hygiene, not as takeoverable. All four herokuapp.com names in the 08-22 arms carry the post-2023 identifier. EXCEPTION, added 2026-08-23: the flat false does NOT hold for Review Apps. Heroku's own changelog exempts them - 'The change applies to new apps created on and after June 14th. Existing applications created prior to this date aren't impacted. Review Apps and Heroku CI apps also aren't impacted.' (changelog-items/2597, verified directly) - and Heroku separately warns 'Using a predictable URL with Review Apps can expose those apps to a possible subdomain takeover' (github-integration-review-apps, last updated 2026-08-20). A predictable-URL Review App serves a BARE <prefix>-pr<N>.herokuapp.com with no identifier, the prefix is user-chosen, the feature is free, and it is Cedar-only (not planned for Fir, on security grounds). Review apps are ephemeral by design, so this shape is disproportionately likely to be found dangling. tenant_slot_exception_pattern therefore reopens the question for that name shape. Deliberately reopened to UNKNOWN rather than asserted true: the exact separator rests on one Salesforce Trailhead example, not on Dev Center, which never publishes the format - so the pattern matches both -pr<N> and -pr-<N> and the verdict goes to a human. Still genuinely UNKNOWN and NOT encoded as false: whether 'heroku domains:add <name>.herokuapp.com' binds a herokuapp.com host to your own app. custom-domains (2026-06-07) names only 'wildcard' as reserved and does not mention herokuapp.com, but that silence is not permission - the published API hostname regex rejects '*' while wildcard domains demonstrably work, so the documented validation is not the real one. Nobody has published an attempt. Resolving it needs an empirical test through Heroku's disclosure channel against a name we control, which is out of scope for a detection-only tool.",
     "tenant_slot_exception_pattern": "-pr-?\\d+\\.herokuapp\\.com$"
@@ -34,12 +32,10 @@
       "*.github.io"
     ],
     "body_fingerprint": "There isn't a GitHub Pages site here",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "LOW",
     "claim_evidence": "GitHub Pages docs: domain verification is opt-in and 'Domain takeovers can happen when you delete your repository ... while the domain remains configured for GitHub Pages and is not verified'; and the tenant slot IS the username - 'After changing your username, your old username becomes available for anyone else to claim.'",
-    "caveat": "GitHub verifies custom domains added after 2019; the takeoverable case is an older unverified name. body_confirms_tenant_slot false (2026-08-22): claim_tenant_slot is correctly true - a released username IS claimable - but the body fingerprint cannot show the slot is released. GitHub serves \"There isn't a GitHub Pages site here\" both for a user who exists with no Pages site and for a name nobody holds, so the observable does not discriminate the one state that matters. Confirming means a lookup in GitHub's ACCOUNT namespace (github.com/<user> returning 404), a different namespace from the one the fingerprint measures. Mechanism A is unaffected: a dangling unverified custom domain pointed at Pages with no site is confirmed by this body as before.",
-    "body_confirms_tenant_slot": false
+    "caveat": "GitHub verifies custom domains added after 2019; the takeoverable case is an older unverified name. body_confirms_tenant_slot false (2026-08-22): claim_tenant_slot is correctly true - a released username IS claimable - but the body fingerprint cannot show the slot is released. GitHub serves \"There isn't a GitHub Pages site here\" both for a user who exists with no Pages site and for a name nobody holds, so the observable does not discriminate the one state that matters. Confirming means a lookup in GitHub's ACCOUNT namespace (github.com/<user> returning 404), a different namespace from the one the fingerprint measures. Mechanism A is unaffected: a dangling unverified custom domain pointed at Pages with no site is confirmed by this body as before. 2026-08-25: slot_scope \"account\". claim_tenant_slot stays true - a released username IS claimable - but the slot IS the username, so the grade caps at LOW: claiming a whole account is a different and weaker claim than claiming a resource slot inside one, and the Pages 404 cannot tell a held username from a free one."
   },
   {
     "platform": "Vercel",
@@ -48,12 +44,10 @@
       "*.vercel-dns.com"
     ],
     "body_fingerprint": "The deployment could not be found on Vercel",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "MEDIUM",
     "claim_evidence": "Vercel add-a-domain docs: a TXT verification is demanded only 'If the domain is in use by another Vercel account'; a domain no account still holds needs nothing but the CNAME.",
-    "caveat": "claim_tenant_slot is UNKNOWN: Vercel documents the generated URL shapes but never says whether deleting a project releases its <project>.vercel.app production alias for a different team to take. claim_tenant_slot set true 2026-08-23 on a Vercel staff statement, NOT on documentation: Anshuman Bhardwaj (Vercel) - 'The .vercel.app domains from a deleted project are released back in the pool' (community.vercel.com/t/how-to-reclaim-a-deleted-vercel-app-domain-on-the-same-vercel-account/37938, 2026-04-08). No vercel.com docs page or changelog states this, so treat it as medium confidence. Community reports of a possible multi-day hold after deletion are user speculation and uncorroborated. body_confirms_tenant_slot FALSE, and this is the load-bearing finding: the 'The deployment could not be found on Vercel.' 404 does NOT discriminate a free slot from a held one. Vercel staff Amy Egan, asked about exactly this: 'The developer may have temporarily removed their production deployment while working on the project. Or `liny` could be the name of a team which reserves that subdomain due to the team name.' (community.vercel.com/t/vercel-app-subdomain-squatting-policy/1339, 2024-10-03; quote verified against the thread directly). So the fingerprint proves only that no deployment is currently served at that hostname - necessary but not sufficient for claimability. Paused (503 DEPLOYMENT_PAUSED), disabled (402), blocked (403) and retention-deleted (410) ARE distinguishable by status; the case that matters - project or team slug holds the name, production deployment absent - is not. Mechanism A is unaffected: a dangling custom domain is a different question and keeps its own evidence.",
-    "body_confirms_tenant_slot": false
+    "caveat": "claim_tenant_slot is UNKNOWN: Vercel documents the generated URL shapes but never says whether deleting a project releases its <project>.vercel.app production alias for a different team to take. claim_tenant_slot set true 2026-08-23 on a Vercel staff statement, NOT on documentation: Anshuman Bhardwaj (Vercel) - 'The .vercel.app domains from a deleted project are released back in the pool' (community.vercel.com/t/how-to-reclaim-a-deleted-vercel-app-domain-on-the-same-vercel-account/37938, 2026-04-08). No vercel.com docs page or changelog states this, so treat it as medium confidence. Community reports of a possible multi-day hold after deletion are user speculation and uncorroborated. body_confirms_tenant_slot FALSE, and this is the load-bearing finding: the 'The deployment could not be found on Vercel.' 404 does NOT discriminate a free slot from a held one. Vercel staff Amy Egan, asked about exactly this: 'The developer may have temporarily removed their production deployment while working on the project. Or `liny` could be the name of a team which reserves that subdomain due to the team name.' (community.vercel.com/t/vercel-app-subdomain-squatting-policy/1339, 2024-10-03; quote verified against the thread directly). So the fingerprint proves only that no deployment is currently served at that hostname - necessary but not sufficient for claimability. Paused (503 DEPLOYMENT_PAUSED), disabled (402), blocked (403) and retention-deleted (410) ARE distinguishable by status; the case that matters - project or team slug holds the name, production deployment absent - is not. Mechanism A is unaffected: a dangling custom domain is a different question and keeps its own evidence."
   },
   {
     "platform": "Azure App Service",
@@ -61,11 +55,11 @@
       "*.azurewebsites.net"
     ],
     "body_fingerprint": "404 Web Site not found",
-    "confirmation": "body",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Microsoft: App Service validates a custom hostname against the claimant's OWN app - the record must point at that app, or carry an `asuid.` TXT with that app's verification ID - which an attacker holding a differently-named app cannot satisfy. The slot itself does free up: 'Upon deletion of an App Service app ... the corresponding DNS is forbidden from reuse except by subscriptions that belong to the tenant of the subscription that originally owned the DNS', a time-boxed reservation after which the FQDN returns to the global pool.",
-    "caveat": "Azure has served several variants of this page ('Error 404 - Web app not found.'); confirm the body by hand if the fingerprint is the only evidence. Newer portal-created apps get a secure unique default hostname (<app>-<hash>.<region>.azurewebsites.net) that closes the tenant-slot route; the plain <app>.azurewebsites.net shape does not."
+    "caveat": "Azure has served several variants of this page ('Error 404 - Web app not found.'); confirm the body by hand if the fingerprint is the only evidence. Newer portal-created apps get a secure unique default hostname (<app>-<hash>.<region>.azurewebsites.net) that closes the tenant-slot route; the plain <app>.azurewebsites.net shape does not. 2026-08-25: slot_generated_pattern added, acting on the generated-hostname sentence above, which until now was prose nothing read. Matched against the SLOT (the final CNAME target), not the requested name - api.getcotrader.com carries none of the Azure shape while its target carries all of it. Verified against all 20 azurewebsites.net names in the 08-24 arms: matches the 9 generated hostnames, none of the 11 plain ones. NOTE the direction - this forces NO on a documented-true mechanism, the inverse of tenant_slot_exception_pattern, which reopens a documented-false one to UNKNOWN. They are not synonyms and no entry should carry both.",
+    "slot_generated_pattern": "-[a-z0-9]{16}\\.[a-z0-9]+-\\d{2}\\.azurewebsites\\.net$"
   },
   {
     "platform": "Surge",
@@ -73,9 +67,8 @@
       "*.surge.sh"
     ],
     "body_fingerprint": "project not found",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Surge.sh as Vulnerable (fingerprint 'project not found'); surge.sh custom-domain docs describe only CNAME/nameserver pointing with no ownership check.",
     "caveat": "claim_tenant_slot is UNKNOWN: Surge documents that the original publisher can republish to a torn-down name, but says nothing about a different account doing so."
   },
@@ -85,9 +78,8 @@
       "*.bitbucket.io"
     ],
     "body_fingerprint": "Repository not found",
-    "confirmation": "body",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Atlassian docs: Bitbucket Cloud site hosting has no custom-domain feature at all - 'you combine your workspace ID with the bitbucket.io domain suffix as your repository name' - so no foreign name can be attached. The workspace ID does free up: an Atlassian staff reply states 'After a workspace is deleted ... within 30 days. During this period, the workspace ID cannot be reused by other workspaces', and instructs a different user to take it once that lapses.",
     "caveat": null
   },
@@ -97,9 +89,8 @@
       "*.ghost.io"
     ],
     "body_fingerprint": "Site unavailable",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Ghost(Pro) custom-domain docs: the whole flow is a CNAME/A record plus 'enter your custom domain into the custom domain field, and click activate' - no TXT or verification token anywhere. can-i-take-over-xyz also lists Ghost as Vulnerable.",
     "caveat": "claim_tenant_slot is UNKNOWN: no Ghost doc states whether a deleted site's *.ghost.io subdomain is released or reserved."
   },
@@ -109,9 +100,8 @@
       "*.wordpress.com"
     ],
     "body_fingerprint": "Do you want to register",
-    "confirmation": "body",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "WordPress.com support: deleting a site permanently removes it and 'you can never reuse its WordPress.com address' - the slot is retired, not returned to the pool.",
     "caveat": "claim_custom_domain is UNKNOWN: WordPress.com's connect-a-subdomain docs recommend nameserver delegation and never state what the connection check accepts, so whether a domain the requester does not control would be refused is unsettled. Note that can-i-take-over-xyz's WordPress fingerprint ('Do you want to register X.wordpress.com?') describes the tenant-slot mechanism, not a custom-domain claim."
   },
@@ -121,9 +111,8 @@
       "*.pantheonsite.io"
     ],
     "body_fingerprint": "404 error unknown site!",
-    "confirmation": "body",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Pantheon custom-domain docs: after 'Connect Domain' you must 'Verify ownership by adding a new DNS TXT value or by uploading a file to a specific URL', and re-adding a previously deleted domain re-triggers verification. (can-i-take-over-xyz's Vulnerable row is stale against this.)",
     "caveat": "claim_tenant_slot is UNKNOWN: Pantheon documents the live-<site>.pantheonsite.io format but not whether a deleted site's machine name returns to the global pool."
   },
@@ -133,9 +122,8 @@
       "*.readme.io"
     ],
     "body_fingerprint": "The creators of this project are still working on making everything perfect!",
-    "confirmation": "body",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "ReadMe custom-domain docs: the CNAME must point at an account-scoped target <subdomain-hash>.readmessl.com, and proxied domains additionally need a `_readme.<subdomain>` TXT carrying that same hash - neither reproducible from another project.",
     "caveat": "claim_tenant_slot is UNKNOWN: no ReadMe doc covers whether a deleted project's *.readme.io subdomain returns to the pool."
   },
@@ -145,9 +133,8 @@
       "*.readthedocs.io"
     ],
     "body_fingerprint": "The link you have followed or the URL that you entered does not exist",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Read the Docs custom-domain guide says it outright: 'If you delete a domain, make sure to also remove the DNS records for that domain. Otherwise, another user may add the same domain to their project and serve that content from your domain (domain hijacking).'",
     "caveat": "claim_tenant_slot is UNKNOWN: the RTD FAQ's 'delete and re-create the project ... to get a new slug' is same-owner context, and the abandoned-project policy implies a review step for third parties, so the deleted-slug case is unsettled."
   },
@@ -157,9 +144,8 @@
       "*.helpjuice.com"
     ],
     "body_fingerprint": "We could not find what you're looking for",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Helpjuice custom-domain docs: the only step is a CNAME plus entering the domain in the Custom Domain field - no TXT, no verification. can-i-take-over-xyz also lists Helpjuice as Vulnerable.",
     "caveat": "claim_tenant_slot is UNKNOWN: no Helpjuice doc covers whether a cancelled account's *.helpjuice.com subdomain is freed."
   },
@@ -169,9 +155,8 @@
       "*.helpscoutdocs.com"
     ],
     "body_fingerprint": "No settings were found for this company",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Help Scout Docs custom-domain article: point a CNAME at the Docs site URL, then 'enter your full custom domain name ... in the Custom Domain field' - no ownership verification is mentioned. can-i-take-over-xyz also lists HelpScout as Vulnerable.",
     "caveat": "claim_tenant_slot is UNKNOWN: no Help Scout doc covers whether a deleted Docs site's *.helpscoutdocs.com subdomain is released."
   },
@@ -181,9 +166,8 @@
       "*.uptimerobot.com"
     ],
     "body_fingerprint": "page not found",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "UptimeRobot status-page docs: 'domain verification only checks for a CNAME record', and the target is the shared host stats.uptimerobot.com with no per-account component.",
     "caveat": "'page not found' is a generic string; a body-only match here is weak evidence. claim_tenant_slot is UNKNOWN: the docs never state the default status-page URL shape (path key vs subdomain) or whether that identifier is reusable after deletion."
   },
@@ -193,9 +177,8 @@
       "*.strikinglydns.com"
     ],
     "body_fingerprint": "PAGE NOT FOUND.",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Strikingly as Vulnerable (fingerprint 'PAGE NOT FOUND.'); Strikingly's own connect-a-domain article derives the CNAME value from the customer's own domain (www.yourdomain.com.s.strikinglydns.com) and shows 'connected' as soon as DNS resolves - no account-scoped secret, no TXT step.",
     "caveat": "claim_tenant_slot is UNKNOWN: the *.strikinglydns.com name is keyed off the customer's own domain rather than a tenant slug, and no doc covers what becomes of it once a site is deleted."
   },
@@ -206,9 +189,8 @@
       "*.ngrok-free.app"
     ],
     "body_fingerprint": "ngrok.io not found",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Ngrok as Vulnerable; ngrok's custom-domain docs describe only 'already own a domain name' plus a CNAME, with no verification step.",
     "caveat": "ngrok tunnels are ephemeral by design; a dangling CNAME here is usually a stale record, not a durable takeover. claim_tenant_slot is UNKNOWN: no ngrok doc covers whether a released reserved domain returns to the pool."
   },
@@ -218,9 +200,8 @@
       "*.furyns.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Gemfury changelog (2024-09-18 security improvements): Gemfury 'improved custom domain verification by ensuring each DNS target is unique, effectively preventing subdomain takeover attacks' - the furyns.com target is no longer a shared endpoint. A can-i-take-over-xyz commenter confirms 'it has been patched now' (2025-05-20).",
     "caveat": "claim_tenant_slot is UNKNOWN: Gemfury does not document whether a per-domain unique DNS target can be re-issued to a different account after deletion. Note the can-i-take-over-xyz table row still reads Vulnerable and is stale. body_fingerprint removed and confirmation downgraded to manual 2026-08-22: '404: This page could not be found' is the Next.js default 404 page, not a Gemfury signature - it matched 57 live Vercel-hosted Next.js sites in the 08-22 arms. With confirmation 'body' that string could have confirmed a takeover against any Next.js app that happened to sit on furyns.com."
   },
@@ -230,9 +211,8 @@
       "*.hatenablog.com"
     ],
     "body_fingerprint": "404 Blog is not found",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Hatena's custom-domain help describes only a CNAME to hatenablog.com plus entering the subdomain in settings, with no ownership verification. can-i-take-over-xyz lists HatenaBlog as Vulnerable, CI-verified.",
     "caveat": "claim_tenant_slot is UNKNOWN: Hatena's blog-deletion help is not reachable, and only third-party posts claim a deleted blog ID cannot be reused."
   },
@@ -243,9 +223,8 @@
       "*.myjetbrains.com"
     ],
     "body_fingerprint": "is not a registered InCloud YouTrack",
-    "confirmation": "body",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "JetBrains YouTrack Cloud domain-settings docs: the custom domain CNAME must target the account's own instance (yourcompany.youtrack.cloud), not a shared endpoint, so another instance cannot answer for it. The slot itself is released - the instance-cancellation doc says for trial, free and cancelled commercial instances alike 'we delete the instance and release the domain name without further notice.'",
     "caveat": null
   },
@@ -255,9 +234,8 @@
       "*.agilecrm.com"
     ],
     "body_fingerprint": "Sorry, this page is no longer available",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Agile CRM as Vulnerable (fingerprint 'Sorry, this page is no longer available.', issue #145).",
     "caveat": "Evidence for claim_custom_domain is can-i-take-over-xyz only and its row is NOT CI-verified; agilecrm.com blocks automated fetches so no vendor doc corroborates it. claim_tenant_slot is UNKNOWN for the same reason - no reachable doc on whether a cancelled account releases its <org>.agilecrm.com subdomain."
   },
@@ -267,9 +245,8 @@
       "*.animaapp.io"
     ],
     "body_fingerprint": "The page you were looking for does not exist",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Anima custom-domain docs: enter the domain, click '+ Add domain', copy the CNAME to custom.dev.animaapp.io; the only documented conflict check is 'Another playground is connected to your domain', which stops firing once the original playground is gone. can-i-take-over-xyz lists Anima as Vulnerable, CI-verified.",
     "caveat": "claim_tenant_slot is UNKNOWN: no Anima doc covers whether a deleted playground's *.animaapp.io name can be re-registered by another account."
   },
@@ -279,9 +256,8 @@
       "*.createsend.com"
     ],
     "body_fingerprint": "Trying to access your account?",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Campaign Monitor as Vulnerable (fingerprint 'Trying to access your account?', issue #275).",
     "caveat": "Evidence for claim_custom_domain is can-i-take-over-xyz only and its row is NOT CI-verified: every Campaign Monitor help URL is a Salesforce JS shell that serves no readable text, so nothing vendor-side corroborates it. claim_tenant_slot is UNKNOWN for the same reason."
   },
@@ -291,9 +267,8 @@
       "*.canny.io"
     ],
     "body_fingerprint": "Company Not Found",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Canny custom-domain help: add the domain in settings, then point a CNAME at cname.canny.io - a single shared host - with no TXT verification and no documented already-in-use conflict.",
     "caveat": "claim_tenant_slot is UNKNOWN: Canny's workspace-deletion article says only that the data is gone, nothing about the <company>.canny.io subdomain."
   },
@@ -303,9 +278,8 @@
       "*.surveysparrow.com"
     ],
     "body_fingerprint": "Account not found.",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "SurveySparrow custom-domain support article: 'we verify custom domains only using direct CNAME records' - the CNAME is the whole proof.",
     "caveat": "claim_tenant_slot is UNKNOWN: no SurveySparrow doc covers subdomain reuse after account deletion."
   },
@@ -315,9 +289,8 @@
       "*.read.uberflip.com"
     ],
     "body_fingerprint": "The URL you've accessed does not provide a hub",
-    "confirmation": "body",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Uberflip custom-domain help: three self-service steps - pick a subdomain, CNAME it to read.uberflip.com, then add it under Hub Options > Change Domain - with no verification step and no support involvement.",
     "caveat": "claim_tenant_slot is UNKNOWN: the documented CNAME target is the bare shared host read.uberflip.com with no tenant label, which would mean no slot exists to re-register - but the vendored pattern here is *.read.uberflip.com, which presumes one. The two disagree, so this stays unknown until the real target shape is confirmed."
   },
@@ -327,9 +300,8 @@
       "*.cargocollective.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Cargo custom-URL support article: point an A record at Cargo's IP or a CNAME at cargocollective.com, then 'enter your domain in your Cargo Settings' - no ownership verification, only a 'domain awaiting provisioning' state.",
     "caveat": "No stable body string for an unclaimed Cargo site; confirm by hand. claim_tenant_slot is UNKNOWN: Cargo's site-deletion article is silent on whether the site URL returns to the pool."
   },
@@ -339,9 +311,8 @@
       "*.helprace.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Helprace as Vulnerable, CI-verified (issue #115); the fingerprint 'Alias not configured! Admin of this Helprace account needs to set up domain alias' is exactly the state where a domain pointed at Helprace has no account claiming it.",
     "caveat": "Unclaimed Helprace targets 301-redirect to setup rather than serving a signature body; confirm by hand. claim_tenant_slot is UNKNOWN: no first-party Helprace doc on account deletion or subdomain reuse is reachable."
   },
@@ -351,11 +322,11 @@
       "*.trydiscourse.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Discourse as Vulnerable (issue #49); Discourse's own hosted-domain guide describes only 'Change Domain Name ... enter your new domain name and save', with no ownership-verification step.",
-    "caveat": "claim_tenant_slot is UNKNOWN: nothing on meta.discourse.org states whether a trial subdomain's name returns to the pool when the trial ends."
+    "caveat": "claim_tenant_slot is UNKNOWN: nothing on meta.discourse.org states whether a trial subdomain's name returns to the pool when the trial ends.",
+    "target_nxdomain": true
   },
   {
     "platform": "AWS Elastic Beanstalk",
@@ -363,11 +334,11 @@
       "*.elasticbeanstalk.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "AWS: Beanstalk has no hostname registration - the custom-domain doc describes a purely registrar-side CNAME to the environment's own <cname>.<region>.elasticbeanstalk.com, so an environment can only receive traffic already addressed to its own name. The slot itself is explicitly reusable: 'If you terminate an environment, you must also delete any CNAME mappings that you created, as other customers can reuse an available hostname.'",
-    "caveat": "Beanstalk environment names are re-creatable by any account in the same region; confirm the region in the CNAME."
+    "caveat": "Beanstalk environment names are re-creatable by any account in the same region; confirm the region in the CNAME.",
+    "target_nxdomain": true
   },
   {
     "platform": "Azure Cloud Service",
@@ -375,11 +346,11 @@
       "*.cloudapp.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Microsoft: classic Cloud Services expose no Azure-side custom-domain binding at all - the documented procedure is entirely registrar-side, a CNAME to '[myapp].cloudapp.net'. The slot is explicitly released: 'During the reservation period, only subscriptions that belong to the Microsoft Entra tenant ... can reuse it. After the reservation expires, any Azure subscription can claim the DNS name.'",
-    "caveat": null
+    "caveat": null,
+    "target_nxdomain": true
   },
   {
     "platform": "Azure VM",
@@ -387,11 +358,11 @@
       "*.cloudapp.azure.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Microsoft public-IP docs: there is no Azure-side hostname binding for a public IP; a custom domain is a record in your own zone. The DNS label is reusable by default - 'Each domain name label created must be unique within its Azure location', and the opt-in Domain Name Label Scope preview exists because 'This feature can help to prevent dangling DNS names which can be reused by malicious actors', i.e. unscoped labels are exactly that.",
-    "caveat": null
+    "caveat": null,
+    "target_nxdomain": true
   },
   {
     "platform": "Azure CDN",
@@ -399,11 +370,11 @@
       "*.azureedge.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Microsoft CDN custom-domain docs: 'Azure verifies that the CNAME record exists for the custom domain name you entered' - the record must resolve to the claimant's own *.azureedge.net endpoint, which an attacker with a differently-named endpoint cannot satisfy.",
-    "caveat": "claim_tenant_slot is UNKNOWN: Azure documents no reservation policy for a deleted *.azureedge.net endpoint name, and the App Service sentence about the name returning to the global pool has no CDN equivalent. Azure CDN classic is also closed to new onboarding and retires 2027-09-30, so this may become moot."
+    "caveat": "claim_tenant_slot is UNKNOWN: Azure documents no reservation policy for a deleted *.azureedge.net endpoint name, and the App Service sentence about the name returning to the global pool has no CDN equivalent. Azure CDN classic is also closed to new onboarding and retires 2027-09-30, so this may become moot.",
+    "target_nxdomain": true
   },
   {
     "platform": "Azure Blob Storage",
@@ -411,11 +382,11 @@
       "*.blob.core.windows.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Microsoft storage custom-domain docs: registration is CNAME-only and the record must name the claimant's own storage host, so a foreign name cannot be bound to a different account's account. (`asverify.` is a zero-downtime pre-registration path, not an extra proof.)",
-    "caveat": "claim_tenant_slot is UNKNOWN: Azure documents the block - 'The storage account was recently deleted. If a request to create the storage account comes from a different subscription and tenant than where it was previously located, it is denied for security purposes' - but never says whether that block expires."
+    "caveat": "claim_tenant_slot is UNKNOWN: Azure documents the block - 'The storage account was recently deleted. If a request to create the storage account comes from a different subscription and tenant than where it was previously located, it is denied for security purposes' - but never says whether that block expires.",
+    "target_nxdomain": true
   },
   {
     "platform": "Azure API Management",
@@ -423,11 +394,11 @@
       "*.azure-api.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Microsoft APIM custom-domain docs: every path demands proof - a certificate whose 'subject or subject alternative name (SAN) has to match the domain name', or, for the free managed cert, an `apimuid.` TXT 'to establish your ownership of the domain name'. The slot is reserved too: soft-delete docs say you can't reuse an instance name 'In a subscription other than the one used to deploy the original instance, even after the original instance is permanently deleted (purged) from Azure.'",
-    "caveat": "The APIM soft-delete doc contradicts itself on the slot: the categorical sentence above is followed by 'The restriction is in effect for several days or longer after deletion, depending on the subscription type', with no documented end. claim_tenant_slot: false is recorded on the categorical statement and is the weaker of the two values here."
+    "caveat": "The APIM soft-delete doc contradicts itself on the slot: the categorical sentence above is followed by 'The restriction is in effect for several days or longer after deletion, depending on the subscription type', with no documented end. claim_tenant_slot: false is recorded on the categorical statement and is the weaker of the two values here.",
+    "target_nxdomain": true
   },
   {
     "platform": "Azure HDInsight",
@@ -435,10 +406,10 @@
       "*.azurehdinsight.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": null,
-    "caveat": "Both mechanisms UNKNOWN. claim_custom_domain: no doc found on binding a custom hostname or TLS cert to the HDInsight cluster gateway, nor a statement that the gateway accepts only <cluster>.azurehdinsight.net. claim_tenant_slot: the only related sentence - 'If you are creating a cluster and re-using the cluster name from a previously created cluster, wait until the previous cluster deletion is completed' - is same-owner timing, not cross-tenant reuse."
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
+    "caveat": "Both mechanisms UNKNOWN. claim_custom_domain: no doc found on binding a custom hostname or TLS cert to the HDInsight cluster gateway, nor a statement that the gateway accepts only <cluster>.azurehdinsight.net. claim_tenant_slot: the only related sentence - 'If you are creating a cluster and re-using the cluster name from a previously created cluster, wait until the previous cluster deletion is completed' - is same-owner timing, not cross-tenant reuse.",
+    "target_nxdomain": true
   },
   {
     "platform": "Azure Service Bus",
@@ -446,10 +417,10 @@
       "*.servicebus.windows.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": null,
-    "caveat": "Both mechanisms UNKNOWN. claim_custom_domain: no Service Bus doc states either that custom hostnames are unsupported on the namespace endpoint or how one would be bound; absence of a feature in the docs is not proof of refusal. claim_tenant_slot: no Learn statement on the namespace-name reservation or cooldown after deletion."
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
+    "caveat": "Both mechanisms UNKNOWN. claim_custom_domain: no Service Bus doc states either that custom hostnames are unsupported on the namespace endpoint or how one would be bound; absence of a feature in the docs is not proof of refusal. claim_tenant_slot: no Learn statement on the namespace-name reservation or cooldown after deletion.",
+    "target_nxdomain": true
   },
   {
     "platform": "Netlify",
@@ -458,9 +429,8 @@
       "*.netlify.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
     "caveat": "Takeable only when the name is released on the platform; a suffix match alone never confirms it. Both mechanisms UNKNOWN: Netlify's own docs never mention ownership verification, and the only material on either question is user forum posts - which additionally contradict each other on whether a deleted site's subdomain is quarantined or released. A docs page or a staff reply would settle both. 2026-08-23: removed the inherited pre-2023 fingerprint. Not replaced: the current page's wording differs from a LIVE Netlify site's own 404 only in its tail (`exist on Netlify` vs `exist on this site`), and that discrimination was not verified first-hand."
   },
   {
@@ -469,9 +439,8 @@
       "*.myshopify.com"
     ],
     "body_fingerprint": "Sorry, this shop is currently unavailable",
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Shopify: 'You can't use the same myshopify.com domain to create a new store' - the slot is retired on deactivation.",
     "caveat": "claim_custom_domain is UNKNOWN: the documented TXT verification fires only in the conflict case - 'If your third-party domain is already connected to a different Shopify store ... You'll be asked to verify domain ownership' - while the plain connect flow is A/CNAME records plus 'Connect existing domain'. In the dangling state the original store no longer holds the domain, so the guard that would refuse an attacker is precisely the one that stops firing, and no doc covers that case."
   },
@@ -482,9 +451,8 @@
       "*.tumblr.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Tumblr changelog on deleted-account recovery: a username 'won't be available to register again until 30 days after you've deleted your account' - i.e. it does become registerable once the recovery window closes.",
     "caveat": "claim_custom_domain is UNKNOWN: Tumblr's domain-connection help documents the flow (tumblr.com/domains, checkout, select blog, A record) without ever saying whether ownership is verified or whether a domain already on another blog is refused."
   },
@@ -494,9 +462,8 @@
       "*.tilda.ws"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
     "caveat": "Both mechanisms UNKNOWN. claim_custom_domain: Tilda's custom-domain and error pages document NS delegation or an A record with no verification step AND no conflict error, which settles neither way; its 'verify domain ownership' page is about Google Search Console, not a gate on connecting. claim_tenant_slot: the free-subdomain page says nothing about a *.tilda.ws name being released when a project is deleted."
   },
   {
@@ -506,9 +473,8 @@
       "*.webflow.io"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Webflow: connecting a custom domain requires a `_webflow` TXT record beginning 'one-time-verification=', and separately 'Custom domains can only be connected to one Webflow site at a time.' The TXT is required regardless of conflict, so it is a real gate rather than a tie-breaker.",
     "caveat": "claim_tenant_slot is UNKNOWN: no help.webflow.com statement on whether a deleted site's *.webflow.io subdomain name is released."
   },
@@ -519,9 +485,8 @@
       "*.intercom.help"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Intercom Help Center custom-domain guide: the complete documented setup is entering the domain in settings and pointing a CNAME at custom.intercom.help - a shared regional host - with no TXT/token and no already-in-use check.",
     "caveat": "claim_tenant_slot is UNKNOWN: *.intercom.help as seen in CNAMEs is the shared target custom.intercom.help rather than a per-tenant slot, so mechanism B may not apply at all here; whether Intercom also issues per-workspace <slug>.intercom.help hostnames is unconfirmed."
   },
@@ -531,9 +496,8 @@
       "*.wixdns.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
     "caveat": "Both mechanisms UNKNOWN. claim_custom_domain: Wix documents the refusal 'This domain is associated with another Wix account', but that guard only fires while the domain is still attached to the original account - exactly the condition a dangling CNAME has already left - and no doc covers the released case. claim_tenant_slot: *.wixdns.net is Wix's shared custom-domain target, not a tenant namespace (that is wixsite.com/<site>), so it is unclear that a slot exists here to re-register."
   },
   {
@@ -542,9 +506,8 @@
       "*.trafficmanager.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Microsoft: Traffic Manager exposes no custom-domain or hostname binding - you point a CNAME at the profile from your own zone - so a foreign name cannot be attached to another subscription's profile. The slot is released: the TM FAQ says 'When you delete a Traffic Manager profile, the associated domain name is reserved for a period of time ... a different Azure tenant isn't able to use the same profile name until the reservation expires', and 'When the reservation expires, the name is made available to other tenants.'",
     "caveat": "No reliable body signature exists for an unclaimed Traffic Manager profile; confirm by hand. The tenant-slot window is delayed and its length is undocumented ('contact your account representative'), and a merely DISABLED profile's name is reserved indefinitely - so a freshly deleted profile is not immediately claimable."
   },
@@ -554,9 +517,8 @@
       "*.statuspage.io"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Atlassian Statuspage DNS docs: 'Create a TXT record on your domain, with a format of: status-page-domain-verification=<ORGANIZATION_CODE> ... This record allows us to ensure the domain belongs to you.'",
     "caveat": "claim_tenant_slot is UNKNOWN: Atlassian documents a 7-day cancellation window and a 30-60 day purge with the page 'suspended', but never says whether the statuspage.io subdomain of a permanently deleted page can be claimed by a different organization."
   },
@@ -567,9 +529,8 @@
       "*.fastlylb.net"
     ],
     "body_fingerprint": "Fastly error: unknown domain",
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Fastly domains docs: 'If a domain is used by a service in another Fastly account, it can't be used without being delegated', with errors 'Domain [name] is taken by another customer' / 'is owned by another customer', and delegation requires a DNS challenge token or a publicly-trusted TLS certificate. can-i-take-over-xyz also lists Fastly as Not vulnerable.",
     "caveat": "Fastly verifies domain ownership before serving a service, so this error page is NOT a takeover signal - a suffix match is a false positive for takeover. Label only. claim_tenant_slot is UNKNOWN: *.fastly.net CNAME targets are shared anycast endpoints (*.freetls.fastly.net, *.global.ssl.fastly.net) rather than customer-chosen labels, so mechanism B probably does not apply here, but no doc confirms that framing."
   },
@@ -579,9 +540,8 @@
       "*.cloudfront.net"
     ],
     "body_fingerprint": "The request could not be satisfied",
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "AWS CloudFront: 'To add an alternate domain name (CNAME) to a CloudFront distribution, you must attach to your distribution a trusted, valid TLS certificate that covers the alternate domain name. This ensures that only people with access to your domain's certificate can associate with CloudFront a CNAME related to your domain', and 'You cannot add an alternate domain name ... if the same alternate domain name already exists in another CloudFront distribution'. The slot is not claimable either: the distribution hostname is CloudFront-assigned (d111111abcdef8.cloudfront.net), not a label another account can request.",
     "caveat": "CloudFront refuses an alternate domain name already claimed elsewhere and requires certificate proof. Label only."
   },
@@ -592,9 +552,8 @@
       "*.elb.*.amazonaws.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "AWS: an ELB has no hostname-claim step - 'you can create a custom domain name and associate it with the DNS name for your Application Load Balancer', a mapping that lives entirely in the customer's own zone. And the FQDN is only half chosen: 'Each Application Load Balancer receives a default Domain Name System (DNS) name with the following syntax: name-id.elb.region.amazonaws.com', so another account naming its LB the same gets a different id.",
     "caveat": "ELB/ALB hostnames embed an account-scoped random suffix that another account cannot re-create, so a dangling ELB CNAME is record hygiene, not a takeover. Label only."
   },
@@ -605,9 +564,8 @@
       "c.storage.googleapis.com"
     ],
     "body_fingerprint": "NoSuchBucket",
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Google: 'To create a bucket that uses a domain name, you must establish that you are authorized to use the domain name', via Search Console. The slot itself is a shared first-come pool - 'Bucket names reside in a single namespace that is shared by all Cloud Storage users', 'The time it takes a deleted bucket's name to become available again is typically on the order of seconds', and 'If someone reuses your bucket's name, you cannot restore your deleted bucket'.",
     "caveat": "GCS requires Search Console domain verification before a bucket can carry the name. Label only - but note the tenant-slot lane is live here even though the custom-domain lane is not."
   },
@@ -618,11 +576,10 @@
       "*.web.app"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
-    "claim_evidence": "Firebase Hosting custom-domain docs: 'Firebase Hosting requires that you keep this TXT record continually present in your DNS settings to prove your ownership of the domain and to authorize Firebase to assign and renew SSL certificates for your site.'",
-    "caveat": "Firebase Hosting verifies the custom domain via a TXT challenge. Label only. claim_tenant_slot is UNKNOWN: the custom-domain docs say nothing about whether a firebaseapp.com / web.app site ID is released once a site or project is deleted."
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
+    "claim_evidence": "Firebase Hosting custom-domain docs: 'Firebase Hosting requires that you keep this TXT record continually present in your DNS settings to prove your ownership of the domain and to authorize Firebase to assign and renew SSL certificates for your site.' claim_tenant_slot researched and CLOSED 2026-08-25, on documentation, not inference. Additional sites: 'Deleting a site is a permanent action. If you delete a site, Firebase doesn't maintain records of deployed files or deployment history, and the SITE_ID cannot be reactivated by you or anyone else.' plus 'Must be globally unique within Firebase' (firebase.google.com/docs/hosting/multisites, retrieved 2026-08-25, quotes verified first-hand). 'or anyone else' answers third-party reclamation directly, which is the exact question and a stronger citation than any other entry in this file holds. Default site: 'you cannot delete the default site, which has the same SITE_ID as your Firebase project ID' (same page), so the only route to freeing it is deleting the project - and 'If you delete a project, the project ID is also deleted and can never be used again by any other project' (firebase.google.com/docs/projects/learn-more). Both routes closed.",
+    "caveat": "Firebase Hosting verifies the custom domain via a TXT challenge, so a dangling record pointing here is a dead pointer rather than an open slot: connecting it needs a TXT record in the victim's own zone. Label only. One residual gap, a footnote and not an unknown: the docs cover deleted ADDITIONAL sites and deleted PROJECTS, but never state outright whether a deleted project's default SITE_ID can later be taken as an additional site ID in a stranger's project. Both namespaces are documented closed, and nothing suggests an opening, so the boolean stays false. Note the contrast with Google Cloud Storage in this same file - claim_tenant_slot true on a documented seconds-long release window. Same vendor, opposite answer; this file is not making a blanket 'Google is safe' assumption."
   },
   {
     "platform": "GitLab Pages",
@@ -630,9 +587,8 @@
       "*.gitlab.io"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "GitLab Pages docs: a custom domain requires 'A DNS TXT record to verify your domain's ownership' (_gitlab-pages-verification-code.<domain>), 'Domain verification is required for GitLab.com users', and unverified domains are removed after 7 days.",
     "caveat": "GitLab requires a TXT verification record for Pages custom domains. Label only. claim_tenant_slot is UNKNOWN: GitLab documents a 30-day delayed deletion and a rename rule ('If you are changing the path so it can be claimed by another group or user, you must rename the group too'), but nothing on whether an unrelated user can claim a namespace path after final deletion."
   },
@@ -642,9 +598,8 @@
       "*.fly.dev"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "Fly.io custom-domain docs: 'To issue or renew a certificate, Fly.io needs to verify your domain through at least one of: an IPv6 address (AAAA record) pointing to your app, a CNAME _acme-challenge, or a _fly-ownership TXT record' - each of which requires control of the victim's DNS or of the app the record already points at.",
     "caveat": "Fly validates certificate issuance for the custom hostname. Label only. claim_tenant_slot is UNKNOWN: the docs say a Fly App 'is automatically given a fly.dev subdomain, based on the app's name' but never state whether destroying an app releases that name to other organizations."
   },
@@ -654,11 +609,10 @@
       "*.zendesk.com"
     ],
     "body_fingerprint": "Help Center Closed",
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Zendesk host-mapping/SSL docs check for 'a CNAME that points your host-mapped domain to <subdomain>.zendesk.com' - the claimant's own account subdomain - and remove invalid host mappings at renewal. can-i-take-over-xyz also lists Zendesk as Not vulnerable. The slot is not self-serve either: 'You can't use the subdomain if another company uses that subdomain', and one from an expired trial or cancelled account requires contacting Zendesk support.",
-    "caveat": "Zendesk host mapping must be configured by the subdomain owner. Label only. Note claim_tenant_slot: false is the weaker of the two values - the doc shows reclaim is a manual, ownership-checked support request, but never says the subdomain is permanently quarantined from unrelated new signups."
+    "caveat": "Zendesk host mapping must be configured by the subdomain owner. Label only. Note claim_tenant_slot: false is the weaker of the two values - the doc shows reclaim is a manual, ownership-checked support request, but never says the subdomain is permanently quarantined from unrelated new signups. 2026-08-25: claim_tenant_slot moved false -> null and slot_scope set to \"account\". The slot name is entirely user-chosen, so it is not closed by an unguessable component the way a generated hostname is - it is only unavailable while the account holds it. That is an open question capped at LOW, not a documented negative."
   },
   {
     "platform": "Squarespace",
@@ -667,9 +621,8 @@
       "*.squarespace.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Squarespace connect-a-domain docs: 'The first CNAME record verifies you own the domain using a unique code. If you don't add this CNAME, or if it's entered incorrectly, the domain will unlink from your site after 15 days.'",
     "caveat": "Squarespace verifies the domain in-account. Label only. claim_tenant_slot is UNKNOWN: ext-cust.squarespace.com is a shared endpoint rather than a per-tenant slot, so the tenant-slot question really concerns *.squarespace.com, and no doc says whether a deleted site's built-in URL is claimable by another account."
   },
@@ -680,9 +633,8 @@
       "*.hubspot.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "HubSpot DNS docs: the required CNAME value is '[your Hub ID].groupX.sites.hubspot.net' - an account-scoped target another portal cannot reproduce - and connecting a domain already added by another customer errors out.",
     "caveat": "HubSpot requires domain verification. Label only. claim_tenant_slot is UNKNOWN: no HubSpot doc says whether a Hub ID, and so its <hubid>.hs-sites.com hostname, can ever be issued to a different account after a portal is deleted."
   },
@@ -692,9 +644,8 @@
       "*.unbouncepages.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists Unbounce as Not vulnerable (issue #11, fingerprint 'The requested URL was not found on this server.').",
     "caveat": "Unbounce validates the domain against the account. Label only. Evidence for claim_custom_domain is can-i-take-over-xyz only - documentation.unbounce.com returns 403 to automated fetches, so no vendor doc corroborates it. claim_tenant_slot is UNKNOWN for the same reason: nothing states whether a deleted page's *.unbouncepages.com slug returns to a global pool. body_fingerprint removed 2026-08-22: 'The requested URL was not found on this server' is the stock Apache/Flask 404, not an Unbounce signature - it matched 108 Google Cloud Run pages in the 08-22 arms. confirmation is not_claimable so it could never produce a positive, but a string this generic can shadow a later, correct entry."
   },
@@ -704,9 +655,8 @@
       "*.uservoice.com"
     ],
     "body_fingerprint": "This UserVoice subdomain is currently available",
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "can-i-take-over-xyz lists UserVoice as Not vulnerable (issue #163); UserVoice's own domain-aliasing docs require the CNAME to point at 'yoursite.uservoice.com', the claimant's own subdomain.",
     "caveat": "UserVoice no longer permits claiming an arbitrary host-mapped domain. Label only. claim_tenant_slot is UNKNOWN: no UserVoice doc says whether a cancelled account's subdomain returns to the signup pool. Worth noting against that null - can-i-take-over-xyz's own UserVoice fingerprint is literally 'This UserVoice subdomain is currently available!', which hints the namespace does free up, but a scanner fingerprint is not a vendor statement."
   },
@@ -716,11 +666,11 @@
       "*.duckdns.org"
     ],
     "body_fingerprint": null,
-    "confirmation": "target_nxdomain",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "duckdns.org describes itself as 'a public DNS server that anyone can get a subdomain and use one of our provided scripts to update their record(s)' - it serves DNS only and hosts nothing, so there is no custom-domain feature through which a foreign name could be attached.",
-    "caveat": "Free open-registration dynamic DNS. claim_tenant_slot is UNKNOWN: duckdns.org documents that anyone can get A subdomain, but nothing on its site states whether a deleted or abandoned subdomain returns to the pool for a different account - the previous 'anyone can register the same name' claim in this file was never sourced. A duckdns statement on releasing deleted domains would settle it."
+    "caveat": "Free open-registration dynamic DNS. claim_tenant_slot is UNKNOWN: duckdns.org documents that anyone can get A subdomain, but nothing on its site states whether a deleted or abandoned subdomain returns to the pool for a different account - the previous 'anyone can register the same name' claim in this file was never sourced. A duckdns statement on releasing deleted domains would settle it.",
+    "target_nxdomain": true
   },
   {
     "platform": "Azure Container Apps",
@@ -728,9 +678,8 @@
       "*.azurecontainerapps.io"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Microsoft Container Apps custom-domain docs require both a CNAME and a 'TXT | asuid. followed by the subdomain | The domain verification code', plus 'Every domain name must be associated with a TLS/SSL certificate.' The default FQDN is also not requestable: the environment 'provides a default DNS suffix in the format <UNIQUE_IDENTIFIER>.<REGION_NAME>.azurecontainerapps.io' (e.g. myapp.happyhill-70162bb9.canadacentral.azurecontainerapps.io).",
     "caveat": "The default FQDN embeds the Container Apps environment's unguessable identifier (e.g. bluestone-1842589c.westeurope...); a stranger cannot recreate the same name, so this is a platform label only, not a takeover. Contrast *.cloudapp.azure.com, whose DNS label IS user-chosen. Microsoft documents the identifier as 'unique' without stating how it is derived, but either way it is not attacker-suppliable."
   },
@@ -740,9 +689,8 @@
       "*.pages.dev"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "A deleted Pages project frees its <project>.pages.dev name: creating a project with that name re-registers it (vendored caveat, carried forward as the specific factual claim it makes).",
     "caveat": "Cloudflare reserves some names, so confirm availability by hand; label only here. claim_custom_domain is UNKNOWN: the Pages custom-domain docs require an apex domain to 'be a zone on the Cloudflare account you have created your Pages project on' but say a subdomain needs only 'a custom CNAME record', and nowhere address a domain already active on another Cloudflare account or any ownership check for that case."
   },
@@ -752,11 +700,10 @@
       "*.workers.dev"
     ],
     "body_fingerprint": null,
-    "confirmation": "not_claimable",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "MEDIUM",
     "claim_evidence": "Cloudflare Workers Custom Domains docs: 'You cannot create a Custom Domain on a hostname with an existing CNAME DNS record or on a zone you do not own', and adding one requires 'An active Cloudflare zone'. The default hostname is account-scoped too - 'All Workers are assigned a workers.dev route ... following the syntax <YOUR_WORKER_NAME>.<YOUR_SUBDOMAIN>.workers.dev' - so reaching a worker slot means holding the victim's account subdomain.",
-    "caveat": "Names are <worker>.<account-subdomain>.workers.dev; the account subdomain is account-scoped and not blindly reclaimable. Label only."
+    "caveat": "Names are <worker>.<account-subdomain>.workers.dev; the account subdomain is account-scoped and not blindly reclaimable. Label only. 2026-08-25: claim_tenant_slot moved false -> null and slot_scope set to \"account\". The slot name is entirely user-chosen, so it is not closed by an unguessable component the way a generated hostname is - it is only unavailable while the account holds it. That is an open question capped at LOW, not a documented negative."
   },
   {
     "platform": "Render",
@@ -764,9 +711,8 @@
       "*.onrender.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": true,
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "HIGH",
     "claim_evidence": "A deleted Render service frees its <service>.onrender.com name: creating a service with that name re-registers it (vendored caveat, carried forward as the specific factual claim it makes).",
     "caveat": "Needs a human to confirm availability; label only here. claim_custom_domain is UNKNOWN: Render's custom-domain docs describe a 'Verify' button in the dashboard but never state what it checks, nor whether a domain already attached to another Render service is refused."
   },
@@ -776,12 +722,10 @@
       "*.up.railway.app"
     ],
     "body_fingerprint": "\"message\":\"Application not found\"",
-    "confirmation": "body",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "MEDIUM",
     "claim_evidence": "Railway domains docs: a custom domain needs both records - 'Railway uses the TXT record to confirm domain ownership before routing traffic', and 'If the TXT record is missing, requests to your custom domain will return a 404 error even after the CNAME resolves.' Fingerprint measured directly in 2026-08-22 captures: 1,987 responses over 112 hosts, every one carrying `x-railway-fallback: true`, and the string never appears without that header. The header is the truer signal; the body is a faithful proxy for it and needs no new plumbing. body_confirms_tenant_slot is false because Railway staff attribute the same fallback to owned apps whose edge routes were never installed.",
-    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'. claim_tenant_slot is UNKNOWN: Railway's docs show generated domains carrying an opaque code (g05ns7.up.railway.app) but never specify the format, and say nothing about a deleted service releasing its name.",
-    "body_confirms_tenant_slot": false
+    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. A guessed fingerprint would report 'checked, clean' where an absent one reports 'not checked'. claim_tenant_slot is UNKNOWN: Railway's docs show generated domains carrying an opaque code (g05ns7.up.railway.app) but never specify the format, and say nothing about a deleted service releasing its name. claim_tenant_slot set TRUE 2026-08-25 by OPERATOR DECISION, not on a vendor statement: Railway's docs still do not say that deleting a service releases its generated name, and no staff quote has been found either way. The decision rests on the measured vacancy instead - 1,975 captures over 111 hosts serving Railway's own `x-railway-fallback: true` with 'Application not found' - and grades MEDIUM, never HIGH, because body_confirms_tenant_slot stays false. Falsified by any Railway doc or staff statement that a freed service name is retired or reserved; revert to null if one appears."
   },
   {
     "platform": "Zeabur",
@@ -789,9 +733,8 @@
       "*.zeabur.app"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Zeabur public-networking docs: for a custom domain you 'enter your domain name ... and click the Create Domain button', then 'manually configure the DNS records' - a CNAME, or an A record for a root domain. No verification token or TXT challenge appears anywhere in the documented flow.",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_tenant_slot is UNKNOWN: the docs say a generated domain is available 'provided it is available', which establishes a shared global pool but not that a deleted name returns to it."
   },
@@ -801,9 +744,8 @@
       "*.run.app"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Google: 'You must verify domain ownership the first time you use that domain in the Google Cloud project', via Search Console. The generated hostname is not requestable either - it is 'https://[TAG---]SERVICE_NAME-PROJECT_NUMBER.REGION.run.app' (the project number is not another account's to hold) or a non-deterministic form whose SERVICE_IDENTIFIER 'contains a random hash' unpredictable before deployment.",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand."
   },
@@ -813,9 +755,8 @@
       "*.hf.space"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Hugging Face Spaces custom-domain docs: 'You'll need to add a CNAME record pointing your domain to hf.space', and 'Once the DNS is properly configured, you'll see a ready status' - the CNAME resolving to the shared hf.space host is the only stated check. (Gated to paid plans, which is a cost, not an ownership proof.)",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_tenant_slot is UNKNOWN: the hostname is owner-scoped (<owner>-<space>.hf.space) and HF states no position on whether a deleted account's namespace can be re-registered. Third-party research asserts it can; that is not vendor evidence."
   },
@@ -825,9 +766,8 @@
       "*.scalingo.io"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Scalingo custom-domain docs: the whole documented flow is 'fill the Name input' and 'Validate by clicking the Add button' (or `scalingo domains-add`), with automatic Let's Encrypt issuance - 'we use a CA named Let's Encrypt to automatically generate a certificate for every custom domain added to the platform' - and no challenge token.",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_tenant_slot is UNKNOWN: the default name is <app>.<region>.scalingo.io with no random or account component, but no doc says whether destroying an app frees it for another account."
   },
@@ -837,9 +777,8 @@
       "*.northflank.app"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Northflank docs: adding a domain means 'Add a new text (TXT) record with the name and token shown on Northflank ... Return to Northflank to verify the domain'. The generated hostname is not requestable either - the auto-assigned public-port domain is '[port-name]--[service-name]--[random-string].code.run'.",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. Note the pattern: Northflank's documented default service domain is *.code.run, and no Northflank doc mentions northflank.app at all - the provenance of this entry's pattern should be re-checked. The evidence above is for the documented *.code.run behaviour."
   },
@@ -849,12 +788,10 @@
       "*.replit.app"
     ],
     "body_fingerprint": "<title>This app isn&#39;t live yet</title>",
-    "confirmation": "body",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "UNKNOWN",
     "claim_evidence": "Replit custom-domain docs: a domain needs an A record plus a `replit-verify=...` TXT, and 'The replit-verify=... TXT record must stay in your DNS for the full lifetime of the domain' because Replit uses it for certificate issuance and renewal. Vacancy page measured in 2026-08-22 captures (3 of 7 hosts, 404). Research reported this platform as having no known fingerprint; our own captures carried one. Entity-encoded apostrophe is quoted as observed - if Replit changes the encoding the match simply fails, which is the safe direction.",
-    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_tenant_slot is UNKNOWN: the docs give the format '<your-live-app-subdomain-name>.replit.app' with no random or account component, but never cover what happens to it when a deployment is deleted.",
-    "body_confirms_tenant_slot": false
+    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_tenant_slot is UNKNOWN: the docs give the format '<your-live-app-subdomain-name>.replit.app' with no random or account component, but never cover what happens to it when a deployment is deleted."
   },
   {
     "platform": "Koyeb",
@@ -862,9 +799,8 @@
       "*.koyeb.app"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": true,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "HIGH",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Koyeb domains docs: attaching a domain is create it in the Domains tab, 'add a CNAME record to your DNS provider', then Refresh - 'TLS certificates are automatically provisioned for all domains by default with no additional actions from your side', and no token or TXT challenge appears. The slot is a different story: the assigned subdomain is '<YOUR_APP_NAME>-<YOUR_KOYEB_ORGANIZATION>-<HASH>.koyeb.app', embedding both an organization name and a hash another account cannot supply.",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand."
   },
@@ -874,11 +810,9 @@
       "*.modal.run"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": null,
-    "claim_tenant_slot": false,
-    "claim_evidence": "Modal web-endpoint docs: URLs are 'https://<source>--<label>.modal.run' where 'The source component represents the Workspace and Environment where the App is deployed' - the hostname embeds the workspace name, which per Modal's workspaces doc 'is based on your GitHub username, but may be randomly generated if that name is taken or invalid'. Not a slot a stranger can register.",
-    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_custom_domain is UNKNOWN: Modal documents only 'You'll be asked to update your domain DNS records with your domain name registrar and then validate the configuration in Modal', never which records, so whether a verification token is involved is unsettled."
+    "claim_custom_domain": "UNKNOWN",
+    "claim_tenant_slot": "UNKNOWN",
+    "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand. claim_custom_domain is UNKNOWN: Modal documents only 'You'll be asked to update your domain DNS records with your domain name registrar and then validate the configuration in Modal', never which records, so whether a verification token is involved is unsettled. 2026-08-25: claim_tenant_slot moved false -> null and slot_scope set to \"account\". The slot name is entirely user-chosen, so it is not closed by an unguessable component the way a generated hostname is - it is only unavailable while the account holds it. That is an open question capped at LOW, not a documented negative. Prior claim_evidence, retained verbatim: Modal web-endpoint docs: URLs are 'https://<source>--<label>.modal.run' where 'The source component represents the Workspace and Environment where the App is deployed' - the hostname embeds the workspace name, which per Modal's workspaces doc 'is based on your GitHub username, but may be randomly generated if that name is taken or invalid'. Not a slot a stranger can register."
   },
   {
     "platform": "Google App Engine",
@@ -886,9 +820,8 @@
       "*.appspot.com"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": false,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "NO",
     "claim_evidence": "Google: App Engine custom domains go through Search Console - 'Select Verify a new domain ... Enter your naked domain name ... and click Verify'. The slot never frees up at all: 'Project IDs are unique and permanent. Once a project is fully deleted, its ID can't be reused.'",
     "caveat": "The unclaimed-slot body is UNOBSERVED in our data - every capture we hold is of a claimed slot - so no fingerprint is asserted; confirm by hand."
   },
@@ -898,9 +831,8 @@
       "*.ts.net"
     ],
     "body_fingerprint": null,
-    "confirmation": "manual",
-    "claim_custom_domain": false,
-    "claim_tenant_slot": null,
+    "claim_custom_domain": "NO",
+    "claim_tenant_slot": "MEDIUM",
     "claim_evidence": "claim_custom_domain false on structure, not on a vendor statement: a ts.net name is derived from the tailnet, and Funnel serves only the node's own MagicDNS name - there is no feature that attaches an external custom domain to a ts.net hostname, so mechanism A has nothing to attach.",
     "caveat": "claim_tenant_slot is UNKNOWN and is the load-bearing question: nothing in Tailscale's documentation states whether a deleted tailnet's name returns to the pool. Names come in two shapes with very different exposure - auto-generated hex (tail177fbd.ts.net, 40 of the 43 seen) is drawn from a large enough space that re-acquiring a SPECIFIC one may be infeasible even if recycling happens, while the word-pair form (chicken-kanyu.ts.net, 3 of 43) is a much smaller dictionary space. Funnel gives a hijacked name real public DNS and a Let's Encrypt certificate, so the impact if it is claimable is a fully working HTTPS endpoint on a name clients already trust. Resolve by testing tailnet deletion and rename behaviour before treating any of this as actionable."
   }

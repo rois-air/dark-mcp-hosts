@@ -30,13 +30,19 @@ def _capture(ip, port, host, observed_at):
 
 def _verdict(host, port, status, takeoverable, method="NONE", platform=None,
              confidence="low", rdap_status="INCONCLUSIVE"):
+    """`takeoverable` is kept as the ARGUMENT name - it is what these fixtures
+    are expressing - but the row now carries the two fields `is_claim` reads.
+    NOTHING + HIGH is the claim; APP + NO is any settled negative."""
     return {
         "target_id": f"{host}:{port}", "host": host,
         "resolution_status": status,
         "judged_host": host,
         "rdap_status": rdap_status,
         "verdict": {
-            "takeoverable": takeoverable, "method": method,
+            "method": method,
+            "served": "NOTHING" if takeoverable else "APP",
+            "claimable": {"grade": "HIGH" if takeoverable else "NO",
+                          "via": "rdap", "reason": None},
             "platform": platform, "confidence": confidence, "review": False,
         },
     }
@@ -119,7 +125,7 @@ def test_output_has_run_header_with_funnel_and_one_record_per_target(tmp_path):
     header = on_disk["header"]
     assert header["funnel"]["targets_classified"] == 2
     assert header["funnel"]["dark_candidates"] == 1
-    assert header["funnel"]["takeoverable"] == 1
+    assert header["funnel"]["claims"] == 1
     assert len(on_disk["candidates"]) == 2
 
 
@@ -193,7 +199,7 @@ def test_dark_takeoverable_candidates_sort_first(tmp_path):
     on_disk = read_stage(str(output_path))
     first = on_disk["candidates"][0]
     assert first["target"] == "ghost.example.com:443"
-    assert first["verdict"]["takeoverable"] is True
+    assert s6_output.is_claim(first["verdict"]) is True
 
 
 def test_rdap_status_survives_into_json_and_csv_not_collapsed_to_inconclusive(tmp_path):
@@ -426,7 +432,14 @@ def _cand(mcp_state, resolution_status, dark_hosts, takeover_verdicts):
 
 
 def _v(host, **over):
-    verdict = {"takeoverable": True, "review": False, "confidence": "high"}
+    """`takeoverable=` is still accepted as the fixture's vocabulary, but it now
+    sets the two fields `is_claim` actually reads - passing it as a bare key
+    would be silently ignored, which is how these tests started passing empty."""
+    claim = over.pop("takeoverable", True)
+    verdict = {"served": "NOTHING" if claim else "APP",
+               "claimable": {"grade": "HIGH" if claim else "NO",
+                             "via": "rdap", "reason": None},
+               "review": False, "confidence": "high"}
     verdict.update(over)
     return {"host": host, "verdict": verdict}
 

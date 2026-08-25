@@ -20,6 +20,9 @@ import subprocess
 import sys
 from collections import Counter
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from darkhosts.stages.s4_takeover import is_claim  # noqa: E402
+
 STAGES = ["01_seed.json", "01_seed_stats.json", "02_captures.jsonl",
           "03_state.json", "04_verdicts.json", "05_llm.json"]
 
@@ -66,7 +69,7 @@ def main(run_dir, name, why):
     verdicts_path = os.path.join(snap, "04_verdicts.json")
     verdicts = rows(verdicts_path, "verdicts") if os.path.exists(verdicts_path) else []
     tk = [v for v in verdicts
-          if isinstance(v.get("verdict"), dict) and v["verdict"].get("takeoverable")]
+          if isinstance(v.get("verdict"), dict) and is_claim(v["verdict"])]
 
     llm_note = "stage 5 not run"
     llm_path = os.path.join(snap, "05_llm.json")

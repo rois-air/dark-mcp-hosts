@@ -7,49 +7,104 @@ pull the current platform list from https://github.com/EdOverflow/can-i-take-ove
 re-derive the fields below per platform, and replace platforms.json in place.
 The loader and the match_cname/body_matches API do not need to change.
 
-TWO MECHANISMS, NOT ONE
------------------------
-There are two independent ways to end up serving somebody else's hostname on a
-hosting platform, and a platform can be exposed to either, both, or neither.
-platforms.json answers them separately because the answers genuinely differ -
-Render and Cloudflare Pages are false on the first and true on the second.
+FIVE FIELDS. TWO ARE ALWAYS THERE, THREE ARE OPTIONAL.
+-----------------------------------------------------
+Rewritten 2026-08-25. The schema used to carry nine fields and stage 4 computed
+a grade from five of them, which meant no reader could see a platform's answer
+by reading its entry. Now the entry STATES the answer and the caveat says why.
+The grade is read, never assembled.
+
+THE TWO GRADED FIELDS - "could somebody else take this name?"
+
+Both are one of HIGH / MEDIUM / LOW / NO / UNKNOWN, and both describe the
+WORLD, never our tooling. Whether we happen to be able to demonstrate a claim
+is a separate question, asked at publish time - see auto_confirmable below.
+Grading a genuinely claimable slot down because we lack a fingerprint would be
+a statement about us wearing the costume of a statement about the platform.
 
 `claim_custom_domain` - MECHANISM A, claim the custom domain.
     mcp.law.ai CNAMEs to the platform. An attacker adds mcp.law.ai as a custom
     domain to THEIR OWN, differently-named resource and the platform starts
-    serving it. True when the CNAME is the platform's only check; false when
+    serving it. HIGH when the CNAME is the platform's only check. NO when
     something the attacker cannot produce stands in the way - a TXT/ACME
     challenge, a certificate covering the name, an "already in use by another
-    account" refusal, or a validation rule of the form "the record must point
-    at YOUR resource" (which an attacker with a different resource name fails).
-    Also false where the platform has no custom-domain feature at all, since
-    then there is no way to attach a foreign name to your own resource.
+    account" refusal, or a rule of the form "the record must point at YOUR
+    resource". Also NO where the platform has no custom-domain feature at all.
 
 `claim_tenant_slot` - MECHANISM B, claim the tenant slot.
     The name IS myapp.platform.tld, or CNAMEs to it. The tenant deleted their
-    project, freeing `myapp` in the platform's namespace; an attacker registers
-    that name and inherits the hostname. True when deleted names go back in the
-    pool; false when the platform reserves them permanently, or when the
-    hostname embeds something the attacker cannot request - a random hash, an
-    account subdomain, a project number.
+    project, freeing `myapp`; an attacker takes that name and inherits the
+    hostname. HIGH when deleted names go back in the pool and the whole name is
+    requestable. NO when the platform retires them, or the hostname embeds
+    something unrequestable. Between those:
+      MEDIUM  plausible but not shown - the docs are silent on release while the
+              namespace is visibly shared and first-come (Cloudflare Workers,
+              Fly.io before its staff quote, Railway), or the mechanism is
+              documented true but our observable cannot confirm THIS instance
+              (Vercel: the 404 does not separate a free slot from a team-held
+              one).
+      LOW     the slot IS an account, not a resource inside one - a GitHub
+              username, a Cloudflare account subdomain, a Modal workspace.
+              Claiming it means registering an account, a different and much
+              weaker claim.
 
-Both are tri-state. `null` means UNKNOWN: no vendor documentation or other
-authoritative source settled it. Unknown is an open question, so stage 4 routes
-it to review - never to silence, and never to takeoverable. Every non-null
-value carries `claim_evidence` naming the source it came from; every null says
-why in `caveat`.
+Both routes are scored independently and the HIGHEST grade wins; the verdict
+records which one won in `claimable.via`. A NO on one route says nothing about
+the other, and letting it speak for both is how a real finding gets silenced.
 
-`confirmation` is a THIRD, orthogonal question: not "is this exploitable" but
-"can we tell without a human", since a CNAME suffix match alone only proves
-"points at this platform" - a live app on the same platform CNAMEs to the same
-suffix:
-  body            - the platform serves a recognisable unclaimed-resource page
-  target_nxdomain - the target itself stops resolving when unclaimed; there is
-                    no body to match (Azure family, Elastic Beanstalk, Discourse)
-  manual          - nothing here can confirm it automatically
-  not_claimable   - no automatic confirmation is wanted; the entry is kept for
-                    the platform label only (stage 4 wants `platform` populated
-                    whether claimable or not).
+UNKNOWN is the null contract: no vendor documentation or other authoritative
+source settled it. Absence of research is never a negative. Every graded answer
+carries `claim_evidence` naming its source; every UNKNOWN says in `caveat` what
+was searched and came up empty, so nobody re-runs the same dead end.
+
+THE THREE OPTIONAL FIELDS
+
+`body_fingerprint` (33 entries) - a string the platform serves on its own
+    unclaimed-resource page. Needed because a CNAME suffix match alone only
+    proves "points at this platform": a live app on the same platform CNAMEs to
+    the same suffix. Absent means we hold nothing to match, and a MISSING
+    fingerprint is never read as a clean negative - a guessed one is worse than
+    none, which is why Netlify's was removed rather than replaced.
+
+`target_nxdomain` (10 entries) - the CNAME target itself stops resolving when
+    the resource is gone, so there is no body to match and DNS settles it on
+    its own (Azure family, Elastic Beanstalk, Discourse).
+
+`slot_generated_pattern` (1 entry) - a regex over the SLOT hostname: the name
+    itself when it IS the slot, or the FINAL CNAME TARGET when a custom domain
+    points at one. A match forces mechanism B to NO regardless of the graded
+    value, because the platform generated part of that hostname and an attacker
+    cannot request it back.
+
+    This is the ONLY rule stage 4 still computes, and it earns that because no
+    per-platform value can express it - one entry has to give two different
+    answers depending on the name. Azure App Service is the case:
+      workofarttattoo-qulab-mcp.azurewebsites.net              -> HIGH
+      bookrails-api-dncnephzd9eqhsa6.centralus-01.azure...net  -> NO
+    Both were published as findings until this field existed; the second was a
+    false positive, and the caveat describing the hash shape had been sitting in
+    the entry as prose that nothing read.
+
+    NOT the same field as `tenant_slot_exception_pattern`, and pointing the
+    OPPOSITE way: that one fires only when the value is already NO and reopens
+    it to UNKNOWN. This one closes a route the value opens. No entry should
+    carry both.
+
+WHAT WAS REMOVED, AND WHY IT IS NOT COMING BACK
+
+`confirmation` held four strings doing three different jobs. `body` restated
+`body_fingerprint is not None` and had already drifted from it on 6 entries;
+`manual` restated its absence; `not_claimable` was a second opinion on
+claimability that CONTRADICTED the graded fields - Google Cloud Storage carried
+`not_claimable` beside a documented, seconds-long, genuinely claimable release
+window, and Fly.io's was derived purely from certificate-validation docs while
+its app-name namespace stood wide open, turning 10 dark fly.dev names into false
+clean negatives. Only `target_nxdomain` said something nothing else held, so
+that survives as a boolean.
+
+`body_confirms_tenant_slot` and `slot_scope` were grade modifiers. Their effect
+is now written into the grade itself (MEDIUM and LOW respectively) with the
+reasoning in the caveat, where a reader finds it.
 """
 import fnmatch
 import json
@@ -100,7 +155,12 @@ def mechanism_value(platform, mechanism, host):
     """
     value = platform[mechanism]
     pattern = platform.get("tenant_slot_exception_pattern")
-    if (mechanism == "claim_tenant_slot" and value is False and pattern
+    # `value == "NO"`, not `value is False`. When the mechanisms became graded
+    # strings this guard silently stopped firing - the same inert-predicate bug
+    # the field itself was added to fix, reintroduced by the schema change.
+    # Heroku's Review Apps were reaching the judge as a documented negative
+    # again, which is exactly what this exists to prevent.
+    if (mechanism == "claim_tenant_slot" and value == "NO" and pattern
             and re.search(pattern, (host or "").lower())):
         return None
     return value
@@ -126,14 +186,19 @@ def body_matches(text, platform):
 
 
 def auto_confirmable(platform):
-    """Whether a CNAME match on this platform can become a finding with no
-    human in the loop: `body` and `target_nxdomain` can, `manual` and
-    `not_claimable` cannot.
+    """Whether a match on this platform can become a finding with no human in
+    the loop: we hold a body fingerprint to match, or a dead CNAME target
+    settles it.
 
-    This is all the retired `vulnerable` boolean ever held - it equalled
-    `confirmation in {body, target_nxdomain}` for all 73 entries, so it was a
-    denormalised copy of `confirmation` and never an independent claim about
-    exploitability. Named here so the dark lane, whose behaviour is unchanged,
-    says what it actually keys off.
+    Derived, not stored. The retired `confirmation` field held this as one of
+    four strings, and two of its values were doing another field's job:
+    `body` merely restated `body_fingerprint is not None` (and had already
+    drifted from it on 6 entries), while `not_claimable` was a second, sometimes
+    CONTRADICTING opinion about claimability - Google Cloud Storage carried
+    `not_claimable` alongside a documented, claimable tenant slot. What is left
+    is the real question, and it is deliberately kept OUT of the grade:
+    `claim_*` says whether someone could take the name, this says whether we can
+    show it. Folding the second into the first would have graded a genuinely
+    claimable slot down for a shortcoming of ours rather than of the world.
     """
-    return platform["confirmation"] in ("body", "target_nxdomain")
+    return bool(platform.get("body_fingerprint") or platform.get("target_nxdomain"))

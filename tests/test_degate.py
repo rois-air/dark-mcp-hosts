@@ -17,6 +17,7 @@ from darkhosts import config, rdap
 from darkhosts.rdap_cache import RdapCache
 from darkhosts.platforms import match_cname
 from darkhosts.stages import s4_takeover
+from darkhosts.stages.s4_takeover import is_claim
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 from darkhosts.util_net import RegistryThrottle
 
@@ -97,7 +98,7 @@ def test_the_get_goes_to_the_name_under_test_not_the_cname_target(tmp_path):
     rows = _run(tmp_path, client, degate=True)
 
     assert client.calls == ["https://app.example.com/"]
-    assert rows[0]["verdict"]["takeoverable"] is False
+    assert is_claim(rows[0]["verdict"]) is False
     assert rows[0]["verdict"]["confidence"] == "high"
     assert rows[0]["verdict"]["review"] is False
 
@@ -110,9 +111,20 @@ def test_an_unclaimed_slot_on_a_live_name_is_takeoverable(tmp_path):
     rows = _run(tmp_path, client, degate=True)
 
     assert rows[0]["verdict"] == {
-        "takeoverable": True, "method": "PROVIDER_FINGERPRINT",
-        "platform": "Vercel", "confidence": "high", "review": False,
-        "reason": "resolving_mechanism_confirmed",
+        "method": "PROVIDER_FINGERPRINT",
+        "platform": "Vercel", "confidence": "high",
+        # Vercel's own not-found body for THIS name: the slot is measurably
+        # empty. Two routes are in play - claim_custom_domain true (HIGH) and
+        # claim_tenant_slot true with a body that cannot see the slot (MEDIUM) -
+        # and the highest wins, naming the route it came from.
+        "served": "NOTHING",
+        "claimable": {"grade": "HIGH", "via": "custom_domain", "reason": None},
+        "review": False,
+        # Was resolving_mechanism_confirmed. Vercel's tenant slot is graded
+        # MEDIUM rather than documented-true, so the branch that names a
+        # confirmed mechanism no longer fires; the custom-domain route still
+        # reaches HIGH and the verdict is unchanged where it counts.
+        "reason": "resolving_reclaim_undocumented",
         # RDAP is not applicable to a resolving name, so nothing was parsed
         "rdap_lifecycle": None}
     # RDAP must NOT have been asked: the name resolves, so its apex is
@@ -134,25 +146,34 @@ def test_a_get_that_never_landed_is_not_a_clean_negative(tmp_path):
     _setup(tmp_path, "app.example.com", _live_cname("app.example.com", SHARED))
     rows = _run(tmp_path, Dead(), degate=True)
 
-    assert rows[0]["verdict"]["takeoverable"] is False
+    assert is_claim(rows[0]["verdict"]) is False
     assert rows[0]["verdict"]["confidence"] == "low"
     assert rows[0]["verdict"]["review"] is True
 
 
-def test_a_platform_with_no_body_fingerprint_is_never_fetched(tmp_path):
-    """No fingerprint means no GET can match, so the request is pure footprint
-    with no information in it. Railway is also `claim_custom_domain: false` -
-    Railway confirms domain ownership with a TXT record before it routes any
-    traffic - so it is not queued for review either: a documented negative must
-    not resurface as a question."""
+def test_reopening_railways_tenant_slot_reopens_the_request_too(tmp_path):
+    """Railway, and the cost of grading its tenant slot MEDIUM on 2026-08-25.
+
+    Mechanism A is a documented NO - Railway verifies a TXT record before it
+    routes any traffic. Mechanism B was `null`, and a NO plus an unresearched
+    question still counted as settled, so the name was answered for free.
+
+    Grading B MEDIUM makes the question live, and a live question is worth one
+    GET: Railway does hold a body fingerprint, so the request can actually
+    match something. This is the footprint side of that decision, pinned here
+    rather than discovered in a run - the same trade `_settled_negative` makes
+    everywhere, now falling the other way for 111 hosts.
+    """
     _setup(tmp_path, "app.example.com",
            _live_cname("app.example.com", "svc.up.railway.app"))
-    client = FakeClient({})   # any request raises
+    client = FakeClient({"https://app.example.com/": FakeResponse(404, b"nothing to match")})
     rows = _run(tmp_path, client, degate=True)
 
-    assert client.calls == []
-    assert rows[0]["verdict"]["takeoverable"] is False
-    assert rows[0]["verdict"]["review"] is False
+    assert client.calls == ["https://app.example.com/"]
+    assert is_claim(rows[0]["verdict"]) is False
+    # Both routes are still pinned by name: the shut door and the open question.
+    assert rows[0]["verdict"]["claimable"] == {"grade": "MEDIUM", "via": "tenant_slot",
+                                               "reason": None}
 
 
 def test_a_platform_that_prevents_the_custom_domain_lane_is_a_clean_negative(tmp_path):
@@ -170,8 +191,13 @@ def test_a_platform_that_prevents_the_custom_domain_lane_is_a_clean_negative(tmp
     rows = _run(tmp_path, client, degate=True)
 
     assert client.calls == []
-    assert rows[0]["verdict"]["takeoverable"] is False
-    assert rows[0]["verdict"]["review"] is False
+    assert is_claim(rows[0]["verdict"]) is False
+    # Was `review is False` for "answered rather than queued". The answer is now
+    # named outright, which is the stronger assertion: a documented NO on the one
+    # mechanism this lane tests. Nothing was fetched, so the SLOT is still
+    # unobserved and review (which now means only that) is True.
+    assert rows[0]["verdict"]["claimable"] == {"grade": "NO", "via": "custom_domain", "reason": None}
+    assert rows[0]["verdict"]["review"] is True
 
 
 def test_an_unknown_mechanism_is_reviewed_never_silently_dropped(tmp_path):
@@ -180,7 +206,7 @@ def test_an_unknown_mechanism_is_reviewed_never_silently_dropped(tmp_path):
     `claim_custom_domain` is null. A null is an open question: it must reach a
     human, not fall through to "nothing here". Under the old single boolean this
     name reported as nothing at all - not takeoverable, not even queued."""
-    assert match_cname("site.pages.dev")["claim_custom_domain"] is None
+    assert match_cname("site.pages.dev")["claim_custom_domain"] == "UNKNOWN"
     _setup(tmp_path, "app.example.com", _live_cname("app.example.com", "site.pages.dev"))
     # An unknown DOES buy one request now (changed 2026-08-23). The old rule
     # said a body "cannot answer it", which conflated two questions: a body
@@ -194,7 +220,7 @@ def test_an_unknown_mechanism_is_reviewed_never_silently_dropped(tmp_path):
     rows = _run(tmp_path, client, degate=True)
 
     assert client.calls == ["https://app.example.com/"]
-    assert rows[0]["verdict"]["takeoverable"] is False
+    assert is_claim(rows[0]["verdict"]) is False
     assert rows[0]["verdict"]["review"] is True
 
 
@@ -207,7 +233,7 @@ def test_a_platform_that_frees_its_tenant_slot_is_visible_not_silent(tmp_path):
     the slot is judged on claim_tenant_slot and comes out as a finding to look
     at."""
     render = match_cname("svc.onrender.com")
-    assert render["claim_tenant_slot"] is True
+    assert render["claim_tenant_slot"] == "HIGH"
     assert render["claim_custom_domain"] is not True   # the lanes disagree
 
     monkey = pytest.MonkeyPatch()
@@ -224,7 +250,7 @@ def test_a_platform_that_frees_its_tenant_slot_is_visible_not_silent(tmp_path):
     assert rows[0]["host"] == "svc.onrender.com"
     assert rows[0]["verdict"]["platform"] == "Render"
     assert rows[0]["verdict"]["review"] is True        # visible...
-    assert rows[0]["verdict"]["takeoverable"] is False  # ...but never claimed unconfirmed
+    assert is_claim(rows[0]["verdict"]) is False  # ...but never claimed unconfirmed
 
 
 def test_direct_tenant_names_are_judged_by_default(tmp_path):
@@ -242,7 +268,7 @@ def test_direct_tenant_names_are_judged_by_default(tmp_path):
     assert rows[0]["verdict"]["platform"] == "Render"
     # Render's claim_tenant_slot is null and no body was captured here, so the
     # honest answer is an open question - never a silent negative.
-    assert rows[0]["verdict"]["takeoverable"] is False
+    assert is_claim(rows[0]["verdict"]) is False
     assert rows[0]["verdict"]["review"] is True
 
 
@@ -264,7 +290,7 @@ def test_the_live_get_can_be_turned_off_without_touching_the_dark_lane(tmp_path,
     rows = _run(tmp_path, client, degate=True)
 
     assert client.calls == []
-    assert rows[0]["verdict"]["takeoverable"] is False
+    assert is_claim(rows[0]["verdict"]) is False
     assert rows[0]["verdict"]["review"] is True
 
 
@@ -278,7 +304,7 @@ def test_the_body_lane_still_confirms_a_DARK_name(tmp_path):
     client = FakeClient({"https://ghost.vercel.app/": FakeResponse(404, VERCEL_UNCLAIMED)})
     rows = _run(tmp_path, client, degate=True)
 
-    assert rows[0]["verdict"]["takeoverable"] is True
+    assert is_claim(rows[0]["verdict"]) is True
     assert rows[0]["verdict"]["confidence"] == "high"
     # RDAP first (the name is dark, so its registration is a live question),
     # then the one body confirmation.
@@ -431,14 +457,14 @@ def test_the_shared_ingress_answer_alone_never_decides(monkeypatch):
         verdict, rdap_status = await s4_takeover._build_verdict_for_host(
             "claimed.example", dns_live_on_vercel, None, None, CONTACT, None, {})
         assert asked == ["claimed.example"], "asked the ingress, not the name"
-        assert verdict["takeoverable"] is True     # this rigged body says unclaimed
+        assert is_claim(verdict) is True     # this rigged body says unclaimed
         assert rdap_status == rdap.NOT_APPLICABLE
 
     asyncio.run(go())
 
 
 def test_a_platform_exposed_only_by_the_OTHER_mechanism_is_still_probed(tmp_path):
-    """Azure App Service is claim_custom_domain=False, claim_tenant_slot=True.
+    """Azure App Service is claim_custom_domain="NO", claim_tenant_slot="HIGH".
     Choosing the mechanism from the arrival shape alone - "has a CNAME, so ask
     about custom domains" - dropped its 11 census names to a clean negative with
     no request. But a freed Azure slot still answers "404 Web Site not found",
@@ -454,7 +480,7 @@ def test_a_platform_exposed_only_by_the_OTHER_mechanism_is_still_probed(tmp_path
     rows = _run(tmp_path, client, degate=True)
 
     assert client.calls == ["https://app.example.com/"]
-    assert rows[0]["verdict"]["takeoverable"] is True
+    assert is_claim(rows[0]["verdict"]) is True
     assert rows[0]["verdict"]["confidence"] == "high"
 
 
@@ -470,5 +496,12 @@ def test_a_freed_slot_that_stops_resolving_is_left_to_the_dark_lane(tmp_path):
     rows = _run(tmp_path, client, degate=True)
 
     assert client.calls == []
-    assert rows[0]["verdict"]["takeoverable"] is False
-    assert rows[0]["verdict"]["review"] is False
+    assert is_claim(rows[0]["verdict"]) is False
+    # The property under test is that mechanism B is NOT counted here, and that
+    # is now directly visible: `via` names the only route that was scored. Under
+    # the old boolean it could only be inferred from review staying False.
+    assert rows[0]["verdict"]["claimable"] == {"grade": "NO", "via": "custom_domain", "reason": None}
+    # `review` is pinned rather than dropped: it was False and is now True,
+    # because nothing was fetched and the slot is therefore unobserved. That is
+    # all review means now.
+    assert rows[0]["verdict"]["review"] is True

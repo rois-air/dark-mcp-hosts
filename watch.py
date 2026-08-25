@@ -41,6 +41,7 @@ import httpx
 from darkhosts import config, rdap
 from darkhosts.rdap_cache import RdapCache
 from darkhosts.stages import s4_takeover
+from darkhosts.stages.s4_takeover import is_claim
 from darkhosts.stages.s2_probe import resolve_host
 from darkhosts.adapters import is_ephemeral_tunnel
 from darkhosts.stages.s3_classify import is_ip_literal
@@ -248,7 +249,7 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
     prov = all_provenance(snapshot_root)
     for r in judged:
         r["provenance"] = prov.get(r["host"], "UNKNOWN")
-    took = [r for r in judged if r["verdict"]["takeoverable"]]
+    took = [r for r in judged if is_claim(r["verdict"])]
     current = {
         "date": datetime.date.today().isoformat(),
         "names_watched": len(names),
@@ -261,7 +262,7 @@ async def main(contact, progress, resolver=None, client=None, rdap_bootstrap=Non
         "takeoverable": took,
         # Renamed from dark_not_takeoverable for the same reason. Still retained
         # in full, so a later run can see one flip.
-        "not_takeoverable": [r for r in judged if not r["verdict"]["takeoverable"]],
+        "not_takeoverable": [r for r in judged if not is_claim(r["verdict"])],
         # A takeoverable count is not a count of anything actionable: a
         # SCANNER_PTR_LABEL row is a name a scanner found attached to an IP, and
         # registering it intercepts no client. Published here so a caveat can

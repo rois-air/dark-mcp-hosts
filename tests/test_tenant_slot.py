@@ -18,6 +18,7 @@ from darkhosts.adapters import PUBLIC_SUFFIXES, provider_owned_suffix
 from darkhosts.platforms import (PLATFORMS, PROVIDER_SUFFIXES, match_cname,
                                  mechanism_value)
 from darkhosts.stages import s4_takeover
+from darkhosts.stages.s4_takeover import is_claim
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
 CONTACT = "you@example.org"
@@ -136,14 +137,17 @@ def test_usability_outranks_the_method_the_body_came_from(tmp_path):
 
 def test_GET_then_root_still_decides_among_usable_bodies(tmp_path):
     """Usability sorts above the old preference; it does not replace it. Root via
-    GET is byte-for-byte the request _confirm_body would have made."""
+    GET is byte-for-byte the request _confirm_body would have made.
+
+    The third slot is True because every usable capture here is a 200 - it is
+    the occupancy fold (T36), not the body pick, and the two are independent."""
     _setup(tmp_path, "taken.vercel.app", LIVE)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/mcp", "POST", "<html>from POST</html>", 200)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/mcp", "GET", "<html>from /mcp</html>", 200)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/", "GET", "<html>from root</html>", 200)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/", "POST", "<html>later POST</html>", 405)
     bodies = s4_takeover._load_host_evidence(str(tmp_path / "02_captures.jsonl"))
-    assert bodies["taken.vercel.app"] == ("<html>from root</html>", 200, False)
+    assert bodies["taken.vercel.app"] == ("<html>from root</html>", 200, True)
 
 
 def test_a_slot_whose_only_body_is_a_method_refusal_is_a_question_not_an_answer(tmp_path):
@@ -155,7 +159,7 @@ def test_a_slot_whose_only_body_is_a_method_refusal_is_a_question_not_an_answer(
     _setup(tmp_path, "refused.vercel.app", LIVE)
     _capture(tmp_path, "refused.vercel.app", LIVE, "/", "GET", "405 Not Allowed", 405)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["review"] is True
     assert row["verdict"]["confidence"] == "low"
 
@@ -167,21 +171,31 @@ def test_an_occupied_slot_is_a_clean_negative_with_no_request(tmp_path):
     _setup(tmp_path, "taken.vercel.app", LIVE)
     _capture(tmp_path, "taken.vercel.app", LIVE, "/", "GET", "<html>a real app</html>", 200)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["confidence"] == "high"
     assert row["verdict"]["review"] is False
 
 
-def test_a_vacant_slot_on_an_unestablished_mechanism_goes_to_review(tmp_path):
-    """Vercel's claim_tenant_slot is null. The platform saying "no deployment"
-    is a HIGH-confidence observation with an unknown consequence, which is what
-    review is for - and never takeoverable, per platforms.json's null rule."""
+def test_a_vacant_slot_whose_body_cannot_see_the_slot_grades_medium(tmp_path):
+    """Was ..._on_an_unestablished_mechanism_goes_to_review, which asserted
+    review True on the strength of "a HIGH-confidence observation with an unknown
+    consequence". The observation and the consequence are now separate fields,
+    and the assertion is stronger for it: the slot IS observed empty (Vercel
+    served its own not-found page for this exact name), so review - which now
+    means only "unobserved" - is False, and the unknown consequence is stated as
+    a grade instead of parked in a queue.
+
+    MEDIUM, not HIGH: claim_tenant_slot is true, but body_confirms_tenant_slot
+    is false, so this body proves the RESOURCE is absent without proving the
+    SLOT is free. Still never takeoverable, per platforms.json's null rule."""
     _setup(tmp_path, "vacant.vercel.app", LIVE)
     _capture(tmp_path, "vacant.vercel.app", LIVE, "/", "GET", VERCEL_UNCLAIMED, 404)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
+    assert row["verdict"]["served"] == "NOTHING"
+    assert row["verdict"]["claimable"] == {"grade": "MEDIUM", "via": "tenant_slot", "reason": None}
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["confidence"] == "high"
-    assert row["verdict"]["review"] is True
+    assert row["verdict"]["review"] is False
 
 
 def test_a_fingerprint_that_cannot_see_the_slot_never_confirms_it(tmp_path):
@@ -190,20 +204,28 @@ def test_a_fingerprint_that_cannot_see_the_slot_never_confirms_it(tmp_path):
     true - a released username IS claimable - but this body cannot show the
     slot is released, so it must not confirm one."""
     entry = next(e for e in PLATFORMS if e["platform"] == "GitHub Pages")
-    assert entry["claim_tenant_slot"] is True
-    assert entry["body_confirms_tenant_slot"] is False
+    assert entry["claim_tenant_slot"] == "LOW"
+    # body_confirms_tenant_slot is gone; its effect is the MEDIUM in the entry.
+
 
     _setup(tmp_path, "someuser.github.io", LIVE)
     _capture(tmp_path, "someuser.github.io", LIVE, "/", "GET", PAGES_NO_SITE, 404)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
-    assert row["verdict"]["review"] is True
+    # The page IS the platform's fingerprint, so the slot is measurably empty -
+    # `review` (now "we could not observe it") is therefore False, where it used
+    # to be True. What the body cannot settle is the GRADE, and that is where it
+    # is now said: true mechanism, body that cannot see the slot -> MEDIUM,
+    # capped to LOW because the slot is a GitHub account, not a resource in one.
+    assert row["verdict"]["served"] == "NOTHING"
+    assert row["verdict"]["claimable"] == {"grade": "LOW", "via": "tenant_slot", "reason": None}
+    assert is_claim(row["verdict"]) is False
+    assert row["verdict"]["review"] is False
 
 
 # ---- nothing under a provider suffix is dropped silently --------------
 
-def test_a_dark_name_under_an_unvendored_provider_reaches_review(tmp_path,
-                                                                 monkeypatch):
+def test_a_dark_name_under_an_unvendored_provider_is_never_a_silent_negative(
+        tmp_path, monkeypatch):
     """Absence from platforms.json means "not researched", never "not
     takeoverable". Reading it the other way left 23 dark .ts.net names scored
     NONE while Tailscale Funnel was simply missing from the database."""
@@ -212,8 +234,19 @@ def test_a_dark_name_under_an_unvendored_provider_reaches_review(tmp_path,
     _setup(tmp_path, "app.unvendored.example", DARK)
     row = _run(tmp_path)[0]
     assert row["verdict"]["method"] == "PROVIDER_TENANT_SLOT"
+    # Was `review is True`. The "not researched, never not-takeoverable" rule is
+    # unchanged and now says so directly: no route could be scored at all, so
+    # `via` is None and the grade is UNKNOWN. That is a stricter assertion than
+    # the boolean - it distinguishes this row from a documented NO, which the
+    # old review flag could not.
+    assert row["verdict"]["claimable"] == {"grade": "UNKNOWN", "via": None, "reason": s4_takeover.UNKNOWN_PLATFORM_UNVENDORED}
+    assert is_claim(row["verdict"]) is False
+    # The name is dark, so nothing is on the slot - that half IS settled.
+    assert row["verdict"]["served"] == "NOTHING"
+    # But it DOES go to review, on the other axis: an UNKNOWN grade is a
+    # question a human can move by researching the provider, which is exactly
+    # what was missing when Tailscale Funnel was absent from the file.
     assert row["verdict"]["review"] is True
-    assert row["verdict"]["takeoverable"] is False
     # And no registry was asked about a suffix its answer could not describe.
     assert row["rdap_status"] == "NOT_APPLICABLE"
 
@@ -225,8 +258,12 @@ def test_a_dark_name_on_an_unresearched_platform_is_a_question_not_a_negative(tm
     _setup(tmp_path, "node.tail1.ts.net", DARK)
     row = _run(tmp_path)[0]
     assert row["verdict"]["platform"] == "Tailscale Funnel"
-    assert row["verdict"]["takeoverable"] is False
-    assert row["verdict"]["review"] is True
+    assert is_claim(row["verdict"]) is False
+    # Was `review is True`. The null mechanism is still never silence - it is
+    # now GRADED as the open question it is, which names which question is open
+    # where the boolean could not.
+    assert row["verdict"]["claimable"] == {"grade": "MEDIUM", "via": "tenant_slot", "reason": None}
+    assert row["verdict"]["review"] is False
 
 
 # ---- a mechanism can be false for a platform but open for a NAME ------
@@ -242,14 +279,14 @@ def test_a_dark_name_on_an_unresearched_platform_is_a_question_not_a_negative(tm
     # matching sends a name to a human; under-matching hides a takeover.
     ("myapp-pr-123.herokuapp.com", None),
     # Everything else keeps the documented platform answer.
-    ("liftventures-metabase.herokuapp.com", False),          # bare, but legacy
-    ("ai-success-story-20f19ed7769b.herokuapp.com", False),  # post-2023
-    ("myapp.herokuapp.com", False),
+    ("liftventures-metabase.herokuapp.com", "NO"),          # bare, but legacy
+    ("ai-success-story-20f19ed7769b.herokuapp.com", "NO"),  # post-2023
+    ("myapp.herokuapp.com", "NO"),
 ])
 def test_the_review_app_shape_reopens_herokus_tenant_slot(host, expected):
     heroku = next(e for e in PLATFORMS if e["platform"] == "Heroku")
-    assert heroku["claim_tenant_slot"] is False, "platform-wide answer"
-    assert mechanism_value(heroku, "claim_tenant_slot", host) is expected
+    assert heroku["claim_tenant_slot"] == "NO", "platform-wide answer"
+    assert mechanism_value(heroku, "claim_tenant_slot", host) == expected
 
 
 def test_the_exception_touches_only_the_tenant_slot_mechanism():
@@ -257,14 +294,14 @@ def test_the_exception_touches_only_the_tenant_slot_mechanism():
     Review Apps carve-out is about the identifier on the built-in domain."""
     heroku = next(e for e in PLATFORMS if e["platform"] == "Heroku")
     assert mechanism_value(heroku, "claim_custom_domain",
-                           "myapp-pr123.herokuapp.com") is True
+                           "myapp-pr123.herokuapp.com") in ("HIGH", "MEDIUM", "LOW")
 
 
 def test_platforms_without_an_exception_pattern_are_unaffected():
     vercel = next(e for e in PLATFORMS if e["platform"] == "Vercel")
     assert "tenant_slot_exception_pattern" not in vercel
     assert mechanism_value(vercel, "claim_tenant_slot",
-                           "anything-pr123.vercel.app") is True
+                           "anything-pr123.vercel.app") in ("HIGH", "MEDIUM", "LOW")
 
 
 # ---- occupancy needs no platform fingerprint --------------------------
@@ -280,12 +317,12 @@ def test_a_live_app_settles_a_platform_that_has_no_fingerprint(tmp_path):
     # Tailscale Funnel, not Railway: Railway grew a fingerprint on 2026-08-23
     # and can no longer stand for the fingerprint-less case.
     funnel = next(e for e in PLATFORMS if e["platform"] == "Tailscale Funnel")
-    assert funnel["body_fingerprint"] is None and funnel["confirmation"] == "manual"
+    assert funnel["body_fingerprint"] is None and not funnel.get("target_nxdomain")
 
     _setup(tmp_path, "svc.tail1.ts.net", LIVE)
     _capture(tmp_path, "svc.tail1.ts.net", LIVE, "/", "GET", "<html>real app</html>", 200)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["confidence"] == "high"
     assert row["verdict"]["review"] is False
 
@@ -298,7 +335,7 @@ def test_an_mcp_server_answering_404_is_still_an_occupied_slot(tmp_path):
     _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET",
              '{"jsonrpc":"2.0","error":{"code":-32601,"message":"Method not found"}}', 404)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["review"] is False
 
 
@@ -309,7 +346,7 @@ def test_a_bare_404_without_a_fingerprint_stays_a_question(tmp_path):
     _setup(tmp_path, "svc.tail1.ts.net", LIVE)
     _capture(tmp_path, "svc.tail1.ts.net", LIVE, "/", "GET", "<html>not found</html>", 404)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["review"] is True
 
 
@@ -340,8 +377,16 @@ def test_a_documented_negative_still_buys_no_request(tmp_path):
            {"status": "OK", "a": ["203.0.113.10"], "aaaa": [],
             "cname_chain": ["svc.up.railway.app"]})
     row = _run(tmp_path)[0]                        # NoNetwork: any GET raises
-    assert row["verdict"]["takeoverable"] is False
-    assert row["verdict"]["review"] is False
+    assert is_claim(row["verdict"]) is False
+    # The property under test is the FOOTPRINT - NoNetwork above is the whole
+    # assertion, and it is unchanged. `review is False` used to ride along on it
+    # and no longer can: not spending a request means the slot stays unobserved,
+    # which is exactly what review now reports. The clean negative it used to
+    # stand for is on `claimable` instead (mechanism A documented false; the
+    # tenant-slot route is the open half, and outranks it).
+    assert row["verdict"]["served"] == "UNKNOWN"
+    assert row["verdict"]["review"] is True
+    assert row["verdict"]["claimable"] == {"grade": "MEDIUM", "via": "tenant_slot", "reason": None}
 
 
 def test_a_handshake_anywhere_outranks_a_not_found_page_elsewhere(tmp_path):
@@ -361,7 +406,7 @@ def test_a_handshake_anywhere_outranks_a_not_found_page_elsewhere(tmp_path):
     assert mcp_seen is True, "but the handshake is remembered"
 
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["review"] is False
 
 
@@ -379,8 +424,16 @@ def test_railway_fallback_page_is_vacant_but_still_a_question(tmp_path):
     _setup(tmp_path, "svc.up.railway.app", LIVE)
     _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", RAILWAY_FALLBACK, 404)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
-    assert row["verdict"]["review"] is True
+    assert is_claim(row["verdict"]) is False
+    # Was `review is True` for "still a question". Which question is now named:
+    # the slot is measurably empty (served NOTHING - Railway's own fallback), and
+    # what nobody has established is whether a freed Railway slot returns to the
+    # pool. claim_tenant_slot is null, so the route grades UNKNOWN. That is a
+    # published answer, not a queue entry: no human re-reading this same body
+    # improves it.
+    assert row["verdict"]["served"] == "NOTHING"
+    assert row["verdict"]["claimable"] == {"grade": "MEDIUM", "via": "tenant_slot", "reason": None}
+    assert row["verdict"]["review"] is False
     assert row["verdict"]["confidence"] == "high"
 
 
@@ -392,6 +445,14 @@ def test_railway_tenant_404_is_now_a_settled_negative(tmp_path):
     _setup(tmp_path, "svc.up.railway.app", LIVE)
     _capture(tmp_path, "svc.up.railway.app", LIVE, "/", "GET", '{"detail":"Not Found"}', 404)
     row = _run(tmp_path)[0]
-    assert row["verdict"]["takeoverable"] is False
-    assert row["verdict"]["review"] is False
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["confidence"] == "high"
+    # `review is False` used to ride on the branch label - the verdict reason is
+    # resolving_fingerprint_mismatch, i.e. "someone else's app". `served` is
+    # measured rather than labelled, and a 404 is deliberately NOT occupancy (it
+    # is the one status a platform's not-found page shares with a deployed
+    # app's), so what we actually observed is UNKNOWN and review is now True.
+    # The two disagree on purpose: the branch's confident reading is the older
+    # claim, and the measurement is the one that can be checked.
+    assert row["verdict"]["served"] == "UNKNOWN"
+    assert row["verdict"]["review"] is True

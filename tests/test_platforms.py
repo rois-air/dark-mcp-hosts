@@ -12,8 +12,9 @@ def _platform(name):
 
 FIXTURE_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "http_bodies")
 
-REQUIRED_KEYS = {"platform", "cname_patterns", "body_fingerprint", "confirmation",
+REQUIRED_KEYS = {"platform", "cname_patterns", "body_fingerprint",
                  "claim_custom_domain", "claim_tenant_slot", "caveat"}
+GRADES = {"HIGH", "MEDIUM", "LOW", "NO", "UNKNOWN"}
 MECHANISMS = ("claim_custom_domain", "claim_tenant_slot")
 
 
@@ -32,7 +33,7 @@ def test_match_cname_custom_domain_claimable_platform_says_so():
     platform = match_cname("foo.vercel.app")
     assert platform is not None
     assert platform["platform"] == "Vercel"
-    assert platform["claim_custom_domain"] is True
+    assert platform["claim_custom_domain"] == "HIGH"
 
 
 def test_match_cname_no_match_returns_none():
@@ -46,7 +47,7 @@ def test_body_match_not_claimable_platform_says_the_custom_domain_lane_is_shut()
     which is a mechanism-A statement."""
     fastly = _platform("Fastly")
     assert body_matches("Fastly error: unknown domain, service not found", fastly)
-    assert fastly["claim_custom_domain"] is False
+    assert fastly["claim_custom_domain"] == "NO"
 
 
 def test_body_matches_is_false_for_a_page_no_platform_serves():
@@ -84,7 +85,7 @@ def test_duckdns_is_unknown_on_the_tenant_slot_not_asserted_claimable():
     platform = match_cname("abandoned.duckdns.org")
     assert platform is not None
     assert platform["platform"] == "DuckDNS"
-    assert platform["claim_tenant_slot"] is None
+    assert platform["claim_tenant_slot"] == "UNKNOWN"
 
 
 def test_azure_container_apps_labelled_but_not_takeoverable():
@@ -94,7 +95,7 @@ def test_azure_container_apps_labelled_but_not_takeoverable():
     assert platform["platform"] == "Azure Container Apps"
     # Recognised, not a takeover - and now on the field that says why: the
     # environment identifier in the FQDN is not attacker-suppliable.
-    assert platform["claim_tenant_slot"] is False
+    assert platform["claim_tenant_slot"] == "NO"
 
 
 def test_confirmation_no_longer_dictates_whether_a_platform_is_claimable():
@@ -107,20 +108,46 @@ def test_confirmation_no_longer_dictates_whether_a_platform_is_claimable():
     Cloudflare Pages and Render both free their tenant slot on delete."""
     claimable_but_unconfirmable = [
         p["platform"] for p in PLATFORMS
-        if p["confirmation"] in {"not_claimable", "manual"}
-        and (p["claim_custom_domain"] or p["claim_tenant_slot"])
+        if not auto_confirmable(p)
+        and {p["claim_custom_domain"], p["claim_tenant_slot"]} & {"HIGH", "MEDIUM", "LOW"}
     ]
     assert "Cloudflare Pages" in claimable_but_unconfirmable
     assert "Render" in claimable_but_unconfirmable
 
 
-def test_auto_confirmable_is_what_the_retired_vulnerable_flag_meant():
-    """`vulnerable` was a denormalised copy of `confirmation`. Nothing is lost by
-    deleting it because this predicate reproduces it exactly, and naming it says
-    what it was actually for."""
+def test_auto_confirmable_is_derived_from_the_two_fields_that_carry_a_signal():
+    """`confirmation` held this as one of four strings and two of those values
+    were doing another field's job - `body` restated `body_fingerprint is not
+    None` and had drifted from it on 6 entries. Derived, it cannot drift.
+
+    Deliberately NOT part of the grade: `claim_*` says whether someone could
+    take the name, this says whether WE can show it. Fly.io is the proof the
+    two are independent - HIGH with nothing able to confirm it."""
     for platform in PLATFORMS:
-        expected = platform["confirmation"] in {"body", "target_nxdomain"}
+        expected = bool(platform.get("body_fingerprint")
+                        or platform.get("target_nxdomain"))
         assert auto_confirmable(platform) is expected, platform["platform"]
+    fly = next(p for p in PLATFORMS if p["platform"] == "Fly.io")
+    assert fly["claim_tenant_slot"] == "HIGH" and not auto_confirmable(fly)
+
+
+def test_no_entry_carries_the_deleted_fields():
+    """`confirmation` contradicted the graded fields (Google Cloud Storage:
+    not_claimable beside a documented claimable slot). `body_confirms_tenant_slot`
+    and `slot_scope` were grade modifiers whose effect is now IN the grade.
+    A re-added one would be a second, silent opinion."""
+    for platform in PLATFORMS:
+        for dead in ("confirmation", "body_confirms_tenant_slot", "slot_scope"):
+            assert dead not in platform, (platform["platform"], dead)
+
+
+def test_the_two_slot_patterns_never_appear_on_the_same_entry():
+    """They point OPPOSITE ways: slot_generated_pattern forces NO on a graded
+    value, tenant_slot_exception_pattern reopens a NO to UNKNOWN. An entry with
+    both would have the first silently override the second."""
+    for platform in PLATFORMS:
+        assert not (platform.get("slot_generated_pattern")
+                    and platform.get("tenant_slot_exception_pattern")), platform["platform"]
 
 
 def test_every_entry_answers_both_mechanisms_and_cites_any_answer_it_gives():
@@ -131,13 +158,13 @@ def test_every_entry_answers_both_mechanisms_and_cites_any_answer_it_gives():
     for platform in PLATFORMS:
         values = [platform[m] for m in MECHANISMS]
         for mechanism, value in zip(MECHANISMS, values):
-            assert value in (True, False, None), (platform["platform"], mechanism)
-        if any(v is not None for v in values):
+            assert value in GRADES, (platform["platform"], mechanism, value)
+        if any(v != "UNKNOWN" for v in values):
             evidence = platform.get("claim_evidence")
             assert isinstance(evidence, str) and evidence.strip(), platform["platform"]
         else:
-            # Nothing asserted, so nothing to cite - but the caveat has to say
-            # why, or the entry is silently undecided.
+            # Both UNKNOWN, so nothing to cite - but the caveat has to say why,
+            # or the entry is silently undecided.
             assert "claim_evidence" not in platform, platform["platform"]
             assert platform["caveat"], platform["platform"]
 

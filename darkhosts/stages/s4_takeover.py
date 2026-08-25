@@ -15,24 +15,46 @@ Two lanes, evaluated per dark target (NO_DNS, DANGLING_CNAME, DEAD_A_RECORD):
 For a name that RESOLVES, Lane B asks platforms.json which of its two takeover
 mechanisms applies (see darkhosts/platforms.py) and reads THAT field:
 reached-by-CNAME asks `claim_custom_domain`, the-name-IS-the-slot asks
-`claim_tenant_slot`. `false` is a clean negative; `null` is an unknown and
-routes to review, never to silence; `true` still needs the body confirmation
-before anything is reported takeoverable.
+`claim_tenant_slot`. `false` is a clean negative; `null` is an unknown and is
+graded as one, never silenced; `true` still needs the body confirmation before
+anything is reported takeoverable.
 
 DEAD_A_RECORD with neither lane confirming anything is a live IP that
-merely refused every connection - takeoverable=false, confidence=low,
-flagged for manual review rather than silently dropped.
+merely refused every connection - takeoverable=false, confidence=low.
+
+WHAT A VERDICT SAYS
+-------------------
+Every verdict carries two INDEPENDENT fields, plus two views over them:
+
+  served    - what is on the slot: NOTHING / APP / UNKNOWN. Measured, from DNS
+              and from bodies stage 2 already captured. Never an opinion.
+  claimable - could somebody else take it: {"grade", "via"}, grade one of
+              HIGH / MEDIUM / LOW / NO / UNKNOWN. Read from platforms.json and
+              RDAP. Never an observation.
+  review    - DERIVED (`_needs_review`): served UNKNOWN, or grade UNKNOWN.
+              Both are questions a human can actually move - go look at what
+              this thing serves, or go read the vendor's docs.
+
+There is no `takeoverable` field. It was a single boolean answering both
+questions at once, which is how "the slot is empty but nobody has established
+whether this platform's freed slots return to the pool" and "somebody could
+definitely claim this" became the same word. A consumer that wants the old
+meaning asks for it directly - `served == "NOTHING" and grade == "HIGH"` - and
+`is_claim()` below is that expression, named once so the four consumers cannot
+drift apart. Removed rather than derived-and-emitted: a stored copy of a
+derivable fact is what let the two questions merge in the first place.
 """
 import asyncio
 import datetime
 import os
+import re
 
 import dns.asyncresolver
 import httpx
 
 from .. import config, rdap
 from ..adapters import AWS_GENERIC_SUFFIXES, is_ephemeral_tunnel, provider_owned_suffix
-from ..platforms import auto_confirmable, body_matches, match_cname, mechanism_value
+from ..platforms import body_matches, match_cname, mechanism_value
 from ..util_io import read_jsonl, read_stage, write_stage
 from ..util_net import RegistryThrottle, TokenBucket, make_resolver, warn_if_no_nxdomain
 from .s3_classify import host_dark_reason, is_ip_literal, target_id_for_capture
@@ -147,7 +169,10 @@ _UNUSABLE_STATUSES = frozenset((405, 501, 502, 503, 504))
 
 
 def _load_host_evidence(captures_path):
-    """host -> (body, http_status) stage 2 already captured FOR THAT HOST.
+    """host -> (body, http_status, occupied_elsewhere) from stage 2's captures
+    FOR THAT HOST. The third slot is folded across ALL of the host's captures,
+    not just the ranked pick; the first two describe the ranked pick alone, and
+    are (None, None) for a host that is known occupied but has no usable body.
 
     The status rides along because occupancy turns on it: any coherent answer
     that is not a 404 proves an app is on the slot, and 404 is the one status a
@@ -165,16 +190,17 @@ def _load_host_evidence(captures_path):
     unclaimed-slot page serves it for every path on that name, and a real app
     answering at all proves the slot is somebody's.
 
-    A host with only unusable captures (see _UNUSABLE_STATUSES) is omitted
-    entirely rather than answered with a body that cannot be read. _judge then
-    falls through to what it already does with no body - a live GET where the
-    mechanism is known true, review otherwise - instead of concluding "occupied".
+    A host with only unusable captures (see _UNUSABLE_STATUSES) and nothing
+    proving occupancy is omitted entirely rather than answered with a body that
+    cannot be read. _judge then falls through to what it already does with no
+    body - a live GET where the mechanism is known true, review otherwise -
+    instead of concluding "occupied".
 
     Only ever used for the resolving lane. A dark name's probe target is its
     CNAME target, which is not what these are keyed by.
     """
     _NONE = (False, False, False)
-    best, rank_seen, mcp_seen = {}, {}, set()
+    best, rank_seen, mcp_seen, occupied = {}, {}, set(), set()
     for capture in read_jsonl(captures_path):
         host = (capture.get("host") or "").lower()
         body = capture.get("body_snippet")
@@ -187,6 +213,14 @@ def _load_host_evidence(captures_path):
         # the 08-22 arms, but nothing prevented it either.
         if capture.get("tier") == "high" or '"jsonrpc"' in (body or ""):
             mcp_seen.add(host)
+        # T36: occupancy is a question about the WHOLE host, like mcp_seen above,
+        # not about the one capture the rank below selects. `best` exists to
+        # supply a body to match a fingerprint against; that is a different job.
+        # The unusable filter is load-bearing, not defensive - see the ranking
+        # comment below: nginx's 405 on 9 github.io names is not an app.
+        if (capture.get("http_status") not in _UNUSABLE_STATUSES
+                and _is_occupied(body, capture.get("http_status"))):
+            occupied.add(host)
         if not body:
             continue
         # USABILITY first, then method, then path. Stage 2 probes each path with
@@ -205,8 +239,15 @@ def _load_host_evidence(captures_path):
         if rank_seen.get(host, _NONE) >= rank and host in best:
             continue
         best[host], rank_seen[host] = (body, capture.get("http_status")), rank
-    return {host: ev + (host in mcp_seen,)
-            for host, ev in best.items() if rank_seen[host][0]}
+    evidence = {host: ev + (host in mcp_seen or host in occupied,)
+                for host, ev in best.items() if rank_seen[host][0]}
+    # T36: a host whose only informative capture is a bodiless 401 never reaches
+    # `best` at all, and one whose only usable capture is a 405 is filtered out
+    # above - but either can still be known occupied. It has no body to match a
+    # fingerprint against, which is exactly what (None, None, True) says.
+    for host in occupied | mcp_seen:
+        evidence.setdefault(host, (None, None, True))
+    return evidence
 
 
 async def _confirm_body(client, host, contact, bucket, throttle=None):
@@ -237,7 +278,7 @@ async def _confirm_body(client, host, contact, bucket, throttle=None):
     return body.decode("utf-8", errors="ignore"), getattr(resp, "status_code", None)
 
 
-def _is_occupied(body, http_status, mcp_seen=False):
+def _is_occupied(body, http_status, occupied_elsewhere=False):
     """Did something coherent answer for this name?
 
     An occupied slot is unclaimable under EVERY mechanism at once, so this
@@ -247,12 +288,28 @@ def _is_occupied(body, http_status, mcp_seen=False):
     nothing asked, and 276 names that were demonstrably somebody's app went to a
     human instead.
 
+    `occupied_elsewhere` is a force-occupied override carried by the evidence
+    tuple: some OTHER capture for this same host already settled the question
+    (an MCP handshake, or a coherent answer on a path the rank did not pick),
+    and a not-found page on this one cannot unsay it.
+
     404 is deliberately NOT occupancy. It is the one status a platform's own
     not-found page shares with a deployed app's, and telling those apart is
     exactly what a body fingerprint is for. JSON-RPC overrides that: an MCP
     server answering 404 with a protocol error is still an app on the slot.
     """
-    if mcp_seen:
+    if occupied_elsewhere:
+        return True
+    # T36: no platform's vacant-slot page challenges for credentials, and an
+    # MCP endpoint's 401 routinely carries no body at all, so the body test
+    # below discards it. 403 is deliberately NOT included: a WAF or edge ACL in
+    # front of a VACANT slot can answer 403, so it does not discriminate. Of the
+    # 59 hosts carrying a 403 in the 08-24 arms only 20 carry a BODILESS one,
+    # and all but one of those already resolve to occupied; the exception is
+    # adobe-creativity.adobe.io, an ELB whose mechanisms are documented false -
+    # which is the edge-ACL case this exclusion is about. So the rule would buy
+    # exactly one row, and would be right for a reason nobody stated.
+    if http_status == 401:
         return True
     if not body:
         return False
@@ -269,8 +326,14 @@ def _settled_negative(cname_chain, platform, mech):
     not to spend a request reaching it.
     """
     applicable = _mechanisms(cname_chain, platform)
-    return (all(mech(m) is not True for m in applicable)
-            and any(mech(m) is False for m in applicable))
+    # Graded strings, not booleans. `is not True` / `is False` silently stopped
+    # discriminating when the mechanisms became grades - EVERY value is "not
+    # True", so the first clause held for all platforms and the second for none,
+    # and the predicate answered False everywhere. That spent a GET on names it
+    # exists to answer for free.
+    grades = [mech(m) for m in applicable]
+    return (all(g not in ("HIGH", "MEDIUM", "LOW") for g in grades)
+            and any(g == "NO" for g in grades))
 
 
 def _mechanisms(cname_chain, platform):
@@ -294,9 +357,207 @@ def _mechanisms(cname_chain, platform):
     """
     if not cname_chain:
         return ("claim_tenant_slot",)
-    if platform["confirmation"] == "target_nxdomain":
+    if platform.get("target_nxdomain"):
         return ("claim_custom_domain",)
     return ("claim_custom_domain", "claim_tenant_slot")
+
+
+# ---- TWO INDEPENDENT FIELDS, NOT ONE BOOLEAN -------------------------------
+#
+# `takeoverable` + `review` conflated two questions that have different
+# evidence, different failure modes and different audiences:
+#
+#   served    - WHAT IS ON THE SLOT. Purely measured, from DNS and from bodies.
+#               Never an opinion about platforms.json.
+#   claimable - COULD SOMEBODY ELSE TAKE IT. Purely a reading of platforms.json
+#               (and RDAP), never an observation.
+#
+# Splitting them makes "the slot is empty but nobody has established whether
+# this platform's freed slots return to the pool" (a published answer, grade
+# UNKNOWN/LOW) distinguishable from "we could not observe anything" (served
+# UNKNOWN) - and only the second is a question a human re-reading the same HTTP
+# body can move. `review` is now exactly the second one.
+
+SERVED_NOTHING = "NOTHING"      # nothing is deployed on the name
+SERVED_APP = "APP"              # something coherent answered for it
+SERVED_UNKNOWN = "UNKNOWN"      # we could not observe what is on it
+
+# HIGH > MEDIUM > LOW > UNKNOWN > NO. UNKNOWN deliberately outranks NO: the
+# routes are scored INDEPENDENTLY, so one route being documented shut says
+# nothing about another route nobody has researched. Ranking NO above UNKNOWN
+# would let a closed door silence an open question - which is the exact shape of
+# the bug that scored 23 dark .ts.net names as a confident negative.
+_GRADE_RANK = {"NO": 0, "UNKNOWN": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4}
+# Tie-break only. rdap first because it needs no platform data at all and no
+# confirmation step; custom_domain before tenant_slot because it is the
+# mechanism the arrival shape (a CNAME) directly evidences.
+_VIA_RANK = {"rdap": 0, "custom_domain": 1, "tenant_slot": 2}
+
+# Why a grade is UNKNOWN, in the data rather than in a reader's head. All three
+# render as "unknown" to a human, and each is resolved by doing something
+# different: read the vendor's docs once for a whole platform, research a
+# platform nobody has vendored at all, or re-ask the registry about one name.
+# Without this, "349 Cloudflare Workers rows" and "8 genuinely ambiguous names"
+# arrive as the same bucket and a reviewer has to eyeball 675 rows to discover
+# they were four questions. Same defect class as a caveat that lives only in
+# prose: a rule nothing downstream can act on.
+UNKNOWN_PLATFORM_UNRESEARCHED = "PLATFORM_UNRESEARCHED"
+UNKNOWN_PLATFORM_UNVENDORED = "PLATFORM_UNVENDORED"
+UNKNOWN_REGISTRY_INCONCLUSIVE = "REGISTRY_INCONCLUSIVE"
+
+_NO_ROUTE = {"grade": "UNKNOWN", "via": None,
+             "reason": UNKNOWN_PLATFORM_UNVENDORED}
+
+
+def _rdap_route(rdap_status):
+    """Grade for "the name is a registrable domain nobody holds", or None when
+    the route does not apply (a tenant slot, or a name that resolves - neither
+    is a registry question, and NOT_APPLICABLE/NOT_ASKED is how they say so)."""
+    if rdap_status == rdap.UNREGISTERED:
+        return "HIGH", None
+    if rdap_status == rdap.REGISTERED:
+        return "NO", None
+    if rdap_status == rdap.INCONCLUSIVE:
+        return "UNKNOWN", UNKNOWN_REGISTRY_INCONCLUSIVE
+    return None, None
+
+
+def _custom_domain_route(mech):
+    """Mechanism A. The grade is READ, through the per-NAME accessor (Heroku's
+    Review Apps carve-out lives in there). It is not computed from anything."""
+    return _read_grade(mech("claim_custom_domain"))
+
+
+def _tenant_slot_route(platform, mech, slot_host):
+    """Mechanism B. One rule survives as code, because no per-platform value can
+    express it: a name whose SLOT carries a platform-generated component is shut
+    however reclaimable that platform's slots are in general - the attacker
+    cannot request that name back. Azure App Service is the case, where
+    <app>.azurewebsites.net is open and <app>-<hash>.<region>.azurewebsites.net
+    is not, under one entry.
+
+    `slot_host` is the name that IS the slot: the host itself for a direct
+    tenant name, the final CNAME TARGET when a custom domain points at one.
+    api.getcotrader.com is why - the custom domain carries no Azure shape at
+    all, and cotraderapi-<hash>.centralus-01.azurewebsites.net carries all of it.
+
+    Everything else is read. The grade used to be computed here from five
+    platform fields (the tri-state, body_confirms_tenant_slot, slot_scope,
+    slot_generated_pattern and confirmation), which meant the same answer was
+    assembled differently in two places and nobody could see a platform's grade
+    by reading its entry. Now the entry states it and the caveat says why.
+    """
+    pattern = platform.get("slot_generated_pattern")
+    if pattern and re.search(pattern, (slot_host or "").lower()):
+        return "NO", None
+    return _read_grade(mech("claim_tenant_slot"))
+
+
+def _read_grade(value):
+    """A graded field out of platforms.json, plus the reason an UNKNOWN is one.
+
+    UNKNOWN is the file's null contract: absence of research is never a
+    negative. `None` still arrives from mechanism_value's Review-Apps carve-out,
+    which reopens a documented answer.
+    """
+    if value in (None, "UNKNOWN"):
+        return "UNKNOWN", UNKNOWN_PLATFORM_UNRESEARCHED
+    return value, None
+
+
+def _claimable(rdap_status, cname_chain, cname_platform, mech, slot_host):
+    """`{"grade": ..., "via": ...}` - the highest grade any applicable route
+    reached, and which route reached it.
+
+    Scored INDEPENDENTLY and maxed, never short-circuited: a platform that
+    documents `claim_custom_domain: false` has said nothing about whether its
+    tenant slots are reclaimable, and the old single-mechanism read let the
+    first answer stand for both.
+
+    Which routes apply is `_mechanisms` - the same rule the verdict branches
+    use, so the grade can never describe a mechanism the judge does not think
+    is in play.
+    """
+    routes = []
+    grade, reason = _rdap_route(rdap_status)
+    if grade is not None:
+        routes.append(("rdap", grade, reason))
+    if cname_platform is not None:
+        applicable = _mechanisms(cname_chain, cname_platform)
+        if "claim_custom_domain" in applicable:
+            routes.append(("custom_domain",) + _custom_domain_route(mech))
+        if "claim_tenant_slot" in applicable:
+            routes.append(("tenant_slot",)
+                          + _tenant_slot_route(cname_platform, mech, slot_host))
+    if not routes:
+        # No route could even be scored - a provider-owned suffix with no
+        # platforms.json row is the case. That is an open question, never a
+        # negative: absence from that file means "not researched".
+        return dict(_NO_ROUTE)
+    via, grade, reason = max(
+        routes, key=lambda r: (_GRADE_RANK[r[1]], -_VIA_RANK[r[0]]))
+    # `reason` is only ever set on an UNKNOWN, and is carried by the route that
+    # WON - so it explains the grade the row actually has, never a route that
+    # lost. A graded answer needs no excuse.
+    return {"grade": grade, "via": via, "reason": reason}
+
+
+def _served(dark_reason, occupied_elsewhere, body, http_status, both_match):
+    """WHAT IS ON THE SLOT. Measurement only.
+
+    A dark name resolves to nothing, so nothing is deployed on it - that is what
+    NO_DNS/DEAD_A_RECORD/DANGLING_CNAME mean and it needs no HTTP at all.
+
+    For a resolving name, occupancy is settled FIRST and wins outright: if any
+    usable capture for this host answered coherently (or the one confirmation
+    GET did), an app is on the slot and a not-found page on some other path
+    cannot unsay it. The two cannot actually collide today - every platform
+    fallback body we hold is a 404 and `_is_occupied` refuses 404 - but the
+    order is written out rather than left to that coincidence.
+    """
+    if dark_reason is not None:
+        return SERVED_NOTHING
+    if occupied_elsewhere or _is_occupied(body, http_status):
+        return SERVED_APP
+    if both_match:
+        return SERVED_NOTHING
+    return SERVED_UNKNOWN
+
+
+def is_claim(verdict):
+    """The old `takeoverable`, as an expression instead of a stored field.
+
+    Stage 6, watch.py and freeze.py all need "is this a finding we would
+    publish?", and that is a POLICY question about what clears our bar - not a
+    fact about the host, which is why it no longer sits in the row. Named here
+    so those consumers share one definition; the two axes it reads are the
+    evidence, and this is only ever a view over them.
+
+    The confirmation gate is not repeated here: `_claimable` already caps an
+    unconfirmable platform at MEDIUM, so HIGH cannot mean "true on paper,
+    unshowable in practice".
+    """
+    return (verdict.get("served") == SERVED_NOTHING
+            and (verdict.get("claimable") or {}).get("grade") == "HIGH")
+
+
+def _needs_review(served, claimable):
+    """`review` - a question a human can actually move.
+
+    Two shapes qualify, and a human moves each by doing something different:
+
+      served UNKNOWN - we never observed what is on the slot. Go look.
+      grade  UNKNOWN - nobody has established whether this platform's freed
+                       slots return to the pool, or RDAP could not say who
+                       holds the domain. Go read the docs, or ask the registry.
+
+    A GRADED verdict - HIGH, MEDIUM, LOW or NO - is a published answer and does not
+    belong in a queue - re-reading the same HTTP body cannot improve it. An
+    UNKNOWN is the opposite: it is unresearched, and research is exactly what a
+    human adds. This is the null contract the resolving lane has always
+    enforced, now stated once for both axes instead of per-branch.
+    """
+    return served == SERVED_UNKNOWN or claimable["grade"] == "UNKNOWN"
 
 
 # Every verdict `_judge` (and `_stub_lookup`) returns carries `reason`: which
@@ -409,15 +670,40 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                 bucket=bucket, resolver=resolver, throttle=throttle, cache=cache,
                 max_age_days=0, details=rdap_detail)
 
-    if rdap_status == rdap.UNREGISTERED:
+    # `claimable` is settled HERE, where every input to it is in hand:
+    # rdap_status was just computed, and cname_platform/mech/final_target have
+    # been since the top. It needs no body - "could somebody else take it" is a
+    # question about the platform's rules, not about what is currently served -
+    # so it does not wait for the fetch below, and no branch has to re-derive it
+    # from the `reason` label it eventually gets.
+    claimable = _claimable(rdap_status, cname_chain, cname_platform, mech,
+                           final_target)
+    # A dark name is settled by DNS alone; the resolving lane overwrites this
+    # once the body (captured or fetched) is in hand.
+    served = SERVED_NOTHING if dark_reason is not None else SERVED_UNKNOWN
+
+    def _verdict(method, platform, confidence, reason):
+        """The one shape every return site below emits.
+
+        `takeoverable` and `review` are DERIVED here and nowhere else: nine
+        return sites each assigning their own boolean is how "the slot is empty"
+        and "somebody could claim it" became one word in the first place.
+        """
         return {
-            "takeoverable": True,
-            "method": "RDAP_UNREGISTERED",
-            "platform": cname_platform["platform"] if cname_platform else None,
-            "confidence": "high",
-            "review": False,
-            "reason": "rdap_unregistered_domain",
-        }, rdap_status
+            "method": method,
+            "platform": platform,
+            "confidence": confidence,
+            "served": served,
+            "claimable": claimable,
+            "review": _needs_review(served, claimable),
+            "reason": reason,
+        }
+
+    if rdap_status == rdap.UNREGISTERED:
+        return _verdict(
+            "RDAP_UNREGISTERED",
+            cname_platform["platform"] if cname_platform else None,
+            "high", "rdap_unregistered_domain"), rdap_status
 
     # Only a platform that answers `true` for the mechanism under test is worth
     # a request: on `false` there is nothing to find, and on `null` a body would
@@ -425,7 +711,7 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
     # be claimed - so it buys an unknown a request and leaves it unknown.
     # The dark lane's gate is `confirmation == "body"` alone, which is what the
     # retired `vulnerable and confirmation == "body"` already evaluated to.
-    confirmable = cname_platform is not None and cname_platform["confirmation"] == "body"
+    confirmable = cname_platform is not None and bool(cname_platform.get("body_fingerprint"))
     if dark_reason is None:
         # Probe if EITHER mechanism could be live, not just the one the arrival
         # shape names. A name reached by CNAME is definitely exposed to A, and
@@ -448,17 +734,25 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
 
     # Captures only ever describe `host`, so the dark lane - whose probe target
     # is the CNAME target - cannot use them.
-    body, http_status, mcp_seen = (
+    body, http_status, occupied_elsewhere = (
         captured if (captured and dark_reason is None) else (None, None, False))
     if body is None:
         if dark_reason is not None:
             probe_host = final_target if confirmable else None
         elif (cname_platform is not None and config.DEGATE_LIVE_HOST_GET
+              and not occupied_elsewhere
               and not _settled_negative(cname_chain, cname_platform, mech)):
             # Deliberately NOT gated on `confirmable`: occupancy needs no
             # fingerprint, so a name with nothing on disk is worth one GET
             # whatever its platform's confirmation mode. 62 rows in the 08-22
             # arms had no evidence of any kind and no way to be answered.
+            #
+            # T36: and gated on it being UNANSWERED. A host already known
+            # occupied by some other capture cannot be moved by this GET -
+            # occupied_elsewhere short-circuits ahead of both_match below - so
+            # the request is the same pure footprint this branch already
+            # refuses to spend on a settled negative. 72 hosts in the 08-24
+            # arms.
             #
             # Gated on the question still being OPEN, though. Where every
             # applicable mechanism is documented false the verdict is already a
@@ -473,11 +767,17 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             body, http_status = await _confirm_body(
                 client, probe_host, contact, bucket, throttle)
 
+    # Asked of THIS platform directly - never "which platform is this?", whose
+    # answer depends on where the entry sits in platforms.json.
+    both_match = (cname_platform is not None and body is not None
+                  and body_matches(body, cname_platform))
+    # Lifted out of the branches for the same reason `claimable` was: this is
+    # the point where the evidence is in hand. Every return site below reads the
+    # answer; none of them recompute it, and none of them read it back off the
+    # `reason` string.
+    served = _served(dark_reason, occupied_elsewhere, body, http_status, both_match)
 
     if cname_platform:
-        # Asked of THIS platform directly - never "which platform is this?",
-        # whose answer depends on where the entry sits in platforms.json.
-        both_match = body is not None and body_matches(body, cname_platform)
         if dark_reason is None:
             # Settle OCCUPANCY first, because it needs no platform data: if
             # something coherent answered for this name, an app is on the slot
@@ -485,23 +785,18 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             # for the 15 vendored platforms with no body fingerprint, where the
             # comparison below has nothing to compare against.
             #
-            # `mcp_seen` wins over the fingerprint outright, which is why it is
-            # checked before both_match rather than beside it: if ANY capture
-            # for this host completed an MCP handshake, an app is deployed, and
-            # a not-found page on some other path cannot unsay that. Without
-            # this a handshake at /mcp plus the platform's 404 at / would report
-            # a live MCP server as a vacant slot - stage 3 calling it MCP_OPEN
-            # while stage 4 called it claimable. No name did both in the 08-22
-            # arms, and nothing prevented it either.
-            if mcp_seen or (_is_occupied(body, http_status) and not both_match):
-                return {
-                    "takeoverable": False,
-                    "method": "PROVIDER_FINGERPRINT",
-                    "platform": cname_platform["platform"],
-                    "confidence": "high",
-                    "review": False,
-                    "reason": "resolving_name_occupied",
-                }, rdap_status
+            # `occupied_elsewhere` wins over the fingerprint outright, which is
+            # why it is checked before both_match rather than beside it: if ANY
+            # capture for this host completed an MCP handshake or answered
+            # coherently, an app is deployed, and a not-found page on some other
+            # path cannot unsay that. Without this a handshake at /mcp plus the
+            # platform's 404 at / would report a live MCP server as a vacant slot
+            # - stage 3 calling it MCP_OPEN while stage 4 called it claimable. No
+            # name did both in the 08-22 arms, and nothing prevented it either.
+            if occupied_elsewhere or (_is_occupied(body, http_status) and not both_match):
+                return _verdict("PROVIDER_FINGERPRINT",
+                                cname_platform["platform"], "high",
+                                "resolving_name_occupied"), rdap_status
             # A resolving name is takeoverable only if the platform, asked about
             # THIS name, says it has no deployment for it. Nothing else in the
             # DNS distinguishes a claimed slot from an abandoned one.
@@ -521,15 +816,10 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                 # negative rather than review, because treating every unknown as
                 # a question would move 681 Railway names into review and drown
                 # the 27 that are genuinely open.
-                return {
-                    "takeoverable": False,
-                    "method": "PROVIDER_FINGERPRINT",
-                    "platform": cname_platform["platform"],
-                    "confidence": "low",
-                    "review": False,
-                    "reason": "resolving_mechanism_documented_false",
-                }, rdap_status
-            if body is not None and cname_platform["confirmation"] == "body":
+                return _verdict("PROVIDER_FINGERPRINT",
+                                cname_platform["platform"], "low",
+                                "resolving_mechanism_documented_false"), rdap_status
+            if body is not None and cname_platform.get("body_fingerprint"):
                 # The platform answered about this exact name, so the OBSERVATION
                 # is high confidence either way. What it licenses is not.
                 # Gated on the platform HAVING a fingerprint: without one, a
@@ -542,14 +832,9 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                     # clean negative under every mechanism at once - an occupied
                     # slot cannot be claimed whether or not anyone has documented
                     # how this platform's freed ones behave.
-                    return {
-                        "takeoverable": False,
-                        "method": "PROVIDER_FINGERPRINT",
-                        "platform": cname_platform["platform"],
-                        "confidence": "high",
-                        "review": False,
-                        "reason": "resolving_fingerprint_mismatch",
-                    }, rdap_status
+                    return _verdict("PROVIDER_FINGERPRINT",
+                                    cname_platform["platform"], "high",
+                                    "resolving_fingerprint_mismatch"), rdap_status
                 # An entry may set body_confirms_tenant_slot false when its
                 # fingerprint proves the RESOURCE is absent without proving the
                 # SLOT is free - the two are different namespaces. GitHub Pages
@@ -560,37 +845,22 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
                 # domain is still confirmed by the same body.
                 slot_only = _mechanisms(cname_chain, cname_platform) == ("claim_tenant_slot",)
                 if slot_only and cname_platform.get("body_confirms_tenant_slot", True) is False:
-                    return {
-                        "takeoverable": False,
-                        "method": "PROVIDER_FINGERPRINT",
-                        "platform": cname_platform["platform"],
-                        "confidence": "high",
-                        "review": True,
-                        "reason": "resolving_tenant_slot_body_inconclusive",
-                    }, rdap_status
+                    return _verdict("PROVIDER_FINGERPRINT",
+                                    cname_platform["platform"], "high",
+                                    "resolving_tenant_slot_body_inconclusive"), rdap_status
                 if any(mech(m) is True
                        for m in _mechanisms(cname_chain, cname_platform)):
-                    return {
-                        "takeoverable": True,
-                        "method": "PROVIDER_FINGERPRINT",
-                        "platform": cname_platform["platform"],
-                        "confidence": "high",
-                        "review": False,
-                        "reason": "resolving_mechanism_confirmed",
-                    }, rdap_status
+                    return _verdict("PROVIDER_FINGERPRINT",
+                                    cname_platform["platform"], "high",
+                                    "resolving_mechanism_confirmed"), rdap_status
                 # The platform says it has no deployment for this name, but
                 # nobody has established whether its freed slots return to the
                 # pool. High-confidence observation, unknown consequence: that is
                 # the definition of review, and platforms.json's null contract
                 # says an unknown never becomes takeoverable on its own.
-                return {
-                    "takeoverable": False,
-                    "method": "PROVIDER_FINGERPRINT",
-                    "platform": cname_platform["platform"],
-                    "confidence": "high",
-                    "review": True,
-                    "reason": "resolving_reclaim_undocumented",
-                }, rdap_status
+                return _verdict("PROVIDER_FINGERPRINT",
+                                cname_platform["platform"], "high",
+                                "resolving_reclaim_undocumented"), rdap_status
             # Everything left is an open question, and all of it goes to review:
             #  - the mechanism is `null`, i.e. nobody has established whether
             #    this platform can be claimed this way at all. An unknown is not
@@ -600,55 +870,44 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
             #    fingerprint, the live GET is off, or the GET never landed.
             #    Falling through to `takeoverable: False` would turn every
             #    timeout into a claimed slot.
-            return {
-                "takeoverable": False,
-                "method": "PROVIDER_FINGERPRINT",
-                "platform": cname_platform["platform"],
-                "confidence": "low",
-                "review": True,
-                "reason": "resolving_mechanism_unconfirmed",
-            }, rdap_status
+            return _verdict("PROVIDER_FINGERPRINT",
+                            cname_platform["platform"], "low",
+                            "resolving_mechanism_unconfirmed"), rdap_status
         nxdomain_confirmed = (
-            cname_platform["confirmation"] == "target_nxdomain"
+            cname_platform.get("target_nxdomain")
             and dark_reason == "DANGLING_CNAME"
         )
-        if cname_platform["confirmation"] == "not_claimable":
-            confidence = "low"
-        elif both_match or nxdomain_confirmed:
+        # The `confirmation == "not_claimable"` arm that used to sit here is
+        # gone with the field. It forced low confidence on 14 entries by
+        # asserting they were unclaimable - a claim that is now the graded
+        # claim_* fields' to make, and which those fields sometimes disagreed
+        # with. Confidence follows the evidence we actually hold.
+        if both_match or nxdomain_confirmed:
             confidence = "high"
         else:
             confidence = "medium"
-        # The dark lane is deliberately unchanged by the mechanism split: it
-        # still keys off whether the match can be confirmed automatically, which
-        # is all the retired `vulnerable` boolean ever encoded. A dangling CNAME
-        # is really a mechanism-B question, but rewiring this lane onto
-        # `claim_tenant_slot` is a separate, deliberate change - not a side
-        # effect of this one.
-        # platforms.json's contract (see its module docstring) is that a null
-        # mechanism "is an open question, so stage 4 routes it to review - never
-        # to silence". The resolving lane honoured that; this one did not, so a
-        # dark name on a platform nobody has researched came back as a confident
-        # negative. Only unknowns are promoted: a documented-false mechanism is
-        # still a clean negative, and not_claimable entries are label-only.
-        unresolved = any(mech(m) is None
-                         for m in _mechanisms(cname_chain, cname_platform))
-        # `confirmation` says we could RECOGNISE the match without a human. It
-        # never said anyone could claim it - 11 entries are auto-confirmable
-        # with no mechanism documented true, so the dark lane was publishing
-        # findings on platforms whose claimability is an open question. The
-        # resolving lane has always required a true mechanism; this is the same
-        # null contract, finally applied to the lane that skipped it.
-        takeoverable = auto_confirmable(cname_platform) and any(
-            mech(m) is True for m in _mechanisms(cname_chain, cname_platform))
-        return {
-            "takeoverable": takeoverable,
-            "method": "PROVIDER_FINGERPRINT",
-            "platform": cname_platform["platform"],
-            "confidence": confidence,
-            "review": bool(unresolved and not takeoverable
-                           and cname_platform["confirmation"] != "not_claimable"),
-            "reason": "dark_name_platform_match",
-        }, rdap_status
+        # The dark lane's own `takeoverable`/`review` booleans are gone: both are
+        # now derived in `_verdict` from the same two fields every other row
+        # uses. What they used to say, and where it went:
+        #
+        #   `auto_confirmable(...) and any(mech(m) is True ...)` -> the second
+        #     half IS the claimable grade (mechanism true, no generated-slot
+        #     shape, no account scope, body able to see the slot -> HIGH). The
+        #     first half is dropped on purpose: `confirmation` answers "can we
+        #     recognise this without a human", which is orthogonal to "could
+        #     somebody else claim it" - platforms.py says so in as many words -
+        #     and folding it into a claimability grade is exactly the kind of
+        #     conflation this split exists to end. It changes nothing on the
+        #     08-25 arms (no dark row sits on a platform that is both
+        #     non-auto-confirmable and documented true), so the effect is on
+        #     future data, not on this one.
+        #   `unresolved and not takeoverable and confirmation != not_claimable`
+        #     -> a null mechanism is now GRADED (claimable UNKNOWN), which is
+        #     what platforms.json's "never to silence" contract actually asked
+        #     for. It is no longer parked in the review queue, where it was
+        #     mixed in with rows whose OBSERVATION is missing.
+        return _verdict("PROVIDER_FINGERPRINT", cname_platform["platform"],
+                        confidence, "dark_name_platform_match"), rdap_status
 
     if slot_suffix:
         # Under a provider-owned suffix but no platforms.json row matched, so
@@ -656,23 +915,15 @@ async def _judge(host, dns_result, dark_reason, client, contact, bucket,
         # from that file means "not researched", never "not takeoverable" -
         # reading it the other way is what left 23 dark .ts.net names scored
         # NONE while Tailscale Funnel was simply missing from the database.
-        return {
-            "takeoverable": False,
-            "method": "PROVIDER_TENANT_SLOT",
-            "platform": None,
-            "confidence": "low",
-            "review": True,
-            "reason": "provider_tenant_slot_unresearched",
-        }, rdap_status
+        #
+        # That open question is now carried by `claimable` (no route scores at
+        # all, so the grade is UNKNOWN) instead of by `review`. It is still
+        # never silence, and it is no longer mixed in with the rows where an
+        # OBSERVATION is missing, which is all a human can supply.
+        return _verdict("PROVIDER_TENANT_SLOT", None, "low",
+                        "provider_tenant_slot_unresearched"), rdap_status
 
-    return {
-        "takeoverable": False,
-        "method": "NONE",
-        "platform": None,
-        "confidence": "low",
-        "review": False,
-        "reason": "no_platform_match",
-    }, rdap_status
+    return _verdict("NONE", None, "low", "no_platform_match"), rdap_status
 
 
 async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact,
@@ -706,13 +957,51 @@ async def _build_verdict_for_host(host, dns_result, dark_reason, client, contact
     return verdict, rdap_status
 
 
-_REVIEW_VERDICT = {
-    "takeoverable": False, "method": "NONE", "platform": None,
-    "confidence": "low", "review": True,
-    # No name was judged, so no registry was asked - same "not None because
-    # empty, None because unasked" rule as every other row.
-    "rdap_lifecycle": None,
-}
+def _stub_verdict(rdap_status, confidence, reason):
+    """The DEAD_A_RECORD stub row, in the same two-field shape as every other
+    verdict - so `review` comes from `_needs_review` here too, and there is
+    still exactly one place it is decided.
+
+    served: DEAD_A_RECORD is one of the three dark statuses, and dark means
+    nothing is deployed on the name. Nothing was fetched and nothing needs to
+    be: stage 3 already established that every connection to this target was
+    refused.
+
+    claimable: the registry route is the only one that can apply - there is no
+    host to match against a platform, which is why this row exists at all - and
+    it reads the answer the lookup above already produced, EXCEPT for
+    UNREGISTERED. A name that resolves to an A record while its registrable
+    domain reads unregistered is self-contradictory (a stale resolver, an
+    NXDOMAIN-hijacking resolver, a TLD wildcard), so the registry's answer is
+    not usable as one: that is UNKNOWN, not HIGH, and the `contradiction` key
+    the caller adds records why. Grading it HIGH would publish the very row the
+    contradiction check exists to withhold.
+    """
+    # `unknown_because` is deliberately NOT called `reason`: this function
+    # already has a `reason` parameter carrying the BRANCH name, and shadowing
+    # it silently replaced every stub row's branch label with a grade
+    # explanation. Two different fields, one obvious name.
+    grade, unknown_because = _rdap_route(rdap_status)
+    if rdap_status == rdap.UNREGISTERED:
+        # The contradiction case: RDAP says nobody holds the domain, yet a live
+        # A record answered. Grading that HIGH would publish the row the guard
+        # exists to withhold, so the disagreement itself is the open question.
+        grade, unknown_because = "UNKNOWN", UNKNOWN_REGISTRY_INCONCLUSIVE
+    claimable = ({"grade": grade, "via": "rdap", "reason": unknown_because}
+                 if grade else dict(_NO_ROUTE))
+    served = SERVED_NOTHING
+    return {
+        "method": "NONE",
+        "platform": None,
+        "confidence": confidence,
+        "served": served,
+        "claimable": claimable,
+        "review": _needs_review(served, claimable),
+        "reason": reason,
+        # No name was judged, so no registry was asked - same "not None because
+        # empty, None because unasked" rule as every other row.
+        "rdap_lifecycle": None,
+    }
 
 
 async def _stub_lookup(target_id, client, contact, bucket, rdap_bootstrap,
@@ -726,9 +1015,8 @@ async def _stub_lookup(target_id, client, contact, bucket, rdap_bootstrap,
     """
     authority = target_id.rsplit(":", 1)[0]
     if is_ip_literal(authority):
-        verdict = dict(_REVIEW_VERDICT)
-        verdict["reason"] = "dead_a_record_ip_literal"
-        return rdap.NOT_ASKED, verdict
+        return rdap.NOT_ASKED, _stub_verdict(
+            rdap.NOT_ASKED, "low", "dead_a_record_ip_literal")
 
     domain = _registrable_domain(authority)
     rdap_detail = {}
@@ -741,21 +1029,20 @@ async def _stub_lookup(target_id, client, contact, bucket, rdap_bootstrap,
 
     if rdap_status == rdap.REGISTERED:
         # Somebody owns the domain; a dead A record on it is not a takeover.
-        return rdap_status, {
-            "takeoverable": False, "method": "NONE", "platform": None,
-            "confidence": "high", "review": False,
-            "reason": "dead_a_record_domain_registered",
-            "rdap_lifecycle": rdap.lifecycle(rdap_detail),
-        }
+        verdict = _stub_verdict(rdap_status, "high",
+                                "dead_a_record_domain_registered")
+        verdict["rdap_lifecycle"] = rdap.lifecycle(rdap_detail)
+        return rdap_status, verdict
 
-    verdict = dict(_REVIEW_VERDICT)
+    verdict = _stub_verdict(rdap_status, "low", "dead_a_record_rdap_inconclusive")
     verdict["rdap_lifecycle"] = rdap.lifecycle(rdap_detail)
-    verdict["reason"] = "dead_a_record_rdap_inconclusive"
     if rdap_status == rdap.UNREGISTERED:
         # A name that resolves to an A record while its registrable domain is
         # unregistered is self-contradictory (stale resolver, an
-        # NXDOMAIN-hijacking resolver, a TLD wildcard) - review it with the
-        # contradiction on record, never publish it as a finding.
+        # NXDOMAIN-hijacking resolver, a TLD wildcard) - flag it with the
+        # contradiction on record, never publish it as a finding. `_stub_verdict`
+        # is what keeps it unpublished: it grades the contradicted registry
+        # answer UNKNOWN rather than HIGH.
         verdict["reason"] = "dead_a_record_contradiction_unregistered"
         verdict["contradiction"] = "dead_a_record_but_registrable_domain_unregistered"
     return rdap_status, verdict

@@ -4,6 +4,7 @@ import re
 
 from darkhosts import rdap
 from darkhosts.stages import s4_takeover
+from darkhosts.stages.s4_takeover import is_claim
 from darkhosts.util_io import append_jsonl, read_stage, write_stage
 
 CONTACT = "you@example.org"
@@ -79,8 +80,14 @@ def test_rdap_unregistered_takes_priority(tmp_path):
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
     v = next(r for r in verdicts if r["target_id"] == "ghost.example.com:443")["verdict"]
-    assert v == {"takeoverable": True, "method": "RDAP_UNREGISTERED",
-                 "platform": None, "confidence": "high", "review": False,
+    assert v == {"method": "RDAP_UNREGISTERED",
+                 "platform": None, "confidence": "high",
+                 # NXDOMAIN, so nothing is on the slot; the registry says nobody
+                 # holds the domain, which is the one HIGH grade the rdap route
+                 # can produce - and those two together ARE `takeoverable`.
+                 "served": "NOTHING",
+                 "claimable": {"grade": "HIGH", "via": "rdap", "reason": None},
+                 "review": False,
                  "reason": "rdap_unregistered_domain",
                  # a 404 carries no domain object, so there is no lifecycle
                  "rdap_lifecycle": None}
@@ -102,15 +109,23 @@ def test_dangling_cname_confirmed_by_body(tmp_path):
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
     v = next(r for r in verdicts if r["target_id"] == "old.example2.com:443")["verdict"]
-    assert v == {"takeoverable": True, "method": "PROVIDER_FINGERPRINT",
-                 "platform": "Amazon S3", "confidence": "high", "review": False,
+    assert v == {"method": "PROVIDER_FINGERPRINT",
+                 "platform": "Amazon S3", "confidence": "high",
+                 # Dark, so the slot is empty by DNS alone. S3's
+                 # claim_custom_domain is true and the name arrived by CNAME, so
+                 # mechanism A grades HIGH - and outranks the registry's NO on
+                 # example2.com, which is a different question about a different
+                 # name.
+                 "served": "NOTHING",
+                 "claimable": {"grade": "HIGH", "via": "custom_domain", "reason": None},
+                 "review": False,
                  "reason": "dark_name_platform_match",
                  "rdap_lifecycle": None}
     body_calls = [c for c in client.calls if c == "https://ghostbucket.s3.amazonaws.com/"]
     assert len(body_calls) == 1
 
 
-def test_not_claimable_cname_match_is_never_takeoverable(tmp_path):
+def test_a_fastly_match_is_confirmed_but_still_not_a_claim(tmp_path):
     state = [_state("old.example3.zzz", 443, "DANGLING_CNAME")]
     captures = [_capture("10.0.0.3", 443, "old.example3.zzz", {
         "status": "NXDOMAIN", "a": [], "aaaa": [],
@@ -118,20 +133,36 @@ def test_not_claimable_cname_match_is_never_takeoverable(tmp_path):
     })]
     state_path, captures_path = _setup(tmp_path, state, captures)
 
-    client = FakeClient({})  # .zzz has no RDAP service; Fastly is not vulnerable -> no GET
+    # Fastly HAS a body fingerprint, so a GET here can actually match something
+    # and is worth spending. It used to be suppressed by `confirmation:
+    # not_claimable` - a field that asserted unclaimability while the means to
+    # confirm sat in the same entry. Claimability is now the graded fields' to
+    # state, and Fastly's tenant slot is an open UNKNOWN, so the question is
+    # live and the request buys an answer.
+    client = FakeClient({"https://cdn.fastly.net/":
+                         FakeResponse(404, b"Fastly error: unknown domain")})
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
     v = next(r for r in verdicts if r["target_id"] == "old.example3.zzz:443")["verdict"]
-    assert v["takeoverable"] is False
     assert v["platform"] == "Fastly"
-    assert client.calls == []
+    # Confirmed, and STILL not a claim: claim_custom_domain is NO and the tenant
+    # slot is unresearched, so nothing reaches HIGH.
+    assert v["claimable"]["grade"] in ("UNKNOWN", "NO"), v["claimable"]
+    assert is_claim(v) is False
 
 
-def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
+def test_dead_a_record_with_no_fingerprint_is_an_open_registry_question(tmp_path):
     # dead.example4.zzz: .zzz has no RDAP service in BOOTSTRAP and no resolver
     # is injected, so the T28 registry lookup this stub row now performs
     # settles INCONCLUSIVE with zero HTTP calls - the fake-RDAP-inconclusive
     # acceptance case.
+    #
+    # Was ..._is_flagged_for_review, asserting review True. The open question is
+    # unchanged, it just moved to the field that can say WHAT is open: the
+    # registry never answered, so the rdap route grades UNKNOWN. `review` no
+    # longer carries it, because a human re-reading the same lookup does not
+    # settle it - review now means only "we could not observe the slot", and
+    # DEAD_A_RECORD already says nothing is on it.
     state = [_state("dead.example4.zzz", 443, "DEAD_A_RECORD")]
     captures = [_capture("10.0.0.4", 443, "dead.example4.zzz",
                           {"status": "OK", "a": ["5.6.7.8"], "aaaa": [], "cname_chain": []})]
@@ -141,8 +172,13 @@ def test_dead_a_record_with_no_fingerprint_is_flagged_for_review(tmp_path):
     verdicts = _run(tmp_path, state_path, captures_path, client)
 
     row = next(r for r in verdicts if r["target_id"] == "dead.example4.zzz:443")
-    assert row["verdict"] == {"takeoverable": False, "method": "NONE", "platform": None,
-                 "confidence": "low", "review": True,
+    assert row["verdict"] == {"method": "NONE", "platform": None,
+                 "confidence": "low",
+                 "served": "NOTHING",
+                 "claimable": {"grade": "UNKNOWN", "via": "rdap", "reason": s4_takeover.UNKNOWN_REGISTRY_INCONCLUSIVE},
+                 # UNKNOWN grade -> review. The registry could not say who holds
+                 # this, and asking again is a thing a human can actually do.
+                 "review": True,
                  "reason": "dead_a_record_rdap_inconclusive", "rdap_lifecycle": None}
     # A lookup WAS performed (the name is right there in target_id), so the
     # row must say INCONCLUSIVE, never NOT_ASKED (T27's "nobody asked").
@@ -163,8 +199,13 @@ def test_dead_a_record_ip_literal_target_stays_not_asked(tmp_path):
 
     row = next(r for r in verdicts if r["target_id"] == "10.0.0.9:443")
     assert row["rdap_status"] == rdap.NOT_ASKED
-    assert row["verdict"] == {"takeoverable": False, "method": "NONE", "platform": None,
-                 "confidence": "low", "review": True,
+    assert row["verdict"] == {"method": "NONE", "platform": None,
+                 "confidence": "low",
+                 # Nothing was asked, so no route scored at all: `via` is None
+                 # and the grade is the honest UNKNOWN - which routes to review.
+                 "served": "NOTHING",
+                 "claimable": {"grade": "UNKNOWN", "via": None, "reason": s4_takeover.UNKNOWN_PLATFORM_UNVENDORED},
+                 "review": True,
                  "reason": "dead_a_record_ip_literal", "rdap_lifecycle": None}
     assert client.calls == []
 
@@ -182,7 +223,10 @@ def test_dead_a_record_registered_domain_settles_as_clean_negative(tmp_path):
 
     row = next(r for r in verdicts if r["target_id"] == "dead.example5.com:443")
     assert row["rdap_status"] == rdap.REGISTERED
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
+    # Somebody holds the domain: the registry route is a clean NO, which is what
+    # makes this a settled negative rather than an absence of an answer.
+    assert row["verdict"]["claimable"] == {"grade": "NO", "via": "rdap", "reason": None}
     assert row["verdict"]["review"] is False
     assert "contradiction" not in row["verdict"]
 
@@ -200,8 +244,13 @@ def test_dead_a_record_unregistered_domain_is_a_contradiction_not_a_finding(tmp_
 
     row = next(r for r in verdicts if r["target_id"] == "dead.example6.com:443")
     assert row["rdap_status"] == rdap.UNREGISTERED
-    assert row["verdict"]["takeoverable"] is False
-    assert row["verdict"]["review"] is True
+    # THE guard. `takeoverable` is now derived - served NOTHING and grade HIGH -
+    # and DEAD_A_RECORD is a dark status, so served IS NOTHING here. The only
+    # thing keeping this row unpublished is the grade, so pin it: a registry
+    # answer that the name's own A record contradicts is not usable as an
+    # answer, and UNREGISTERED must not reach the rdap route's HIGH.
+    assert row["verdict"]["claimable"] == {"grade": "UNKNOWN", "via": "rdap", "reason": s4_takeover.UNKNOWN_REGISTRY_INCONCLUSIVE}
+    assert is_claim(row["verdict"]) is False
     assert row["verdict"]["contradiction"] == (
         "dead_a_record_but_registrable_domain_unregistered")
 
@@ -343,7 +392,7 @@ def test_a_dark_name_in_redemption_is_flagged_without_becoming_takeoverable(tmp_
     row = _run(tmp_path, state_path, captures_path, client)[0]
 
     assert row["rdap_status"] == "REGISTERED"      # unchanged, as every caller expects
-    assert row["verdict"]["takeoverable"] is False
+    assert is_claim(row["verdict"]) is False
     life = row["verdict"]["rdap_lifecycle"]
     assert life["pending_release"] is True
     assert life["pending_release_reasons"] == ["expiration_passed", "redemption_period"]
@@ -425,3 +474,98 @@ def test_every_reason_label_in_the_source_is_documented():
     used |= set(re.findall(r'"reason":\s*"([a-z_]+)"', source))
     assert used, "no reason literals found - did the vocabulary move?"
     assert used <= set(s4_takeover.REASONS), used - set(s4_takeover.REASONS)
+
+
+# ---- T36: occupancy is folded across ALL of a host's captures --------
+
+LIVE_DNS = {"status": "OK", "a": ["203.0.113.20"], "aaaa": [], "cname_chain": []}
+
+
+def _http_capture(host, path, method, body, status):
+    """A stage-2 capture that reached HTTP, for the evidence loader."""
+    c = _capture("203.0.113.20", 443, host, LIVE_DNS)
+    c.update({"path": path, "method": method, "body_snippet": body,
+              "http_status": status, "layer_reached": "http"})
+    return c
+
+
+def _evidence(tmp_path, captures):
+    captures_path = tmp_path / "02_captures.jsonl"
+    for c in captures:
+        append_jsonl(str(captures_path), c)
+    return s4_takeover._load_host_evidence(str(captures_path))
+
+
+def test_a_bodiless_401_makes_a_host_occupied(tmp_path):
+    """An MCP endpoint's 401 frequently carries no body at all, and the loader
+    dropped every bodiless capture before ranking. The surviving `GET / 404 Not
+    Found` is then correctly refused as occupancy and the host went to review
+    even though it was plainly challenging for credentials. No platform's
+    vacant-slot page asks anyone to authenticate."""
+    ev = _evidence(tmp_path, [
+        _http_capture("tenant.example", "/mcp", "GET", "", 401),
+        _http_capture("tenant.example", "/mcp/", "POST", "", 401),
+        _http_capture("tenant.example", "/", "GET", "Not Found", 404),
+        _http_capture("bare.example", "/mcp", "GET", "", 401),
+    ])
+    assert ev["tenant.example"] == ("Not Found", 404, True)
+    # Nothing usable to match a fingerprint against, but the slot is somebody's:
+    # the row must survive the return filter rather than vanish.
+    assert ev["bare.example"] == (None, None, True)
+
+
+def test_a_200_on_an_unranked_capture_still_makes_a_host_occupied(tmp_path):
+    """The rank picks ONE capture to supply a body; occupancy is a question
+    about the whole host. Here there is no `GET /` at all, so is_GET outranks
+    is_root and the pick is a 404 on /sse - while a POST to root returned the
+    app's own name and version."""
+    ev = _evidence(tmp_path, [
+        _http_capture("mini.example", "/", "POST",
+                      '{"name":"financial-app-mcp","version":"1.0.0"}', 200),
+        _http_capture("mini.example", "/mcp", "POST", '{"error":"unauthorized"}', 401),
+        _http_capture("mini.example", "/sse", "GET", "Not found", 404),
+    ])
+    assert ev["mini.example"] == ("Not found", 404, True)
+
+
+def test_a_405_is_never_occupancy_however_long_its_body(tmp_path):
+    """The GitHub Pages / nginx case, and the reason the unusable-status filter
+    sits INSIDE the occupancy fold. Stage 2 probes each path with GET, POST and
+    MODERN; the non-GET attempts draw an nginx "405 Not Allowed" from the edge,
+    which is the transport refusing a method, not an app on the slot. Scoring it
+    as occupancy publishes a confident false negative on a name that may be wide
+    open - the dangerous direction."""
+    ev = _evidence(tmp_path, [
+        _http_capture("user.example", "/", "POST", "405 Not Allowed", 405),
+        _http_capture("user.example", "/mcp", "POST", "405 Not Allowed", 405),
+        _http_capture("user.example", "/", "GET",
+                      "There isn't a GitHub Pages site here", 404),
+        _http_capture("refused.example", "/", "POST", "405 Not Allowed", 405),
+    ])
+    assert ev["user.example"] == ("There isn't a GitHub Pages site here", 404, False)
+    # Only method refusals: still no evidence of any kind, still omitted.
+    assert "refused.example" not in ev
+
+
+def test_a_bodiless_403_does_not_make_a_host_occupied(tmp_path):
+    """401 only, deliberately. A WAF or edge ACL in front of a VACANT slot can
+    answer 403, so it does not discriminate between an app and an empty one.
+    (A 403 WITH a body is still occupancy under the pre-existing not-404 rule;
+    this pins the bodiless case, which is what the 401 branch changed.)"""
+    ev = _evidence(tmp_path, [
+        _http_capture("walled.example", "/mcp", "GET", "", 403),
+    ])
+    assert "walled.example" not in ev
+    assert s4_takeover._is_occupied("", 403) is False
+    assert s4_takeover._is_occupied("", 401) is True
+
+
+def test_the_ranked_body_is_unchanged_by_the_occupancy_fold(tmp_path):
+    """`best` selection is a separate job - supplying a body to match a platform
+    fingerprint against - and this fix must not disturb it."""
+    ev = _evidence(tmp_path, [
+        _http_capture("app.example", "/mcp", "GET", "<html>from /mcp</html>", 200),
+        _http_capture("app.example", "/", "GET", "<html>from root</html>", 200),
+        _http_capture("app.example", "/", "POST", "<html>later POST</html>", 405),
+    ])
+    assert ev["app.example"] == ("<html>from root</html>", 200, True)

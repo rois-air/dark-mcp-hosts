@@ -10,6 +10,7 @@ from darkhosts import rdap
 from darkhosts.adapters import AWS_GENERIC_SUFFIXES, _CLOUD_PTR_SUFFIXES
 from darkhosts.rdap_cache import RdapCache
 from darkhosts.stages import s4_takeover
+from darkhosts.stages.s4_takeover import is_claim
 from tests.test_degate import BOOTSTRAP, CONTACT, FakeClient, FakeResponse
 
 
@@ -135,4 +136,4 @@ def test_a_real_registrable_domain_is_still_asked(monkeypatch):
         "t@example.org", None, {"services": []}))
     assert asked == ["abandoned-example.com"]
     assert status == rdap.UNREGISTERED
-    assert verdict["takeoverable"] is True
+    assert is_claim(verdict) is True
