@@ -34,7 +34,7 @@ from urllib.parse import parse_qsl
 from darkhosts.capture_selection import select_capture as _select_capture
 
 from . import claim_axes, pipeline_reader, review
-from .pipeline_reader import CAPTURES_FILE, SEED_FILE
+from .pipeline_reader import SEED_FILE
 
 
 def _e(value):
@@ -124,7 +124,18 @@ def provenance(runs_dir, rows=None):
 
     `rows` (review.load_verdict_rows' own output) may be passed in by a
     caller that already loaded them, so a page render never opens every
-    run's 04_verdicts.json twice."""
+    run's 04_verdicts.json twice.
+
+    RV27: the capture window comes from `pipeline_reader.capture_window`,
+    never a separate raw scan of 02_captures.jsonl here - that function
+    already parses each captures file's `observed_at` values as a side
+    effect of the SAME cached, identity-keyed pass `_row_evidence_html`'s
+    per-row detail reads use, so this provenance line costs no additional
+    full-file scan, and a captures file hardlinked across several
+    re-judgement run directories (the real `runs/` layout - a re-check that
+    only re-verifies DNS/RDAP without re-probing MCP leaves 02_captures.jsonl
+    untouched and hardlinked) is parsed once for the whole page, not once
+    per run directory that shares it."""
     run_dirs = review.discover_run_dirs(runs_dir)
     if rows is None:
         rows = review.load_verdict_rows(runs_dir)
@@ -133,16 +144,11 @@ def provenance(runs_dir, rows=None):
     seed_total = 0
     seed_seen = False
     for run_dir in run_dirs:
-        captures_path = os.path.join(run_dir, CAPTURES_FILE)
-        if os.path.isfile(captures_path):
-            with open(captures_path) as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    ts = json.loads(line).get("observed_at")
-                    if ts:
-                        captured.append(ts)
+        window_min, window_max = pipeline_reader.capture_window(run_dir)
+        if window_min:
+            captured.append(window_min)
+        if window_max:
+            captured.append(window_max)
         seed_path = os.path.join(run_dir, SEED_FILE)
         if os.path.isfile(seed_path):
             seed_seen = True

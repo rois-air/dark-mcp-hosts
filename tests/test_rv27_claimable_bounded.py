@@ -8,14 +8,23 @@ of once per run directory: O(rows x filesize) instead of O(runs x filesize
 + rows). RV25's/RV26's own tests never caught this because they only ever
 ran against small recorded fixtures.
 
-Fully synthetic: every fixture here is built fresh under tmp_path, never
+Most fixtures here are fully synthetic: built fresh under tmp_path, never
 copied out of `runs/` (PEER-SAFETY - that directory belongs to another
-worktree's live pipeline and this repo has no read access to it as test
-data anyway).
+worktree's live pipeline, read-only, never written to, never assumed
+complete). One test below (`test_claimable_returns_cold_against_the_real_runs_directory`)
+is the exception RV27's verifier flagged as missing: this worktree DOES have
+read access to that sibling pipeline's `runs/` directory - it is a plain
+directory on the same machine, not a repo boundary - so AC1 ("returns cold
+against the real runs/ directory within a stated budget") is exercised
+directly against it, skipped (never failed) when that directory isn't
+present, e.g. in CI or a fresh clone that never checked out the sibling
+worktree. That test still never copies a byte of it into this repo.
 """
 import json
 import os
 import time
+
+import pytest
 
 from analysis import claimable
 from analysis import pipeline_reader as pr
@@ -133,4 +142,54 @@ def test_captures_file_open_count_does_not_scale_with_row_count(tmp_path, monkey
         f"02_captures.jsonl was opened {small} time(s) for 50 rows and {large} "
         "time(s) for 500 rows - a per-row scan would open it 10x more for 10x "
         "the rows"
+    )
+
+
+# --- AC1: the real directory, not a fixture -------------------------------
+
+_REAL_RUNS_DIR = "/data/dev/dark-mcp-hosts/runs"
+
+# Measured on the real runs/ directory (13 run dirs, 21,647 verdict rows,
+# ~2GB of 02_captures.jsonl spread across run-directory paths that collapse
+# to ~341MB of ACTUALLY-unique bytes once hardlinked duplicates are
+# recognised by identity - a re-judgement run that only re-checks DNS/RDAP
+# leaves 02_captures.jsonl untouched, and it is a literal hardlink shared by
+# up to six run directories on this real population) at ~18-19s cold on a
+# dev machine. Budgeted with real headroom for a slower machine, not shaved
+# to the observed number - the point is "bounded and predictable", not
+# "as fast as this one box measured it".
+_REAL_DIR_BUDGET_SECONDS = 45.0
+
+
+@pytest.mark.skipif(
+    not os.path.isdir(_REAL_RUNS_DIR),
+    reason=(
+        f"{_REAL_RUNS_DIR} is another worktree's live pipeline output, not "
+        "checked into this repo - skipped where it isn't present (CI, a "
+        "fresh clone that never checked out the sibling worktree)."
+    ),
+)
+def test_claimable_returns_cold_against_the_real_runs_directory():
+    """AC1, exercised directly rather than written off as unexercisable -
+    this worktree has plain filesystem read access to the sibling pipeline's
+    runs/ directory. Read-only, per PEER-SAFETY: nothing here is copied into
+    tests/fixtures/ and nothing is ever opened for writing under runs/."""
+    # RV27 requirement: "measure the FIRST request after a restart" - clear
+    # every pipeline_reader cache so this call pays the real, un-warmed cost
+    # a freshly started server would pay, never a cost some earlier test in
+    # this same process already paid on its behalf.
+    pr._JSON_ARRAY_CACHE.clear()
+    pr._CAPTURES_CACHE.clear()
+    pr._CAPTURES_WINDOW_CACHE.clear()
+    pr._CANDIDATES_CACHE.clear()
+
+    start = time.monotonic()
+    body = claimable.render_body(_REAL_RUNS_DIR)
+    elapsed = time.monotonic() - start
+
+    assert body  # non-empty - the original defect returned zero bytes, not a slow page
+    assert "<h2>Claimable MCP endpoints</h2>" in body
+    assert elapsed < _REAL_DIR_BUDGET_SECONDS, (
+        f"render_body against the real {_REAL_RUNS_DIR} took {elapsed:.1f}s - "
+        f"budget is {_REAL_DIR_BUDGET_SECONDS}s"
     )

@@ -25,13 +25,23 @@ that made `/claimable` never return (RV27). So every `read_*` function below
 is backed by a per-run-directory INDEX (target_id -> its own rows), built by
 one linear pass the first time any target in that file is asked for and
 reused for every other target afterwards - in memory, in-process, never
-written beside the data. The cache key folds in the file's own
-`(mtime_ns, size)`, exactly like R19's `_candidates_index`, so a re-run of
-the pipeline that rewrites the file is picked up on the next call rather
-than served stale. A run directory touched only for one target still pays
-for the whole file's parse cost up front (worse than the old grep-first scan
-for that one call), which is the trade RV27 accepts: bounded per RUN
-directory, not per ROW, is what makes a bulk page bounded at all.
+written beside the data. The cache key is the file's own **identity**
+- `(st_dev, st_ino, mtime_ns, size)`, not its path - so a re-run of the
+pipeline that rewrites the file is picked up on the next call rather than
+served stale (mtime_ns/size still change), and so are two DIFFERENT paths
+that happen to name the SAME identity. That second case is not a hypothetical:
+a re-judgement run directory that only re-checks DNS/RDAP without re-probing
+MCP writes its own fresh `04_verdicts.json` but leaves `02_captures.jsonl`
+untouched, and on the real `runs/` directory that "untouched" file is a
+literal hardlink shared by up to six run directories (measured: two distinct
+`02_captures.jsonl` bodies, 218MB and 123MB, are each the same inode under six
+different run-directory paths). Keying the cache by path would parse that
+same 341MB six times over; keying it by identity parses it once no matter
+how many run directories point at it. A run directory touched only for one
+target still pays for the whole file's parse cost up front (worse than the
+old grep-first scan for that one call), which is the trade RV27 accepts:
+bounded per UNIQUE FILE, not per row and not even per run directory, is what
+makes a bulk page over `runs/`'s real hardlink layout bounded at all.
 
 Two "we don't know" sentinels, never collapsed into a real answer:
 - A whole missing file (05_llm.json most commonly, since neither loaded arm
@@ -83,26 +93,35 @@ CANDIDATES_REL_PATHS = (
 )
 
 
-_JSON_ARRAY_CACHE = {}  # path -> ((mtime_ns, size), {target_id: [rows, file order]})
+def _identity(path):
+    """(dev, ino, mtime_ns, size) - a file's real identity, not its path.
+    Two paths sharing one identity are the same bytes (a hardlink), and every
+    cache below is keyed on this so they are parsed exactly once between
+    them; a path whose identity changes (rewritten in place, or replaced) is
+    treated as a new file rather than served stale."""
+    stat = os.stat(path)
+    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+
+
+_JSON_ARRAY_CACHE = {}  # identity -> {target_id: [rows, file order]}
 
 
 def _json_array_index(path):
-    """RV27: a JSON-array stage file (01/03/04/05), parsed once per
-    (path, mtime_ns, size) identity into a target_id-keyed index, exactly
-    R19's `_candidates_index` pattern - a bulk page that asks about every
-    target in the file pays for one parse of it, not one parse per target
-    asked about."""
-    stat = os.stat(path)
-    identity = (stat.st_mtime_ns, stat.st_size)
-    cached = _JSON_ARRAY_CACHE.get(path)
-    if cached is not None and cached[0] == identity:
-        return cached[1]
+    """RV27: a JSON-array stage file (01/03/04/05), parsed once per file
+    IDENTITY into a target_id-keyed index, exactly R19's `_candidates_index`
+    pattern - a bulk page that asks about every target in the file pays for
+    one parse of it, not one parse per target asked about, and not one parse
+    per run-directory path that happens to hardlink the same file."""
+    identity = _identity(path)
+    cached = _JSON_ARRAY_CACHE.get(identity)
+    if cached is not None:
+        return cached
     with open(path) as f:
         rows = json.load(f)
     index = {}
     for row in rows:
         index.setdefault(row.get("target_id"), []).append(row)
-    _JSON_ARRAY_CACHE[path] = (identity, index)
+    _JSON_ARRAY_CACHE[identity] = index
     return index
 
 
@@ -144,39 +163,48 @@ def read_llm(run_dir, target_id):
     return _load_row_list(run_dir, LLM_FILE, target_id)
 
 
-_CAPTURES_CACHE = {}  # path -> ((mtime_ns, size), {target_id: [rows, file order]})
+_CAPTURES_CACHE = {}  # identity -> {target_id: [rows, file order]}
+_CAPTURES_WINDOW_CACHE = {}  # identity -> (min_observed_at, max_observed_at) | (None, None)
 
 
 def _captures_index(path):
-    """RV27: 02_captures.jsonl parsed by one linear pass per
-    (path, mtime_ns, size) identity into a target_id-keyed index, `method`
-    already split into `http_method`/`probe_mode` - the same one-parse-per-
-    file-identity trade `_json_array_index` makes for the JSON-array stages,
-    applied to the JSONL one. A single-target caller (the review panel)
-    still pays for the whole file's parse on its first touch of a given run
-    directory; a bulk caller (claimable.py, walking every verdict row) pays
-    it exactly once instead of once per row - see the module docstring."""
-    stat = os.stat(path)
-    identity = (stat.st_mtime_ns, stat.st_size)
-    cached = _CAPTURES_CACHE.get(path)
-    if cached is not None and cached[0] == identity:
-        return cached[1]
+    """RV27: 02_captures.jsonl parsed by one linear pass per file IDENTITY
+    into a target_id-keyed index, `method` already split into
+    `http_method`/`probe_mode` - the same one-parse-per-identity trade
+    `_json_array_index` makes for the JSON-array stages, applied to the
+    JSONL one. A single-target caller (the review panel) still pays for the
+    whole file's parse on its first touch of a given identity; a bulk caller
+    (claimable.py, walking every verdict row) pays it exactly once instead
+    of once per row and once per hardlinked run-directory path - see the
+    module docstring. `capture_window`'s (min, max) `observed_at` is computed
+    as a side effect of this same pass, never a second scan of the same
+    bytes."""
+    identity = _identity(path)
+    cached = _CAPTURES_CACHE.get(identity)
+    if cached is not None:
+        return cached
     index = {}
+    observed = []
     with open(path) as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
             row = json.loads(line)
+            ts = row.get("observed_at")
+            if ts:
+                observed.append(ts)
             if "method" in row:
-                row = dict(row)
+                # `row` is freshly allocated by json.loads above and owned
+                # solely by this iteration - safe to mutate in place, no copy.
                 value = row.pop("method")
                 if value in _HTTP_VERBS:
                     row["http_method"] = value
                 elif value == _LADDER_MODE_VALUE:
                     row["probe_mode"] = value
             index.setdefault(row.get("target_id"), []).append(row)
-    _CAPTURES_CACHE[path] = (identity, index)
+    _CAPTURES_CACHE[identity] = index
+    _CAPTURES_WINDOW_CACHE[identity] = (min(observed), max(observed)) if observed else (None, None)
     return index
 
 
@@ -191,6 +219,27 @@ def read_captures(run_dir, target_id):
     return list(_captures_index(path).get(target_id, []))
 
 
+def capture_window(run_dir):
+    """RV27: (min_observed_at, max_observed_at) across every row of this
+    run directory's 02_captures.jsonl - (None, None) if the file is absent
+    or carries no `observed_at` at all. A caller that needs only this window
+    (claimable.py's provenance line) must not pay for a second full scan of
+    a file `_captures_index` may already have parsed (or will later): this
+    reuses the SAME cached pass, keyed on the file's identity rather than
+    its path, so the window for a captures file hardlinked into several
+    re-judgement run directories is computed once no matter how many of
+    those directories ask for it."""
+    path = os.path.join(run_dir, CAPTURES_FILE)
+    if not os.path.exists(path):
+        return (None, None)
+    identity = _identity(path)
+    cached = _CAPTURES_WINDOW_CACHE.get(identity)
+    if cached is not None:
+        return cached
+    _captures_index(path)
+    return _CAPTURES_WINDOW_CACHE[identity]
+
+
 def _candidates_path(run_dir):
     for rel in CANDIDATES_REL_PATHS:
         path = os.path.join(run_dir, rel)
@@ -199,20 +248,20 @@ def _candidates_path(run_dir):
     return None
 
 
-_CANDIDATES_CACHE = {}  # path -> ((mtime_ns, size), {target: row})
+_CANDIDATES_CACHE = {}  # identity -> {target: row}
 
 
 def _candidates_index(path):
-    """The whole file parsed once per (path, mtime_ns, size) identity, into
-    a target-keyed index - first row wins a duplicate target, matching the
-    pre-cache linear-scan behaviour. Re-fetched whenever the file's own
-    identity changes, so a re-run of the pipeline is picked up rather than
-    served a stale index."""
-    stat = os.stat(path)
-    identity = (stat.st_mtime_ns, stat.st_size)
-    cached = _CANDIDATES_CACHE.get(path)
-    if cached is not None and cached[0] == identity:
-        return cached[1]
+    """The whole file parsed once per file IDENTITY, into a target-keyed
+    index - first row wins a duplicate target, matching the pre-cache
+    linear-scan behaviour. Re-fetched whenever the file's own identity
+    changes, so a re-run of the pipeline is picked up rather than served a
+    stale index; two paths sharing one identity (a hardlink) share one
+    parse."""
+    identity = _identity(path)
+    cached = _CANDIDATES_CACHE.get(identity)
+    if cached is not None:
+        return cached
     with open(path) as f:
         doc = json.load(f)
     index = {}
@@ -224,7 +273,7 @@ def _candidates_index(path):
         if "contradictions" not in row:
             row["contradictions"] = UNKNOWN
         index[target] = row
-    _CANDIDATES_CACHE[path] = (identity, index)
+    _CANDIDATES_CACHE[identity] = index
     return index
 
 
