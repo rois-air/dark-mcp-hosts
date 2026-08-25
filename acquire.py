@@ -606,17 +606,20 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_name
     result["expires_at"] = now.replace(year=now.year + HOLD_YEARS).isoformat()
     result["whois_privacy"] = "ON"
     result["auto_renew"] = "OFF"
-    # Registration IS the hold; routing is a separate, later concern. With no
-    # sinkhole deployed yet there is nothing to point at, and a name with no
-    # A record NXDOMAINs - stale clients fail closed, which is the defensive
-    # outcome anyway. Records get written on a later run once the IP exists.
-    if not ACQUIRE_SINKHOLE_IP:
-        result["dns_records_pending"] = True
-        return result
-    records = _sinkhole_records(domain, observed_names)
+    # Registration IS the hold; routing is a separate, later concern. But NOT
+    # writing records is not the same as writing none: create() sends no
+    # Nameservers, so a fresh domain sits on the registrar's default DNS and
+    # its PARKING PAGE answers - ads, served to whatever stale MCP clients are
+    # still calling a name we hold defensively. So with no sinkhole deployed we
+    # explicitly clear the zone instead of leaving it alone: no records, name
+    # resolves to nothing, clients fail closed. Records get written on a later
+    # run once the IP exists.
+    records = _sinkhole_records(domain, observed_names) if ACQUIRE_SINKHOLE_IP else []
     try:
         registrar.set_hosts(domain, records)
         result["dns_records"] = records
+        if not records:
+            result["dns_records_pending"] = True
     except Exception:
         result["dns_write_failed"] = True
     return result

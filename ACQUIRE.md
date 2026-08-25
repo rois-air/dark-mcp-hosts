@@ -81,8 +81,12 @@ item. **Never a silent skip.**
 6. On purchase, write DNS: an A record for the apex **and one per observed name
    under it**, all pointing at `ACQUIRE_SINKHOLE_IP`. With no sinkhole IP set
    the purchase still happens — registration IS the hold — and the row records
-   `dns_records_pending`; a name with no A record NXDOMAINs, so clients fail
-   closed either way. Observed names come from
+   `dns_records_pending`. Note that NOT writing records is not neutral:
+   `create` sends no `Nameservers`, so a fresh domain sits on the registrar's
+   default DNS and its **parking page** answers — ads, served to stale MCP
+   clients calling a name we hold defensively. So the zone is explicitly
+   cleared (`setHosts` with zero records) rather than left alone; the name then
+   resolves to nothing and clients fail closed. Observed names come from
    `watch.watched_names()` filtered by suffix — every MCP-suspect name the
    census ever saw under that apex, not just the latest run's. Owning the apex
    already denies an attacker every other name, so the record set only decides

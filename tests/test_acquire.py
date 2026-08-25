@@ -308,11 +308,12 @@ def test_dry_run_never_issues_a_set_hosts_call(tmp_path, monkeypatch):
 
 def test_a_purchase_still_happens_with_no_sinkhole_ip_and_records_are_pending(
         tmp_path, monkeypatch):
-    """Registration IS the hold; routing is a later concern. With no sinkhole
-    deployed there is nothing to point at, and a name with no A record
-    NXDOMAINs - stale clients fail closed, which is the defensive outcome
-    anyway. The purchase must not be blocked, and the run must say the records
-    are still owed."""
+    """Registration IS the hold; routing is a later concern. But leaving the
+    zone alone is NOT neutral: create() sends no Nameservers, so the registrar's
+    default DNS answers with a PARKING PAGE - ads served to stale MCP clients
+    still calling a name we hold defensively. So the zone is explicitly cleared:
+    setHosts with zero records, name resolves to nothing, clients fail closed.
+    The purchase must not be blocked and the run must say records are owed."""
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
     monkeypatch.setattr(acquire, "ACQUIRE_SINKHOLE_IP", None)
     registrar = FakeRegistrar()
@@ -321,5 +322,5 @@ def test_a_purchase_still_happens_with_no_sinkhole_ip_and_records_are_pending(
     row = json.load(open(out_path))["rows"][0]
     assert row["status"] == "PURCHASED"
     assert row["dns_records_pending"] is True
-    assert "dns_records" not in row
-    assert registrar.set_hosts_calls == []
+    # The zone is cleared, NOT left to the registrar's parking default.
+    assert registrar.set_hosts_calls == [("apple.example", [])]
