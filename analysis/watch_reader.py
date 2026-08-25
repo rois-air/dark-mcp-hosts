@@ -275,5 +275,14 @@ def render_takeoverable_stage(run, total_names, sources_by_host=None, compositio
         + "".join(body_rows)
         + "</tbody></table></div>"
     )
+    # RV29: the funnel page's own "Takeoverable" rung already answers the
+    # required question (the .big count above) - this per-row drilldown of
+    # every dark record is real detail, not a number the four-question
+    # funnel needs visible without a click, so it collapses the same way
+    # funnel.py's own "What this census found" section does.
+    row_word = "dark record" if len(dark_rows) == 1 else "dark records"
+    table_html = (
+        f'<details><summary>{len(dark_rows):,} {row_word} — show</summary>{table_html}</details>'
+    )
 
     return stage_html + table_html

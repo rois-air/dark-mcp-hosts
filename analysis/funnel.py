@@ -587,106 +587,51 @@ def _assert_no_pooled_percentage(stage_html, loaded_arms=None, extra_allowed_pat
 
 # --- rendering ---------------------------------------------------------------
 
-# RV06: every caveat previously scattered across this module's stage cards is
-# classified below as MISLEADING-NUMBER (stays adjacent to the number it
-# qualifies, now collapsed into a <details> so it no longer reads as wall-
-# to-wall prose), METHODOLOGY (merged into the ONE "how to read this page"
-# card at the top - overlapping explanations of the same grain become one
-# statement, req 3), or NEITHER (deleted outright). Two EXEMPTIONS from
-# collapsing, both per req 5 ("a caveat that names the pane's own population
-# belongs in the pane HEADER, not a collapsed details"): RV05's
-# `_CONFIDENCE_TIER_GLOSS` (each sentence names what evidence puts a row in
-# THAT tier - the pane's own scope, already short, already visible by
-# design) and the coverage-first sentence (`payload.render_coverage_caveat_
-# html`, RV11) at the top of `_VERDICTS_FALLBACK_CAVEAT_TAIL`'s own caveat
-# (D51: "coverage is the honest headline, not a candidate count" - it names
-# how much of the census the takeoverable rung actually covers). Everything
-# classified MISLEADING-NUMBER below is marked at its own definition;
-# METHODOLOGY constants are grouped here since they all live in one place
-# now regardless of which rung they used to sit under.
+# RV06 classified every caveat as MISLEADING-NUMBER (stays adjacent to the
+# number it qualifies, collapsed into a <details>) or METHODOLOGY (merged
+# into a single top-of-page "how to read this page" card). RV29 deleted that
+# card outright - a funnel that needs a preamble to be read has failed - so
+# every METHODOLOGY constant below is now SHORT prose rendered inline, right
+# next to the number it explains, never a separate page-wide block. The
+# "host rows" grain used to get its own generic paragraph here too; it is
+# gone with no replacement because `_band_html` already states it, per band,
+# every time a band renders - a second generic statement of the same rule
+# would be the exact redundancy this story exists to cut.
 
-# METHODOLOGY: how to read a rate on this page at all - merges the former
-# top-of-page caveat's lead sentence with its own worked example (D35).
-# Page-wide advice, not about any one number, so it belongs in the
-# how-to-read card rather than pinned over a single stage.
+# METHODOLOGY, shortened: the worked per-arm rate example (D35) is still
+# required (DASHBOARD.md's founding "counts, never rates" rule), just
+# rendered next to the MCP-confidence numbers it is about instead of in a
+# lead-in paragraph above every stage.
 _RATES_METHODOLOGY = (
-    "<b>Read as counts, never as rates.</b> These runs are near-disjoint "
-    "populations selected by different rules, not repeated measurements of "
-    "one population — a pooled percentage would be a weighted average of "
-    "the selection rules that moves every time the next arm freezes.{example}"
+    "<b>Read as counts, never as rates.</b>{example}"
 )
 
-# METHODOLOGY: the "probe targets" grain - one of the three AC3 requires the
-# how-to-read card to state exactly once. Merges the former top-of-page
-# caveat's "a probe target is not a server" sentence with the former
-# per-rung _TARGETS_GLOSS (same claim, said twice in two places) into one
-# statement, per req 3 ("merged, not concatenated").
+# METHODOLOGY, shortened: RV12's payload.Figure caveat for the `probe_targets`
+# header figure - this exact string (not a paraphrase) must appear in the
+# rendered HTML too, per the RV14 JSON/HTML contract
+# (test_funnel_json_figures_match_the_rendered_html_for_the_same_fixture).
 _PROBE_TARGETS_METHODOLOGY = (
-    "<b>Probe targets</b> (port grain): a probe-target count is not a count "
-    "of distinct servers — some arms are IP-keyed, others hostname-keyed, so "
-    "one physical machine can be counted under two target ids. Counted here "
-    "over <code>inventory</code> (the deduplicated union, host+port grain) — "
-    "every (host,port) with a matching seed row. <code>/runs</code> counts a "
-    "wider grain: every (host,port) any loaded run actually probed, "
-    "{state_distinct} in total — {gap} more than here, all seed-less rows "
-    "this figure excludes by construction (see /runs for the breakdown)."
+    "<b>Probe targets</b> (port grain): not a count of distinct servers — "
+    "some arms are IP-keyed, others hostname-keyed. Counted over "
+    "<code>inventory</code> — every (host,port) with a matching seed row. "
+    "<code>/runs</code> counts every (host,port) any loaded run actually "
+    "probed, {state_distinct} in total — {gap} more than here (seed-less "
+    "rows excluded by construction)."
 )
 
-# METHODOLOGY: the "host rows" grain - AC3's second required grain. Previously
-# stated nowhere as prose, only as a terse <small> tag repeated on every
-# confidence band (see _band_html) with no explanation behind it; written out
-# in full, once, here.
-_HOST_ROWS_METHODOLOGY = (
-    "<b>Host rows</b> (the mcp_confidence bands below): one row per host — "
-    "names and IP-keyed hosts together — showing that host's single "
-    "strongest port only. A multi-port host whose ports land in different "
-    "bands still counts as exactly one host row, in whichever band its best "
-    "port reaches; a band separately notes when a host has any port there "
-    "even though its strongest port sits in a different band."
-)
-
-# METHODOLOGY: "names vs IP-keyed hosts" - AC3's third required grain. Merges
-# the former per-rung _IP_EXCLUSION_GLOSS into a number-free statement of the
-# RULE; the actual counts stay on the seed rung's own header line, which
-# already labels them (D24), so no number loses this caveat by the move.
+# METHODOLOGY, shortened: same RV14 contract as above, for the `names`/
+# `ip_hosts` header figures.
 _NAME_VS_IP_METHODOLOGY = (
-    "<b>Names vs IP-keyed hosts</b>: the true hostname count is the names "
-    "figure alone. IP-keyed hosts are counted alongside it, never inside it "
-    "— {reason}."
+    "<b>Names vs IP-keyed hosts</b>: names is the true hostname count. "
+    "IP-keyed hosts count separately — {reason}."
 )
 
-# METHODOLOGY: how the per-run composition strip attributes a target shared
-# by more than one loaded run. Every other rung's own xref sentence
-# ("Per-run composition: see ... above") points back at this explanation, so
-# it belongs in the one place every pointer sends a reader to, not repeated
-# under the strip it describes.
+# METHODOLOGY, shortened: what the composition strip's bars mean, said once
+# beside the strip itself rather than in a page-wide card.
 _COMPOSITION_METHODOLOGY = (
-    "<b>Per-run composition</b>: the strip on the first rung below splits "
-    "the {total} deduplicated probe targets by which run's observation the "
-    "dedup kept for each one. Not a re-partition of any other rung's own "
-    "(differently-scoped) total, and not always the figure <code>/runs</code> "
-    "prints as a run's OWN raw count either — a target seen by more than one "
-    "loaded run is counted here under whichever run won the dedup, and under "
-    "every run that saw it there. <code>/runs</code> prints both numbers for "
-    "each run, so the two screens never disagree on a number without also "
-    "showing why."
+    "<b>Per-run composition</b>: which run's observation the dedup kept, "
+    "for each of the {total} deduplicated probe targets."
 )
-
-
-def _how_to_read_html(conn, targets_gloss_state, composition_total):
-    """The one "how to read this page" card (req 3) - every METHODOLOGY
-    caveat above, in order. `cards.render_raw_card` is the only way this
-    module may emit the card wrapper markup at all - see
-    test_every_route_module_imports_cards_and_never_hand_rolls_class_card."""
-    inner = (
-        "<h3>How to read this page</h3>"
-        f'<p class="gloss">{_RATES_METHODOLOGY.format(example=_mcp_open_rate_example_html(conn))}</p>'
-        f'<p class="gloss">{_PROBE_TARGETS_METHODOLOGY.format(**targets_gloss_state)}</p>'
-        f'<p class="gloss">{_HOST_ROWS_METHODOLOGY}</p>'
-        f'<p class="gloss">{_NAME_VS_IP_METHODOLOGY.format(reason=inventory.IP_EXCLUSION_REASON)}</p>'
-        f'<p class="gloss">{_COMPOSITION_METHODOLOGY.format(total=_n(composition_total))}</p>'
-    )
-    return cards.render_raw_card(inner)
 
 
 def _collapsed_caveat_html(summary, body_html, variant=""):
@@ -863,19 +808,26 @@ def _band_html(label, band, extra_html=""):
 
     RV04: `extra_html`, appended inside the same `div.v`, is the confidence
     pane's per-state breakdown - optional so this function's existing
-    two-arg call sites (direct band inspection, no breakdown) are untouched."""
+    two-arg call sites (direct band inspection, no breakdown) are untouched.
+
+    RV29: the two grain captions used to spell out "strongest port only" /
+    "a separate class, not a subset of the hosts above" IN FULL on every one
+    of the four bands - the same fixed sentence, repeated four times, was a
+    real contributor to the page not fitting one screen. Shortened to the
+    two words a reader needs (host grain / port grain, not a subset) - the
+    full explanation of what those mean lives once, in this function's own
+    docstring and in DASHBOARD.md, not on the page four times over."""
     host_rows = band["host_rows"]
     any_port_hosts = band["any_port_hosts"]
     targets = band["probe_targets"]
     any_note = (
-        f' &middot; {_n(any_port_hosts)} hosts have any port here'
+        f' &middot; {_n(any_port_hosts)} any port here'
         if any_port_hosts != host_rows else ""
     )
     return (
         '<div class="band"><div class="k">{label}</div>'
-        '<div class="v">{h} hosts <small>host grain — strongest port only'
-        '{any_note}</small><br>{t} probe targets <small>port grain — a '
-        'separate class, not a subset of the hosts above</small>{extra}'
+        '<div class="v">{h} hosts <small>host grain{any_note}</small><br>'
+        '{t} probe targets <small>port grain, not a subset</small>{extra}'
         '</div></div>'
     ).format(label=_e(label), h=_n(host_rows), any_note=any_note, t=_n(targets), extra=extra_html)
 
@@ -884,15 +836,23 @@ def _confidence_breakdown_html(states):
     """RV04: the mcp_state values folding into one confidence tier, replacing
     the dropped Access pane. Ordered by count desc (state name breaks ties)
     so the largest constituent state leads regardless of which fixture or
-    snapshot set is loaded."""
+    snapshot set is loaded.
+
+    RV29: collapsed behind a <details> - "raw mcp_state remains as the
+    drill-down" (DASHBOARD.md) means exactly that, a drill-down, not
+    always-open text; with every state's own gloss printed per band this was
+    the single largest contributor to the confidence pane's height (over
+    1,100px of the ~2,300px the whole page rendered at before this story)."""
     if not states:
         return ""
+    n = len(states)
     items = "".join(
         f'<li><code>{_e(state)}</code> {_n(count)} probe targets '
         f'<small>{_e(derive.STATE_GLOSS.get(state, ""))}</small></li>'
         for state, count in sorted(states.items(), key=lambda kv: (-kv[1], kv[0]))
     )
-    return f'<ul class="states">{items}</ul>'
+    label = "mcp_state value" if n == 1 else "mcp_state values"
+    return f'<details><summary>{n} {label} — show</summary><ul class="states">{items}</ul></details>'
 
 
 # D36: mockup.html's four fixed swatch tokens (--b1..--b4), cycled if a
@@ -1394,15 +1354,27 @@ def render_payload(conn, payload_, watch_dir=None):
     seedless_gap = payload_["seedless_gap"]
     state_distinct = payload_["state_distinct"]
 
-    # RV06: the two grain glosses that used to sit under the seed rung's own
-    # number (IP-exclusion, probe-target-vs-server) are METHODOLOGY - merged
-    # into the how-to-read card below instead, so this "big" line is the
-    # figure's only home now (D24's own header labels still say what each
-    # number is).
+    # RV29: the two grain glosses (IP-exclusion, probe-target-vs-server) used
+    # to live only in the deleted "how to read this page" card - shortened
+    # and rendered right here instead, so the seed rung's own number keeps
+    # its caveat adjacent rather than losing it. Identical text (via the same
+    # METHODOLOGY constants build_payload formats for header_figures'
+    # caveats) to what the JSON API reports for these same figures - the
+    # RV14 contract requires it appear verbatim in this rendered HTML.
+    name_vs_ip_gloss = _NAME_VS_IP_METHODOLOGY.format(reason=inventory.IP_EXCLUSION_REASON)
+    probe_targets_gloss = _PROBE_TARGETS_METHODOLOGY.format(
+        state_distinct=_n(state_distinct), gap=_n(seedless_gap),
+    )
+    composition_gloss = _COMPOSITION_METHODOLOGY.format(total=_n(probe_targets))
     seed_val = (
         f'<div class="big">{_n(names)} names <small>&middot; {_n(ip_hosts)} IP-keyed hosts '
         f'&middot; {_n(probe_targets)} probe targets</small></div>'
         f'{composition_html}'
+        # RV29: one paragraph, not three - each sentence is still complete
+        # and independently required (RV14's JSON/HTML contract checks each
+        # substring on its own), merging them only cuts the between-paragraph
+        # margins one screen has no room for.
+        f'<p class="gloss">{name_vs_ip_gloss} {probe_targets_gloss} {composition_gloss}</p>'
     )
 
     # RV05: the pane's own header - which population it is scoped to
@@ -1442,6 +1414,10 @@ def render_payload(conn, payload_, watch_dir=None):
         # dynamic rather than hardcoded so a future scoped confidence band
         # would flip this automatically.
         + _composition_xref(strip_rows, strip_rows)
+        # RV29: D35's "read as counts, never as rates" rule (and its worked
+        # per-arm example) used to live in the deleted preamble card - it is
+        # about this pane's own numbers, so it renders here now, shortened.
+        + f'<p class="gloss">{_RATES_METHODOLOGY.format(example=_mcp_open_rate_example_html(conn))}</p>'
     )
 
     # RV06: both caveats below are MISLEADING-NUMBER, qualifying this rung's
@@ -1479,16 +1455,6 @@ def render_payload(conn, payload_, watch_dir=None):
         "</pre></details>"
     )
 
-    # RV06: the former top-of-page caveat is gone - its methodology content
-    # (and every other METHODOLOGY caveat this module used to scatter across
-    # individual rungs) now lives once in `_how_to_read_html`, rendered as
-    # its own card before the stage list.
-    how_to_read = _how_to_read_html(
-        conn,
-        {"state_distinct": _n(state_distinct), "gap": _n(seedless_gap)},
-        probe_targets,
-    )
-
     body = cards.render_raw_card(
         _stage_html("Seeded & probed", "every target any run reached", seed_val)
         + _stage_html("MCP confidence", "what our own probe concluded", conf_val)
@@ -1499,11 +1465,21 @@ def render_payload(conn, payload_, watch_dir=None):
     funnel_section = (
         '<section id="funnel"><h2>The funnel '
         '<span class="n">deduplicated union &middot; latest observation wins &middot; counts only</span></h2>'
-        + how_to_read
         + body
         + "</section>"
     )
-    page = funnel_section + _findings_section_html(conn)
+    # RV29: "the funnel fits one screen with no scrolling" - the four
+    # questions above are that screen. "What this census found" (PaaS zone /
+    # evidence-tier findings) answers none of them; it stays on this same
+    # page (nothing here is deleted) but closed by default, so it costs one
+    # summary line of height until a reader actually opens it, rather than
+    # the several screens' worth of cards and SQL it holds.
+    page = funnel_section + (
+        '<details class="findings-collapse">'
+        '<summary>PaaS-zone and evidence-tier findings — click to expand</summary>'
+        f'{_findings_section_html(conn)}'
+        '</details>'
+    )
     # D43: this used to run over `body` (the stage card) only, so a pooled
     # rate landing in the findings section below it - PaaS zone / evidence
     # tier cards, both hand-built HTML this same module renders - would

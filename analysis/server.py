@@ -59,6 +59,16 @@ body{margin:0;background:var(--bg);color:var(--ink);
   font:16px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 a{color:var(--accent)}
 .wrap{max-width:1360px;margin:0 auto;padding:0 20px 80px}
+/* RV29: the funnel is the one screen that must fit with no scrolling - the
+   other routes keep their full, comfortable chrome; only the funnel tightens
+   the shared header/banner/nav down to what one screen has room for. */
+body[data-tab="funnel"] .wrap{padding-bottom:6px}
+body[data-tab="funnel"] header.top .wrap{padding-top:4px}
+body[data-tab="funnel"] h1{font-size:15px;margin:0}
+body[data-tab="funnel"] .sub{display:none}
+body[data-tab="funnel"] nav a{padding:3px 8px;font-size:12px}
+body[data-tab="funnel"] .banner{font-size:10.5px;padding:3px 8px;margin:0 0 4px;line-height:1.3}
+body[data-tab="funnel"] .findings-collapse{margin-top:4px;padding-top:3px}
 header.top{border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5}
 header.top .wrap{padding-top:16px;padding-bottom:0}
 h1{font-size:20px;margin:0 0 3px;letter-spacing:-.01em}
@@ -107,28 +117,48 @@ pre{background:var(--code);border:1px solid var(--line);border-radius:6px;paddin
 .caveat b{color:var(--warn)}
 .danger{background:var(--bad-soft);border-left-color:var(--bad)}
 .danger b{color:var(--bad)}
-/* funnel */
-.stage{display:flex;align-items:flex-start;gap:16px;padding:13px 0;border-bottom:1px solid var(--line)}
+/* funnel - RV29: every rule below is sized to fit the whole /funnel page (four
+   stages + the deleted preamble's inline replacements) in one screen with no
+   vertical scroll, tighter than this same shell's general-purpose defaults. */
+#funnel{margin-top:2px}
+#funnel h2{margin-top:0;font-size:13px;padding-bottom:2px}
+#funnel .card{margin:2px 0;padding:6px 10px}
+#funnel details{margin-top:3px;padding-top:3px}
+#funnel summary{font-size:11px}
+#funnel .caveat{font-size:10.5px;line-height:1.3;padding:4px 8px;margin-top:4px}
+#funnel .stage{padding:2px 0}
+.stage{display:flex;align-items:flex-start;gap:16px;padding:8px 0;border-bottom:1px solid var(--line)}
 .stage:last-child{border-bottom:0}
-.stage .lab{width:210px;flex:none}
-.stage .lab .t{font-weight:600;font-size:15px}
-.stage .lab .s{color:var(--mut);font-size:13px}
+.stage .lab{width:190px;flex:none}
+.stage .lab .t{font-weight:600;font-size:14px}
+.stage .lab .s{color:var(--mut);font-size:12px}
 .stage .val{flex:1}
-.stage .big{font-size:23px;font-weight:640;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.stage .big small{font-size:13px;font-weight:400;color:var(--mut);margin-left:7px;letter-spacing:0}
-.strip{display:flex;height:7px;border-radius:4px;overflow:hidden;margin-top:8px;background:var(--b4)}
+.stage .big{font-size:16px;font-weight:640;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.stage .big small{font-size:12px;font-weight:400;color:var(--mut);margin-left:7px;letter-spacing:0}
+.stage .val>p.gloss{font-size:10.5px;line-height:1.25;margin:3px 0 0}
+.strip{display:flex;height:5px;border-radius:4px;overflow:hidden;margin-top:4px;background:var(--b4)}
 .strip i{display:block;height:100%}
-.legend{display:flex;gap:13px;flex-wrap:wrap;margin-top:6px;font-size:12px;color:var(--mut)}
+.legend{display:flex;gap:10px;flex-wrap:wrap;margin-top:2px;font-size:10px;color:var(--mut)}
 .legend span{display:flex;align-items:center;gap:5px}
 .legend em{width:9px;height:9px;border-radius:2px;font-style:normal}
-.bands{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
-.band{border:1px solid var(--line);border-radius:7px;padding:8px 12px;background:var(--bg);min-width:132px}
-.band .k{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
-.band .v{font-size:20px;font-weight:640;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-.band .v small{font-size:13px;font-weight:400;color:var(--mut)}
-.band .v ul.states{list-style:none;margin:6px 0 0;padding:0;font-size:13px;font-weight:400}
-.band .v ul.states li{margin-top:3px}
-.band .v ul.states code{font-size:12px}
+/* RV29: a grid, not a flex row - flex sized each band to its own text's
+   intrinsic width (long tier sentences), so all four stacked full-width
+   instead of sitting side by side; a grid column caps each band's width so
+   its own text wraps within it instead of stretching the band. */
+.bands{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin-top:2px}
+.band{border:1px solid var(--line);border-radius:7px;padding:2px 6px;background:var(--bg)}
+.band .k{font-size:10.5px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut)}
+.band .v{font-size:15px;font-weight:640;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.band .v small{font-size:10px;font-weight:400;color:var(--mut)}
+/* RV29: the per-tier gloss (RV05) is required, verbatim, inside every one of
+   the four bands - it cannot be shortened or removed. Tightening its own
+   type size/line-height (never its wording) is what makes four of these
+   fit in one row without the page growing past one screen. */
+.band .v p.gloss{font-size:10px;line-height:1.2;margin:2px 0 0}
+#funnel .band .v details{font-size:10px;margin-top:2px;padding-top:2px}
+.band .v ul.states{list-style:none;margin:2px 0 0;padding:0;font-size:10px;font-weight:400}
+.band .v ul.states li{margin-top:1px}
+.band .v ul.states code{font-size:10px}
 .band .v ul.states small{display:block;color:var(--mut)}
 /* filters + table screen */
 .filters{display:flex;gap:9px;flex-wrap:wrap;align-items:center;background:var(--panel);
@@ -431,7 +461,7 @@ def render_page(active, banner_html, body_html):
     )
     return f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>MCP census — dashboard</title>
-<style>{_STYLE}</style></head><body>
+<style>{_STYLE}</style></head><body data-tab="{html.escape(active)}">
 <header class="top"><div class="wrap">
   <h1>MCP census — dashboard</h1>
   <p class="sub">Local read-only view over every frozen snapshot in snapshots/.</p>

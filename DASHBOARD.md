@@ -819,6 +819,48 @@ behaviour changed — this story shipped a decision record and throwaway code on
 
 ---
 
+## RV29 — the funnel fits one screen; the how-to-read card is deleted, not moved
+
+Filed from round-2 UX review: the `/funnel` page measured 54,578 bytes / 26 `<p>` / three
+headings and needed scrolling to see the takeoverable count. Fixed by deleting RV06's
+"how to read this page" preamble card outright and re-homing what it said: the three
+methodology captions that still matter (names-vs-IP grain, probe-targets grain, composition-
+strip meaning) are shortened and rendered as one `<p>` under the seed rung's own number — the
+same shortened text `build_payload` already puts in the JSON `header_figures` caveats (RV12/
+RV14), so the JSON↔HTML contract stays exact, just shorter. The rates-not-counts caveat
+(D35's per-arm worked example) moved into the MCP-confidence pane it's actually about. The
+generic "host rows" caption was deleted with no replacement — `_band_html` already states it,
+per band, every render; the how-to-read card's copy was a word-for-word duplicate.
+
+**What made a real difference, found by measuring in a live browser, not by reading the
+CSS**: `.bands{display:flex;flex-wrap:wrap}` had no width constraint on `.band`, so each of
+the four confidence bands sized itself to its own 150–250-character RV05 tier sentence's
+*unwrapped* width — all four claimed the full row and stacked vertically instead of sitting
+side by side, over 1,100px combined on a page that measured ~2,300px tall before this story.
+Switched to `.bands{display:grid;grid-template-columns:repeat(4,1fr)}`, which forces a column
+width and lets the sentence wrap inside it. Two more collapses did the rest: the per-band
+`mcp_state` breakdown (already framed as "the drill-down" — DASHBOARD.md, above) and
+`watch_reader`'s per-dark-record table now sit behind their own `<details>` instead of always
+open — nothing deleted, one click reveals both. "What this census found" (PaaS-zone /
+evidence-tier findings — none of the four required questions) now renders inside one closed
+`<details class="findings-collapse">` at the same position it always has.
+
+**AC2 ("fits a viewport, asserted mechanically") is checked with a real Chromium
+(Playwright)**, not a byte or `<p>`-count proxy — layout facts need a real layout engine.
+`tests/test_analysis_funnel.py` boots a real `server.make_server` instance and reads back
+`document.documentElement.scrollHeight` vs `clientHeight` at 1366×768 (the single most common
+laptop resolution), for both the no-watcher fallback and the watcher-configured takeoverable
+branch. Same tool, same non-dependency footprint RV18's spike already established
+(`requirements.txt` untouched — only this test imports `playwright`, no shipped code does).
+
+Two texts are pinned verbatim by pre-existing tests and were never shortened: the RV05
+per-tier gloss sentences (`test_confidence_pane_carries_one_grounded_sentence_per_tier`) and
+the "host grain"/"port grain"/"not a subset"/"any port here" substrings (pinned across three
+test files including one over live HTTP). Every reduction here came from shrinking their
+surrounding chrome — type size, padding, secondary detail — never their own wording.
+
+---
+
 ## Stories
 
 `analysis/` on `main` currently holds only `hosting.py` and `censys_seed.py` —

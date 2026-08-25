@@ -1560,14 +1560,19 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
             # "tfoot" goes from 1 (evidence-tier card only) to 2.
             # RV06: the funnel page gained one new card - the "how to read
             # this page" methodology block, rendered ahead of the stage
-            # list via cards.render_raw_card - so "h3" and "cards" each go
+            # list via cards.render_raw_card - so "h3" and "cards" each went
             # up by exactly one (2->3, 3->4).
             # RV19: a second PaaS-zone card (the per-source breakdown,
             # distinct from the per-arm one) - one more <h3>, <table> and
             # card, no tfoot (it's an overlapping-sets table, never a
             # partition) and no followups.
-            "h2": 2, "h3": 4, "table": 3, "tfoot": 2, "followups": 2,
-            "followup_links": 3, "strips": 1, "chips": 2, "cards": 5,
+            # RV29: the how-to-read card is deleted outright (a funnel that
+            # needs a preamble has failed) - undoing RV06's bump: "h3" and
+            # "cards" each go back down by exactly one (4->3, 5->4). Every
+            # other count is unaffected - the methodology text it used to
+            # hold moved inline (as <p class="gloss">, not a new <h3>/card).
+            "h2": 2, "h3": 3, "table": 3, "tfoot": 2, "followups": 2,
+            "followup_links": 3, "strips": 1, "chips": 2, "cards": 4,
         }
         # "/" is the funnel screen's own default route (_ROUTES), byte-for-byte.
         assert _get(srv, "/")[1] == funnel_body

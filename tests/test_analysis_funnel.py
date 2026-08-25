@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from analysis import classify, derivations, derive, funnel, inventory, load, payload, runs, sql, watch_reader
+from analysis import classify, derivations, derive, funnel, inventory, load, payload, runs, server, sql, watch_reader
 
 HERE = os.path.dirname(__file__)
 FIXTURE_D12_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d12_a")
@@ -146,15 +146,21 @@ def test_composition_raises_named_error_on_injected_mismatch(conn):
     assert "composition" in str(excinfo.value)
 
 
-def test_composition_note_states_the_grain_and_disclaims_repartition(conn):
-    # RV06: this methodology note moved from a <p class="gloss"> under the
-    # strip into the how-to-read card at the top of the page (merged with
-    # every other page-wide grain explanation) - the content survives, only
-    # its wording and position changed.
+def test_composition_note_states_the_grain(conn):
+    # RV29: the how-to-read card is deleted outright, and its composition
+    # gloss shortened and moved back beside the strip it describes (req3:
+    # "shortened to fit", never relocated to a footnote). The long-form
+    # "not a re-partition of any other rung ... /runs prints both numbers"
+    # elaboration is the kind of detail RV29 requires dropping to fit one
+    # screen - the core fact (what the strip's bars mean) survives, said
+    # once, right where the strip renders.
     body = funnel.render_body(conn)
     assert "deduplicated union" in body
-    assert "Not a re-partition of any other rung" in body
-    assert "/runs" in body
+    assert "<b>Per-run composition</b>" in body
+    assert "which run's observation the dedup kept" in body
+    seed_pos = body.index("Seeded &amp; probed</div>")
+    confidence_pos = body.index("MCP confidence</div>")
+    assert seed_pos < body.index("<b>Per-run composition</b>") < confidence_pos
 
 
 def test_composition_never_reads_state_directly(conn):
@@ -359,11 +365,17 @@ def test_impossible_row_names_the_handshake_and_the_dark_hosts_claim(tmp_path):
 
 # --- rendering -------------------------------------------------------------------
 
-def test_top_caveat_reads_as_counts_never_rates(conn):
+def test_counts_never_rates_caveat_sits_beside_the_confidence_numbers(conn):
+    # RV29: the former top-of-page "how to read this page" card is deleted
+    # outright (a funnel that needs a preamble has failed) - this caveat is
+    # about the mcp_confidence pane's own numbers specifically, so it now
+    # renders inside that pane rather than ahead of every stage.
     body = funnel.render_body(conn)
+    assert "How to read this page" not in body
+    confidence_pos = body.index("MCP confidence</div>")
     caveat_pos = body.index("Read as counts, never as rates")
-    first_stage_pos = body.index('<div class="stage">')
-    assert caveat_pos < first_stage_pos
+    dark_pos = body.index("Live / dark</div>")
+    assert confidence_pos < caveat_pos < dark_pos
 
 
 def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
@@ -378,7 +390,7 @@ def test_no_pooled_percentage_in_the_stages_this_story_renders(conn):
     # D51 moved the takeoverable count into the ".big" figure, which no
     # longer carries a percentage of its own).
     body = funnel.render_body(conn, watch_dir=None)
-    stage_card = body.split('id="funnel-findings"')[0]
+    stage_card = body.split('<details class="findings-collapse">')[0]
     assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
     # D36: the per-run composition strip's own inline CSS bar widths
     # ("width:27.5%") repeat under every stage - a rendering detail of the
@@ -394,7 +406,7 @@ def test_no_pooled_percentage_even_with_the_percent_emitting_stage_present(conn)
     # a pooled percentage introduced anywhere else in the stage card must
     # still fail this test.
     body = funnel.render_body(conn, watch_dir=WATCH_DIR)
-    stage_card = body.split('id="funnel-findings"')[0]
+    stage_card = body.split('<details class="findings-collapse">')[0]
     assert "MCP_OPEN is 57.1% of the registry arm against 0.0% of the shodan arm" in stage_card
     assert "RDAP has run on 2 of 21 names — 9.5%" in stage_card
     assert "For 90.5% of this inventory" in stage_card
@@ -513,7 +525,7 @@ def test_seed_stage_shows_both_grains(conn):
 
 def test_seed_stage_names_the_ip_exclusion_reason(conn):
     body = funnel.render_body(conn)
-    stage_card = body.split('id="funnel-findings"')[0]
+    stage_card = body.split('<details class="findings-collapse">')[0]
     assert inventory.IP_EXCLUSION_REASON in html.unescape(stage_card)
 
 
@@ -971,31 +983,36 @@ def test_render_has_no_external_http_reference(conn):
 
 
 # --- RV06: caveat classification pass - misleading-number caveats collapse
-# beside their number, methodology merges into one how-to-read card --------
+# beside their number --------------------------------------------------------
+# RV29 deleted the "how to read this page" card RV06 merged METHODOLOGY
+# caveats into - a funnel that needs a preamble to be read has failed. Every
+# grain gloss it used to hold now renders inline, beside the number it
+# explains (see test_rv29_how_to_read_preamble_is_gone_and_glosses_moved_inline
+# below).
 
 def _stage_card_html(body):
     """The render_body scope RV06 actually restructures - up to the findings
     section, which uses cards.py's own established (already-collapsed-SQL,
     always-visible-caveat) convention and is out of this story's scope."""
-    return body.split('id="funnel-findings"')[0]
+    return body.split('<details class="findings-collapse">')[0]
 
 
-def test_how_to_read_card_renders_exactly_once_before_the_first_stage(conn):
-    # AC1/req3: a single merged block, ahead of the stage list it explains.
+def test_rv29_how_to_read_preamble_is_gone_and_glosses_moved_inline(conn):
+    # req2: removed entirely - not collapsed, not footered, not behind a
+    # details element. req3: each grain gloss the deleted card used to state
+    # still appears exactly once, but now beside the number it explains
+    # rather than in a page-wide block ahead of the stage list.
     body = funnel.render_body(conn)
-    assert body.count("How to read this page") == 1
-    assert body.index("How to read this page") < body.index('<div class="stage">')
-
-
-def test_how_to_read_card_states_each_required_grain_exactly_once(conn):
-    # AC3: host rows, probe targets, and names-vs-IP-keyed-hosts each get
-    # exactly one merged statement - never zero (deleted), never more than
-    # one (still duplicated across rungs).
-    body = funnel.render_body(conn)
-    assert body.count("<b>Host rows</b>") == 1
+    assert "How to read this page" not in body
+    assert "<details><summary>How to read" not in body
     assert body.count("<b>Probe targets</b>") == 1
     assert body.count("<b>Names vs IP-keyed hosts</b>") == 1
     assert body.count("<b>Per-run composition</b>") == 1
+    seed_pos = body.index("Seeded &amp; probed</div>")
+    confidence_pos = body.index("MCP confidence</div>")
+    assert seed_pos < body.index("<b>Names vs IP-keyed hosts</b>") < confidence_pos
+    assert seed_pos < body.index("<b>Probe targets</b>") < confidence_pos
+    assert seed_pos < body.index("<b>Per-run composition</b>") < confidence_pos
 
 
 def test_stage_card_has_no_bare_visible_caveat_left_uncollapsed(conn):
@@ -1074,9 +1091,16 @@ def test_confidence_tier_gloss_and_coverage_first_sentence_stay_uncollapsed(conn
     conf_section = body[conf_start:dark_start]
     # every tier's own gloss sentence renders as a plain <p>, not inside a
     # <details> - proven directly against the confidence pane's own markup.
+    # RV29 separately collapsed the mcp_state breakdown (_confidence_
+    # breakdown_html) that sits AFTER the gloss inside the same band div -
+    # that one's fine to open/close; what must never be true is the GLOSS
+    # sentence itself landing inside a <details>, so the check is "gloss
+    # comes before any details", not "no details anywhere in the band".
     band_divs = re.findall(r'<div class="band">.*?</div></div>', conf_section, re.DOTALL)
     for div in band_divs:
-        assert "<details" not in div
+        gloss_pos = div.index('<p class="gloss">')
+        details_pos = div.find("<details")
+        assert details_pos == -1 or gloss_pos < details_pos
     takeoverable_start = body.index("Takeoverable</div>")
     caveat = body[takeoverable_start:].split('<div class="caveat danger">')[1].split("<details")[0]
     assert "Coverage first" in caveat
@@ -2647,3 +2671,113 @@ def test_paas_zone_by_source_payload_matches_the_rendered_card(conn):
     assert p["heading"] in rendered
     assert p["caveat"] in rendered
     assert p["_overlap"] == derivations.paas_zone_source_family_overlap_count(conn)
+
+
+# --- RV29: the funnel fits one screen with no scrolling, mechanically ----------
+# "Asserted mechanically rather than by eye" (the story's own AC2 wording) means
+# a real browser, not a byte-count proxy - a live server + a real Chromium via
+# Playwright (already used the same way by the RV18 spike; not a new project
+# dependency - requirements.txt stays httpx + dnspython, and no shipped runtime
+# code imports playwright, only this test).
+
+_LAPTOP_VIEWPORT = {"width": 1366, "height": 768}  # the single most common
+# laptop screen resolution - if the page fits here with no scrollbar, it fits
+# every roomier "common laptop size" too (checked directly at 1280x800 and
+# 1440x900 during development; both had headroom to spare).
+
+
+@pytest.fixture(scope="module")
+def rv29_server(tmp_path_factory):
+    root = tmp_path_factory.mktemp("rv29-funnel")
+    db_path = str(root / "census.sqlite")
+    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE_D09, FIXTURE_EXTRA):
+        load.load_snapshot(fixture, db_path)
+    srv = server.make_server(port=0, db_path=db_path, snapshots_root="/nonexistent-for-tests")
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield srv
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.fixture(scope="module")
+def rv29_watched_server(tmp_path_factory):
+    root = tmp_path_factory.mktemp("rv29-funnel-watched")
+    db_path = str(root / "census.sqlite")
+    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE_D09, FIXTURE_EXTRA):
+        load.load_snapshot(fixture, db_path)
+    srv = server.make_server(
+        port=0, db_path=db_path, snapshots_root="/nonexistent-for-tests", watch_dir=WATCH_DIR,
+    )
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield srv
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def _no_scroll_height(srv):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        try:
+            page = browser.new_page(viewport=_LAPTOP_VIEWPORT)
+            page.goto(f"http://{srv.server_address[0]}:{srv.server_address[1]}/funnel")
+            scroll_height = page.evaluate("document.documentElement.scrollHeight")
+            client_height = page.evaluate("document.documentElement.clientHeight")
+            page.close()
+        finally:
+            browser.close()
+    return scroll_height, client_height
+
+
+@pytest.mark.parametrize("server_fixture", ["rv29_server", "rv29_watched_server"])
+def test_funnel_fits_one_laptop_screen_with_no_vertical_scroll(server_fixture, request):
+    # AC2, checked the way the requirement demands ("asserted mechanically
+    # rather than by eye"): render the real page in a real browser at a real
+    # laptop viewport and read back the DOM's own scroll height, in both the
+    # no-watcher fallback and the watcher-configured takeoverable branch -
+    # RV29 must not fit one only by starving the other of its own content.
+    srv = request.getfixturevalue(server_fixture)
+    scroll_height, client_height = _no_scroll_height(srv)
+    # A couple of CSS pixels of slack for cross-platform font-metric rounding
+    # (the same page measured exactly 768 of 768 in development) - not a
+    # tolerance for actual overflow, which would be tens of pixels, not 2.
+    assert scroll_height <= client_height + 2, (
+        f"{server_fixture}: /funnel renders {scroll_height}px tall in a "
+        f"{client_height}px viewport - it scrolls"
+    )
+
+
+def test_funnel_still_answers_all_four_questions_at_laptop_scale(rv29_server):
+    # AC1: shrinking the page must not shrink away the four questions
+    # themselves - each one's own figure is still on the page, asserted
+    # figure by figure against the same live query build_payload used.
+    status, body = _get(rv29_server, "/funnel")
+    assert status == 200
+    conn = sqlite3.connect(rv29_server.db_path)
+    try:
+        payload_ = funnel.build_payload(conn)
+    finally:
+        conn.close()
+    header = payload_["header"]
+    assert f'{header["probe_targets"]:,} probe targets' in body  # Q1: how many probed
+    mcp_positive = sum(
+        payload_["confidence_bands"][b]["probe_targets"]
+        for b in ("CONFIRMED", "PROBABLE", "INDICATED") if b in payload_["confidence_bands"]
+    )
+    assert f'{mcp_positive:,} MCP-positive probe targets' in body  # Q2: how many are MCP
+    assert f'{payload_["dark"]["narrow"]["hostnames"]:,} hostnames dark' in body  # Q3: dark vs live
+    assert f'{payload_["takeoverable"].value:,}' in body  # Q4: how many takeoverable
+
+
+def test_funnel_how_to_read_preamble_is_absent_at_laptop_scale(rv29_server):
+    # req2, checked against the real served bytes rather than just render_body.
+    status, body = _get(rv29_server, "/funnel")
+    assert status == 200
+    assert "How to read this page" not in body
