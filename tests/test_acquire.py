@@ -324,3 +324,99 @@ def test_a_purchase_still_happens_with_no_sinkhole_ip_and_records_are_pending(
     assert row["dns_records_pending"] is True
     # The zone is cleared, NOT left to the registrar's parking default.
     assert registrar.set_hosts_calls == [("apple.example", [])]
+
+
+# `via` names the mechanism s4_takeover judged. It cannot supply a domain or a
+# slot, so it validates the routing rather than replacing it - and a row that
+# contradicts itself is rejected rather than guessed at, because guessing on a
+# spend path is how you buy the wrong thing.
+_OK = {"tld_supported": True, "available": True, "price": 9.0}
+
+
+def _one(tmp_path, monkeypatch, rows, **kw):
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acquire"))
+    monkeypatch.setenv("DARKHOSTS_SNAPSHOT_DIR", str(tmp_path / "snap"))
+    os.makedirs(tmp_path / "snap", exist_ok=True)
+    approvals = _write_approvals(tmp_path, rows)
+    registrar = kw.pop("registrar", None) or FakeRegistrar()
+    out_path = acquire.main(approvals, registrar_client=registrar, **kw)
+    return json.load(open(out_path)), registrar
+
+
+def test_via_matching_the_row_shape_is_routed_normally(tmp_path, monkeypatch):
+    out, reg = _one(tmp_path, monkeypatch,
+                    [{"domain": "apple.example", "via": "rdap", "grade": "HIGH"}],
+                    dry_run=False, registrar=FakeRegistrar(quotes={"apple.example": _OK}))
+    assert out["rows"][0]["status"] == "PURCHASED"
+    assert reg.create_calls[0][0] == "apple.example"
+
+
+def test_grade_and_via_are_recorded_on_the_output_row(tmp_path, monkeypatch):
+    """Audit, not policy: the log must show what evidence the purchase rested
+    on, so a MEDIUM that later turns out badly is traceable to its grade. The
+    grade deliberately does NOT gate the buy - the registrar's availability
+    answer is fact where the grade is our inference, and the human who
+    confirmed the finding is what authorises the spend."""
+    out, _ = _one(tmp_path, monkeypatch,
+                  [{"domain": "apple.example", "via": "rdap", "grade": "MEDIUM"}],
+                  dry_run=False, registrar=FakeRegistrar(quotes={"apple.example": _OK}))
+    row = out["rows"][0]
+    assert row["status"] == "PURCHASED"      # MEDIUM does NOT block the buy
+    assert row["grade"] == "MEDIUM" and row["via"] == "rdap"
+
+
+def test_a_via_contradicting_the_row_shape_is_rejected(tmp_path, monkeypatch):
+    out, reg = _one(tmp_path, monkeypatch,
+                    [{"domain": "apple.example", "via": "tenant_slot"}],
+                    dry_run=False, registrar=FakeRegistrar(quotes={"apple.example": _OK}))
+    row = out["rows"][0]
+    assert row["status"] == "VIA_MISMATCH"
+    assert "tenant_slot" in row["reason"]
+    assert reg.create_calls == []           # nothing bought
+
+
+def test_an_unknown_via_is_rejected_rather_than_ignored(tmp_path, monkeypatch):
+    out, reg = _one(tmp_path, monkeypatch,
+                    [{"domain": "apple.example", "via": "carrier_pigeon"}],
+                    dry_run=False, registrar=FakeRegistrar(quotes={"apple.example": _OK}))
+    assert out["rows"][0]["status"] == "VIA_MISMATCH"
+    assert reg.create_calls == []
+
+
+def test_a_platform_row_carrying_the_domain_lane_via_is_rejected(tmp_path, monkeypatch):
+    out, _ = _one(tmp_path, monkeypatch,
+                  [{"platform": "vercel", "slot": "foo-bar", "via": "rdap"}])
+    assert out["rows"][0]["status"] == "VIA_MISMATCH"
+
+
+def test_tenant_slot_and_custom_domain_both_mean_the_platform_lane(tmp_path, monkeypatch):
+    out, _ = _one(tmp_path, monkeypatch, [
+        {"platform": "vercel", "slot": "a-slot", "via": "tenant_slot"},
+        {"platform": "vercel", "slot": "b-slot", "custom_domain": "x.example",
+         "via": "custom_domain"},
+    ])
+    assert [r["status"] for r in out["rows"]] == ["DRY_RUN", "DRY_RUN"]
+
+
+def test_a_row_with_no_via_still_works(tmp_path, monkeypatch):
+    """The field is optional and older approvals files predate it."""
+    out, _ = _one(tmp_path, monkeypatch, [{"domain": "apple.example"}],
+                  dry_run=False, registrar=FakeRegistrar(quotes={"apple.example": _OK}))
+    assert out["rows"][0]["status"] == "PURCHASED"
+
+
+def test_a_conflicting_row_does_not_drag_a_good_row_down(tmp_path, monkeypatch):
+    out, reg = _one(tmp_path, monkeypatch,
+                    [{"domain": "apple.example", "via": "rdap"},
+                     {"domain": "bad.example", "via": "tenant_slot"}],
+                    dry_run=False,
+                    registrar=FakeRegistrar(quotes={"apple.example": _OK,
+                                                    "bad.example": _OK}))
+    by_domain = {r["domain"]: r["status"] for r in out["rows"]}
+    assert by_domain == {"apple.example": "PURCHASED", "bad.example": "VIA_MISMATCH"}
+    assert [c[0] for c in reg.create_calls] == ["apple.example"]
+
+
+def test_every_via_mismatch_status_is_in_the_closed_vocabulary(tmp_path, monkeypatch):
+    out, _ = _one(tmp_path, monkeypatch, [{"domain": "a.example", "via": "nope"}])
+    assert out["rows"][0]["status"] in acquire.ALL_STATUSES

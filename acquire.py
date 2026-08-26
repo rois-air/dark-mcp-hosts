@@ -26,6 +26,16 @@ An approvals row carries the EXPLICIT thing to acquire - a domain to buy, or
 a platform+slot to claim - never a host acquire.py resolves the registrable
 domain for itself: s4_takeover._registrable_domain is a documented heuristic,
 not a public-suffix lookup, and must not be load-bearing for a purchase.
+
+Two OPTIONAL fields carry the pipeline's judgment onto the row, both taken
+straight from verdict.claimable: `grade` (HIGH/MEDIUM/LOW/NO/UNKNOWN) and
+`via` (rdap/custom_domain/tenant_slot). Neither gates anything. `grade` is
+recorded so the log shows what evidence a purchase rested on - it is NOT a
+spend gate, because the registrar's own availability answer is fact where the
+grade is our inference, and a human confirming the finding is what authorises
+the spend. `via` is checked against the row's shape (see VIA_LANES) so the
+pipeline's judgment and this tool's routing cannot silently drift apart.
+Every field on an approvals row is copied onto its output row verbatim.
 """
 import argparse
 import asyncio
@@ -59,7 +69,33 @@ PLATFORM_STATUSES = {
 # prevent. The asymmetry decides it - a junk project is clutter, a deleted real
 # hold is a re-opened vulnerability. Anything we created and did not want is
 # logged with its id for a human to remove by hand.
-ALL_STATUSES = DOMAIN_STATUSES | PLATFORM_STATUSES
+# Neither lane's failure: the approvals row contradicts itself, so we never
+# reached a registrar or a platform at all.
+ROW_STATUSES = {"VIA_MISMATCH"}
+ALL_STATUSES = DOMAIN_STATUSES | PLATFORM_STATUSES | ROW_STATUSES
+
+# s4_takeover's verdict.claimable["via"] names the mechanism the PIPELINE
+# judged, and the lane it implies. The row still has to say WHAT to acquire -
+# `via` cannot supply a domain or a slot - so this validates the routing rather
+# than replacing it. A row whose `via` disagrees with its shape is a bug in
+# whatever wrote the approvals file, and picking a lane anyway is how you spend
+# money on the wrong thing; it is rejected instead.
+VIA_LANES = {"rdap": "domain", "custom_domain": "platform", "tenant_slot": "platform"}
+
+
+def _via_conflict(row):
+    """Why this row's `via` cannot be trusted, or None if it is fine (absent
+    `via` included - the field is optional, and older approvals files predate
+    it)."""
+    via = row.get("via")
+    if via is None:
+        return None
+    if via not in VIA_LANES:
+        return f"unknown via {via!r} - expected one of {sorted(VIA_LANES)}"
+    lane = "domain" if "domain" in row else "platform"
+    if VIA_LANES[via] != lane:
+        return f"via {via!r} implies the {VIA_LANES[via]} lane, but the row is a {lane} row"
+    return None
 
 # One-year bounded hold (ACQUIRE.md "Renewal"): auto-renew stays off, so this
 # is also the only duration ever requested from the registrar.
@@ -678,7 +714,13 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None,
     now = now or datetime.date.today()
     approved = sorted(rows(approvals_path, "approvals"), key=_sort_key)
 
-    domain_rows = [r for r in approved if "domain" in r]
+    # Settled before anything else: a self-contradicting row must not cause a
+    # registrar reconcile or a platform client to be built on its behalf.
+    conflicts = {i: _via_conflict(r) for i, r in enumerate(approved)}
+    conflicts = {i: why for i, why in conflicts.items() if why}
+    approved_ok = [r for i, r in enumerate(approved) if i not in conflicts]
+
+    domain_rows = [r for r in approved_ok if "domain" in r]
     if domain_rows and registrar_client is None:
         registrar_client = _default_registrar_client()
     held = None
@@ -692,11 +734,11 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None,
     # the whole census - watched_names() walks every snapshot on disk.
     observed_names = watched_names(snapshot_root) if (domain_rows and not dry_run) else {}
 
-    has_vercel_rows = any(r.get("platform") == "vercel" for r in approved if "domain" not in r)
+    has_vercel_rows = any(r.get("platform") == "vercel" for r in approved_ok if "domain" not in r)
     # A custom-domain Railway row never needs a client at all - it always
     # logs MECHANISM_UNSUPPORTED - so only a tenant-slot row counts here.
     has_railway_rows = any(r.get("platform") == "railway" and not r.get("custom_domain")
-                           for r in approved if "domain" not in r)
+                           for r in approved_ok if "domain" not in r)
     if (has_vercel_rows or has_railway_rows) and not dry_run and live_client is None:
         live_client = httpx.Client()
     if has_vercel_rows and not dry_run and vercel_client is None:
@@ -708,7 +750,9 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None,
     processed = [None] * len(approved)
     platform_indices, platform_rows = [], []
     for i, row in enumerate(approved):
-        if "domain" in row:
+        if i in conflicts:
+            processed[i] = dict(row, status="VIA_MISMATCH", reason=conflicts[i])
+        elif "domain" in row:
             processed[i] = _process_domain_row(row, dry_run, registrar_client, held,
                                                spent, now, observed_names)
         else:
