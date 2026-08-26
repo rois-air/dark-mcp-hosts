@@ -832,9 +832,9 @@
     ],
     "body_fingerprint": null,
     "claim_custom_domain": "NO",
-    "claim_tenant_slot": "MEDIUM",
-    "claim_evidence": "claim_custom_domain false on structure, not on a vendor statement: a ts.net name is derived from the tailnet, and Funnel serves only the node's own MagicDNS name - there is no feature that attaches an external custom domain to a ts.net hostname, so mechanism A has nothing to attach.",
-    "caveat": "claim_tenant_slot is UNKNOWN and is the load-bearing question: nothing in Tailscale's documentation states whether a deleted tailnet's name returns to the pool. Names come in two shapes with very different exposure - auto-generated hex (tail177fbd.ts.net, 40 of the 43 seen) is drawn from a large enough space that re-acquiring a SPECIFIC one may be infeasible even if recycling happens, while the word-pair form (chicken-kanyu.ts.net, 3 of 43) is a much smaller dictionary space. Funnel gives a hijacked name real public DNS and a Let's Encrypt certificate, so the impact if it is claimable is a fully working HTTPS endpoint on a name clients already trust. Resolve by testing tailnet deletion and rename behaviour before treating any of this as actionable."
+    "claim_tenant_slot": "LOW",
+    "claim_evidence": "Both mechanisms are absent, for two different reasons, and neither is about recycling odds. A Funnel name is TWO labels: <node>.<tailnet>.ts.net. The tailnet label is assigned by Tailscale at tailnet creation - 40 of the 43 seen are tail<hex>, the other 3 are dictionary word-pairs (chicken-kanyu, pipefish-celsius, note-bearded), and neither form is requested by the user. The node label IS user-chosen and highly predictable (macbook-pro x6, macmini x5, mac-mini x3 across 31 distinct labels), but it only exists INSIDE a tailnet, so guessing it is worthless without already holding the tailnet. 43 names sit in 43 distinct tailnets - there is no shared namespace to contend for. MEDIUM is the grade for 'the slot can be requested, recycling unproven' (Fly.io: you type the app name; Smithery: you pick the slug). On ts.net you type nothing, so there is no slot-request surface for a recycling policy to apply to. LOW, on the same mechanism-absent footing that already set claim_custom_domain.",
+    "caveat": "Corrected 2026-08-26. The previous caveat asserted 'claim_tenant_slot is UNKNOWN' while the field next to it read MEDIUM - the prose and the value disagreed, and only the value is read by code. It also wrote the generated form as 'tail177fbd.ts.net', treating the whole name as the tailnet; the corpus row is aws.tail177fbd.ts.net. The 40-of-43 count was right, the shape it counted was described wrong, and that is what made this read as a recycling question rather than a no-mechanism one. Residual exposure if LOW is wrong: Funnel gives a name real public DNS and a Let's Encrypt certificate, so a hijack would be a fully working HTTPS endpoint on a trusted name. Tailscale still does not document tailnet-name release, and that remains unread - it is simply no longer load-bearing."
   },
   {
     "platform": "Smithery",
@@ -843,8 +843,9 @@
     ],
     "body_fingerprint": null,
     "claim_custom_domain": "UNKNOWN",
-    "claim_tenant_slot": "UNKNOWN",
-    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 244 names in the 08-22 scrape, 242 of them sourced from smithery itself. Both mechanisms are UNKNOWN on purpose -- nothing here has been read against Smithery's docs. 215 of the 244 take the <server>--<owner>.run.tools shape, so the slot is namespaced by owner; the remaining 29 are bare single-label (exa, github, gmail, slack), which look like first-party reservations rather than user slots. Grade both mechanisms before trusting any verdict on this zone."
+    "claim_tenant_slot": "MEDIUM",
+    "caveat": "claim_custom_domain stays UNKNOWN: the documentation index (smithery.ai/docs/llms.txt) has no domains page at all, and absence of a feature page is weak evidence of absence of the feature. The 29 bare single-label names (exa, github, gmail, slack) are first-party reservations, not user slots, and no rule here distinguishes them. run.tools itself is never named in the docs - the namespace+slug -> hostname mapping is inferred from the corpus, not read from a vendor statement.",
+    "claim_evidence": "Documentation round 2026-08-26. The slot is REQUESTABLE, which is what MEDIUM means: namespaces are 'lowercase alphanumeric with hyphens, and are globally unique across Smithery' and the caller may specify a custom name rather than take an auto-generated one (concepts/namespaces). The corpus shape <server>--<owner>.run.tools is that namespace plus a server slug, both chosen. Create-a-server is 'Idempotent - returns success if the server already exists', so a LIVE slot cannot be stolen. Delete-a-server 'permanently delete a server, its releases, and associated resources' - the release path exists and is documented; what the docs do NOT say is whether the freed qualified name returns to the pool. Requestable slot + documented delete + undocumented recycling is exactly MEDIUM, not HIGH."
   },
   {
     "platform": "Apify Actors",
@@ -853,8 +854,9 @@
     ],
     "body_fingerprint": null,
     "claim_custom_domain": "UNKNOWN",
-    "claim_tenant_slot": "UNKNOWN",
-    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 73 names in the 08-22 scrape. 57 take the <owner>--<actor>.apify.actor shape; 16 are single-label. Same standing as Smithery -- the zone is recognised so its rows read PLATFORM_UNRESEARCHED instead of PLATFORM_UNVENDORED, and nothing more is claimed."
+    "claim_tenant_slot": "MEDIUM",
+    "caveat": "claim_custom_domain stays UNKNOWN: no custom-domain or CNAME feature for Standby appears in the platform docs, but nothing states it is unsupported either, and a search for one returns only Apify's own DNS-scraping Actors. The 16 single-label names are the actor-level default hostname (e.g. actors-mcp-server.apify.actor); whether a first-party Actor's name is reservable is not documented.",
+    "claim_evidence": "Documentation round 2026-08-26. Standby exposes an Actor on its own *.apify.actor host; the documented forms are <actor>.apify.actor and <username>--<actor-or-task>.apify.actor (platform/actors/running/standby, platform/integrations/mcp). Both labels are chosen by the user - the Apify username, and the Actor 'technical name'. The naming guidance says 'Once set, the technical name should not be changed as it can affect existing integrations and cause broken links' - that is ADVICE TO THE OWNER about breakage, not a platform guarantee that the name is permanently held, and the Delete Actor API (api/v2/act-delete) removes the Actor outright. Requestable slot, documented delete, undocumented recycling: MEDIUM."
   },
   {
     "platform": "Alpic",
@@ -862,9 +864,10 @@
       "*.alpic.live"
     ],
     "body_fingerprint": null,
-    "claim_custom_domain": "UNKNOWN",
+    "claim_custom_domain": "MEDIUM",
     "claim_tenant_slot": "UNKNOWN",
-    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 68 names in the 08-22 scrape. ALL 68 match <name>-<8 hex>.alpic.live (some under a staging. label), i.e. the slot carries a generated suffix nobody chose -- the same shape that justifies slot_generated_pattern on Azure App Service. The pattern is deliberately NOT set here: on Azure it rests on a documented sentence about secure unique default hostnames, and no equivalent has been read for Alpic. Shape observed, not yet evidence. This is where a research round on this zone should start."
+    "caveat": "claim_tenant_slot stays UNKNOWN: how the default *.alpic.live label is derived is nowhere in the documentation. All 68 corpus names match <name>-<8 hex>, which LOOKS like generated entropy, but that is an observation and slot_generated_pattern still needs a documented sentence behind it. IMPORTANT: none of the 68 rows are currently decided by this entry at all - they resolve behind Amazon CloudFront and match_cname settles on the CNAME target, so CloudFront's policy answers in Alpic's place. Grading Alpic does not move those rows; fixing that shadowing does.",
+    "claim_evidence": "Documentation round 2026-08-26, and it applies to the CUSTOMER's domain, not to *.alpic.live. Custom domains (Pro plan and above) are added in Project Settings > Domains, which prints CNAME records; Alpic then 'confirms the domain within minutes by checking if the CNAME points correctly' (docs.alpic.ai/features/custom-domains). Validation is CNAME-reachability ONLY - there is no TXT record, no file, no separate ownership proof - which is the precondition for a dangling-CNAME takeover: a customer who deletes the project but leaves the CNAME has a name any other Alpic account can re-add. MEDIUM not HIGH because the docs do not state whether Alpic refuses a domain already attached elsewhere, and nothing here has been tested (and will not be - detection only). Root and wildcard domains are unsupported, so the exposure is per-subdomain."
   },
   {
     "platform": "Supabase",
@@ -873,7 +876,9 @@
     ],
     "body_fingerprint": null,
     "claim_custom_domain": "UNKNOWN",
-    "claim_tenant_slot": "UNKNOWN",
-    "caveat": "Vendored 2026-08-25 from the registry corpus, NOT from a documentation round: 53 names in the 08-22 scrape. All 51 real ones are exactly 20 lowercase letters (the other 2 were {project_ref} doc placeholders, dropped at seed time) -- a project ref, generated rather than chosen. Same reasoning as Alpic: slot_generated_pattern is NOT set, because the shape is an observation and the field needs a documented release/reuse policy behind it. Note also that a Supabase project ref addresses a database API, not a tenant web slot; whether the tenant-slot mechanism even applies here is itself an open question."
+    "claim_tenant_slot": "MEDIUM",
+    "caveat": "claim_custom_domain stays UNKNOWN and may be the wrong question entirely: a project ref addresses a database/API endpoint, not a tenant web slot. No corpus name has yet been seen in the vanity shape, so the MEDIUM half of this entry is currently unexercised - it is graded for the name that has not arrived, not for the 51 that have.",
+    "slot_generated_pattern": "^[a-z]{20}\\.supabase\\.co$",
+    "claim_evidence": "Documentation round 2026-08-26. This zone carries TWO name shapes and they grade oppositely, which is why the entry needs both fields. (1) The project ref - what the CLI docs call the 'standard Supabase-provisioned hostname format', {project-ref}.supabase.co, 20 lowercase characters GENERATED at project creation. Nobody requests one, so slot_generated_pattern forces it to NO. All 51 real names in the 08-22 corpus are this shape. (2) The vanity subdomain - user-chosen via `supabase vanity-subdomains activate --desired-subdomain`, with a dedicated `check-availability` subcommand and a `delete` subcommand after which the project 'reverts to using the project ref for routing'. That is a requestable slot with a documented availability oracle AND a documented release path; whether a released vanity name is then handed to another customer is not stated. Requestable + releasable + recycling undocumented: MEDIUM. The graded value is MEDIUM so a vanity name reaches a human; the pattern is what keeps the 51 project refs out of the queue."
   }
 ]

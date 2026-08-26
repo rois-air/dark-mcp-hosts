@@ -251,18 +251,28 @@ def test_a_dark_name_under_an_unvendored_provider_is_never_a_silent_negative(
     assert row["rdap_status"] == "NOT_APPLICABLE"
 
 
-def test_a_dark_name_on_an_unresearched_platform_is_a_question_not_a_negative(tmp_path):
-    """platforms.json's contract is that a null mechanism "is an open question,
-    so stage 4 routes it to review - never to silence". The resolving lane
-    honoured that; the dark lane returned a confident negative instead."""
+def test_a_dark_name_on_a_graded_platform_carries_that_grade_and_skips_review(tmp_path):
+    """The dark lane reads the platform's grade straight through.
+
+    Renamed 2026-08-26. The old name and docstring claimed this covered "a null
+    mechanism is an open question, so stage 4 routes it to review - never to
+    silence", but the body asserted grade MEDIUM and review False, which is that
+    property inverted: MEDIUM is not an open question and review False IS the
+    silence. The unresearched case is genuinely covered by the test directly
+    above, which asserts UNKNOWN/None/review True on an UNVENDORED platform.
+    What this one actually pins is the pass-through: a GRADED platform hands its
+    grade to a dark name and the row leaves the queue.
+
+    The literal moved MEDIUM -> LOW when Tailscale Funnel was researched, and it
+    is written out rather than read from platforms.json on purpose: sourcing it
+    from the entry under test would make this assert only that the code agrees
+    with itself. When an expected value moves, the diff is the finding.
+    """
     _setup(tmp_path, "node.tail1.ts.net", DARK)
     row = _run(tmp_path)[0]
     assert row["verdict"]["platform"] == "Tailscale Funnel"
     assert is_claim(row["verdict"]) is False
-    # Was `review is True`. The null mechanism is still never silence - it is
-    # now GRADED as the open question it is, which names which question is open
-    # where the boolean could not.
-    assert row["verdict"]["claimable"] == {"grade": "MEDIUM", "via": "tenant_slot", "reason": None}
+    assert row["verdict"]["claimable"] == {"grade": "LOW", "via": "tenant_slot", "reason": None}
     assert row["verdict"]["review"] is False
 
 
