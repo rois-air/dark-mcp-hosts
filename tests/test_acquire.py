@@ -420,3 +420,55 @@ def test_a_conflicting_row_does_not_drag_a_good_row_down(tmp_path, monkeypatch):
 def test_every_via_mismatch_status_is_in_the_closed_vocabulary(tmp_path, monkeypatch):
     out, _ = _one(tmp_path, monkeypatch, [{"domain": "a.example", "via": "nope"}])
     assert out["rows"][0]["status"] in acquire.ALL_STATUSES
+
+
+# A REGISTRAR_ERROR that does not say WHY is a mystery, and these get handled by
+# hand. The status alone cannot distinguish a .co.za rejected for extended
+# attributes we never send from an expired API key from a network blip.
+def test_a_failed_create_carries_the_registrars_own_words(tmp_path, monkeypatch):
+    err = acquire.NamecheapError(
+        "namecheap.domains.create",
+        ["Extended attributes required for this TLD"])
+    out, reg = _one(tmp_path, monkeypatch, [{"domain": "abcleitner.stemahead.co.za"}],
+                    dry_run=False, registrar=FakeRegistrar(create_error=err))
+    row = out["rows"][0]
+    assert row["status"] == "REGISTRAR_ERROR"
+    assert "Extended attributes required" in row["reason"]
+
+
+def test_a_failed_create_does_not_stop_the_rows_after_it(tmp_path, monkeypatch):
+    """Isolation is the whole point: one ccTLD we cannot register must not cost
+    us the holds we CAN take."""
+    class OneBadDomain(FakeRegistrar):
+        def create(self, domain, years, contact):
+            self.create_calls.append((domain, years, contact))
+            if domain.endswith(".co.za"):
+                raise acquire.NamecheapError("namecheap.domains.create", ["nope"])
+            return {"charged_amount": self.quote(domain).get("price")}
+
+    out, reg = _one(tmp_path, monkeypatch,
+                    [{"domain": "a.co.za"}, {"domain": "b.example"}],
+                    dry_run=False, registrar=OneBadDomain())
+    by_domain = {r["domain"]: r["status"] for r in out["rows"]}
+    assert by_domain == {"a.co.za": "REGISTRAR_ERROR", "b.example": "PURCHASED"}
+    assert [c[0] for c in reg.create_calls] == ["a.co.za", "b.example"]
+
+
+def test_a_failed_quote_says_it_was_the_quote(tmp_path, monkeypatch):
+    class NoQuote(FakeRegistrar):
+        def quote(self, domain):
+            raise acquire.NamecheapError("namecheap.domains.check", ["rate limited"])
+
+    out, _ = _one(tmp_path, monkeypatch, [{"domain": "a.example"}],
+                  dry_run=False, registrar=NoQuote())
+    row = out["rows"][0]
+    assert row["status"] == "REGISTRAR_ERROR"
+    assert "quote failed" in row["reason"] and "rate limited" in row["reason"]
+
+
+def test_an_unknown_held_set_says_so_rather_than_just_erroring(tmp_path, monkeypatch):
+    out, _ = _one(tmp_path, monkeypatch, [{"domain": "a.example"}], dry_run=False,
+                  registrar=FakeRegistrar(get_list_error=RuntimeError("boom")))
+    row = out["rows"][0]
+    assert row["status"] == "REGISTRAR_ERROR"
+    assert "getList" in row["reason"]

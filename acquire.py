@@ -602,14 +602,16 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_name
     result = dict(row)
     if held is None:
         result["status"] = "REGISTRAR_ERROR"
+        result["reason"] = "the getList reconcile failed, so the held-set is unknown"
         return result
     if domain in held:
         result["status"] = "ALREADY_HELD"
         return result
     try:
         quote = registrar.quote(domain)
-    except Exception:
+    except Exception as exc:
         result["status"] = "REGISTRAR_ERROR"
+        result["reason"] = f"quote failed: {exc}"
         return result
     if not quote.get("tld_supported", True):
         result["status"] = "TLD_UNSUPPORTED"
@@ -632,8 +634,16 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_name
         return result
     try:
         registrar.create(domain, HOLD_YEARS, _registrant_contact())
-    except Exception:
+    except Exception as exc:
+        # The registrar's own words, verbatim. A ccTLD that needs extended
+        # attributes we do not send (.co.za wants registrant type and an ID
+        # number) fails HERE, having passed every gate - domains.check does
+        # not enforce eligibility, so the row looks buyable right up to the
+        # create. Distinguishing that from an auth failure or a network blip
+        # is the difference between a fixable row and a mystery, and these
+        # are handled by hand.
         result["status"] = "REGISTRAR_ERROR"
+        result["reason"] = f"create failed: {exc}"
         return result
     spent[0] += price
     result["status"] = "PURCHASED"
