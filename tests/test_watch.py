@@ -390,3 +390,40 @@ def test_a_name_the_real_owner_fixed_still_reports_resolved(tmp_path, monkeypatc
     out = capsys.readouterr().out
     assert "1 resolved" in out
     assert "RESOLVED" in out and "gone.example" in out
+
+
+DNS_ON_PLATFORM = {"status": "OK", "a": ["203.0.113.10"], "aaaa": [],
+                   "cname_chain": ["cname.vercel-dns.com"]}
+
+
+def test_a_resolving_platform_row_says_RESOLVES_not_null(tmp_path, monkeypatch):
+    """The platform lane's rows must carry a resolution_status, like every other.
+
+    `_live_platform_hosts` appends `(host, dns, None)` at s4_takeover.py:136,
+    where the third slot is the DARK reason and None means "not dark, take the
+    resolving lane". Stage 4 consumes that signal and never persists it. The
+    watcher persisted it verbatim as `resolution_status`, so 3,508 of the
+    2026-08-26 baseline's 4,426 rows said `null` - and the per-row property
+    documented in watch.py, `resolution_status == "RESOLVES"` means not dark,
+    was true of no row in the file. Two of those nulls were HIGH-graded claims.
+
+    Asserted as an invariant over every row, not just this one: the bug was
+    found in `takeoverable` but lived in 79% of the output.
+    """
+    _census(str(tmp_path / "snapshots"))
+    dns_plan = {"live.example": DNS_ON_PLATFORM, "vhost.example": DNS_OK,
+                "gone.example": DNS_GONE, "dark.example": DNS_OK}
+    monkeypatch.setattr(watch.s4_takeover, "_registrable_domain",
+                        lambda host: "gone.com")
+    run, _ = _run(tmp_path, monkeypatch, dns_plan, {
+        "https://rdap.example-registry.com/domain/gone.com": FakeResponse(404),
+        "https://live.example/": FakeResponse(200, b"<h1>a real site</h1>"),
+    })
+
+    rows = run["takeoverable"] + run["not_takeoverable"]
+    assert [r["host"] for r in rows if r["resolution_status"] == "RESOLVES"] \
+        == ["live.example"]
+    assert all(r["resolution_status"] for r in rows)
+    # The dark row keeps its own reason - `or "RESOLVES"` must not flatten it.
+    assert [r["resolution_status"] for r in rows if r["host"] == "gone.example"] \
+        == ["NO_DNS"]

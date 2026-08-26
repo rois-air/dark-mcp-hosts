@@ -210,7 +210,12 @@ async def _judge(dark, contact, client, resolver, progress, bootstrap=None,
         verdict, rdap_status = await s4_takeover._build_verdict_for_host(
             host, dns_result, reason, client, contact, bucket, bootstrap, resolver,
             throttle=throttle, cache=cache)
-        out.append({"host": host, "resolution_status": reason,
+        # `reason` is stage 4's DARK reason, where None means "not dark, take
+        # the resolving lane" - a signal stage 4 consumes and never persists.
+        # Written out raw it made 3,508 of 4,426 rows say `null`, and made the
+        # per-row property documented below ("resolution_status == 'RESOLVES'")
+        # unusable, because no row ever carried that value.
+        out.append({"host": host, "resolution_status": reason or "RESOLVES",
                     "rdap_status": rdap_status, "verdict": verdict,
                     "checked_at": s4_takeover._now()})
         if progress and i % 25 == 0:
