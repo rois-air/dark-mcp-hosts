@@ -1,5 +1,8 @@
 httpx
 dnspython
+# Public Suffix List, for refusing to "buy" a bare suffix. Pinned to the
+# bundled snapshot at the call site (suffix_list_urls=()), so it never fetches.
+tldextract
 
 # The `claude` CLI is an external dependency, only needed for the live LLM
 # stage (stage 5). It is not a pip package - install it separately

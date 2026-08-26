@@ -46,6 +46,7 @@ import re
 import xml.etree.ElementTree as ET
 
 import httpx
+import tldextract
 
 from darkhosts.util_io import write_stage
 from darkhosts.util_net import TokenBucket
@@ -56,7 +57,7 @@ from watch import watched_names
 DOMAIN_STATUSES = {
     "PURCHASED", "DRY_RUN", "ALREADY_HELD", "UNAVAILABLE",
     "EXCEEDED_DOMAIN_CAP", "EXCEEDED_RUN_CAP", "TLD_UNSUPPORTED",
-    "REGISTRAR_ERROR",
+    "REGISTRAR_ERROR", "NOT_A_REGISTRABLE_DOMAIN",
 }
 PLATFORM_STATUSES = {
     "CLAIMED", "CLAIMED_UNVERIFIED", "CLAIM_FAILED", "ALREADY_HELD",
@@ -589,6 +590,42 @@ def _sort_key(row):
     return row.get("domain") or f"{row.get('platform')}:{row.get('slot')}"
 
 
+# suffix_list_urls=() pins this to the snapshot tldextract ships with: no
+# network fetch, so a run is not silently at the mercy of whether a PSL
+# download succeeded, and tests stay offline like everything else here.
+# include_psl_private_domains=True is the point - the PRIVATE section is what
+# names github.io, herokuapp.com and uk.com as suffixes, and those are exactly
+# the ones s4_takeover's 8-entry SLD list cannot see.
+_PSL = tldextract.TLDExtract(suffix_list_urls=(), include_psl_private_domains=True)
+
+
+def _is_bare_public_suffix(domain):
+    """True when `domain` is a public suffix with nothing registered in front of
+    it - `vercel.app`, `co.za`, `github.io`, `uk.com`.
+
+    s4_takeover._registrable_domain is a last-two-labels rule with an 8-entry
+    SLD list. It is right about ccTLDs (abcleitner.stemahead.co.za does give
+    stemahead.co.za) and wrong in one specific, expensive direction: handed
+    thing.vercel.app it answers `vercel.app`, and handed app.github.io it
+    answers `github.io`. Vercel and Railway are saved only because
+    platforms.json lists them and stage 4 routes a known slot suffix to
+    NOT_APPLICABLE - so the protection is our platform list, not a suffix list,
+    and github.io/uk.com have no such cover.
+
+    A refusal, not a correction: we do not try to guess the real registrable
+    name, because a row that resolved to a bare suffix has already told us the
+    approval was built on a bad boundary and the rest of it cannot be trusted
+    either. Namecheap would refuse the purchase anyway - this just fails with a
+    reason instead of an opaque REGISTRAR_ERROR, and before spending a call.
+
+    Not complete on its own: PSL's private section does not list
+    up.railway.app, so `a.up.railway.app` still reduces to railway.app here.
+    platforms.json covers that one. This closes the gap between the two lists,
+    it does not replace either.
+    """
+    return not _PSL(domain).domain
+
+
 def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_names):
     """held is None when the getList reconcile itself failed - too unsafe to
     quote or buy against an unknown held-set, so every row errors rather than
@@ -606,6 +643,10 @@ def _process_domain_row(row, dry_run, registrar, held, spent, now, observed_name
         return result
     if domain in held:
         result["status"] = "ALREADY_HELD"
+        return result
+    if _is_bare_public_suffix(domain):
+        result["status"] = "NOT_A_REGISTRABLE_DOMAIN"
+        result["reason"] = f"{domain!r} is a public suffix, not a name anyone can register"
         return result
     try:
         quote = registrar.quote(domain)

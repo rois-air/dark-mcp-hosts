@@ -472,3 +472,38 @@ def test_an_unknown_held_set_says_so_rather_than_just_erroring(tmp_path, monkeyp
     row = out["rows"][0]
     assert row["status"] == "REGISTRAR_ERROR"
     assert "getList" in row["reason"]
+
+
+# s4_takeover._registrable_domain answers `vercel.app` for thing.vercel.app and
+# `github.io` for app.github.io. The platform lane covers the first because
+# platforms.json names it; nothing covers the second.
+@pytest.mark.parametrize("suffix", ["github.io", "uk.com", "co.za", "herokuapp.com"])
+def test_a_bare_public_suffix_is_refused_before_any_registrar_call(
+        suffix, tmp_path, monkeypatch):
+    out, reg = _one(tmp_path, monkeypatch, [{"domain": suffix}], dry_run=False)
+    row = out["rows"][0]
+    assert row["status"] == "NOT_A_REGISTRABLE_DOMAIN"
+    assert suffix in row["reason"]
+    assert reg.create_calls == []
+
+
+def test_a_real_name_under_a_multi_label_ccdtld_still_buys(tmp_path, monkeypatch):
+    """The refusal must not swallow the very name that motivated it."""
+    out, reg = _one(tmp_path, monkeypatch,
+                    [{"domain": "stemahead.co.za"}], dry_run=False)
+    assert out["rows"][0]["status"] == "PURCHASED"
+    assert reg.create_calls[0][0] == "stemahead.co.za"
+
+
+def test_the_refusal_does_not_strand_the_rows_after_it(tmp_path, monkeypatch):
+    out, reg = _one(tmp_path, monkeypatch,
+                    [{"domain": "github.io"}, {"domain": "b.example"}],
+                    dry_run=False)
+    by_domain = {r["domain"]: r["status"] for r in out["rows"]}
+    assert by_domain == {"github.io": "NOT_A_REGISTRABLE_DOMAIN",
+                         "b.example": "PURCHASED"}
+
+
+def test_the_psl_lookup_never_reaches_the_network(tmp_path, monkeypatch):
+    """suffix_list_urls=() or a run silently depends on a PSL download."""
+    assert acquire._PSL.suffix_list_urls == ()
