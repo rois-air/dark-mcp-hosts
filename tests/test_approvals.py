@@ -13,6 +13,7 @@ import pytest
 import acquire
 import approvals
 from tests.test_acquire import FakeRegistrar
+from analysis import decisions
 
 
 def _run(tmp_path, run_id, verdict_rows, seed=None, captures=None):
@@ -186,7 +187,7 @@ def test_a_decision_with_no_run_id_is_reported_not_guessed(tmp_path):
 # --- standing filters ------------------------------------------------------
 
 def _filters(tmp_path, specs):
-    p = tmp_path / "filters.json"
+    p = tmp_path / "approvals-config.json"
     p.write_text(json.dumps(specs))
     return str(p)
 
@@ -210,7 +211,7 @@ def test_a_filter_selects_by_source_platform_and_grade(tmp_path):
                                             "platform": "Railway",
                                             "min_grade": "MEDIUM"}})
     out = json.load(open(approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                                        filters_path=f, latest_run="r1")))
+                                        config_path=f, latest_run="r1")))
     assert [r["slot"] for r in out["approvals"]] == ["a"]
     assert out["approvals"][0]["approved_by"] == "filter:reg-railway"
 
@@ -222,7 +223,7 @@ def test_a_source_family_matches_every_registry(tmp_path):
     f = _filters(tmp_path, {"any-registry": {"sources": ["registry"],
                                              "min_grade": "MEDIUM"}})
     out = json.load(open(approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                                        filters_path=f, latest_run="r1")))
+                                        config_path=f, latest_run="r1")))
     assert sorted(r["host"] for r in out["approvals"]) == [
         "a.up.railway.app", "c.vercel.app"]
 
@@ -232,7 +233,7 @@ def test_a_filter_naming_one_registry_exactly_gets_only_that_one(tmp_path):
     f = _filters(tmp_path, {"pulse": {"sources": ["registry:pulsemcp"],
                                       "min_grade": "MEDIUM"}})
     out = json.load(open(approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                                        filters_path=f, latest_run="r1")))
+                                        config_path=f, latest_run="r1")))
     assert [r["host"] for r in out["approvals"]] == ["c.vercel.app"]
 
 
@@ -243,7 +244,7 @@ def test_a_filter_with_no_clause_is_refused(tmp_path):
     f = _filters(tmp_path, {"everything": {}})
     with pytest.raises(approvals.ApprovalsError, match="names no clause"):
         approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                       filters_path=f, latest_run="r1")
+                       config_path=f, latest_run="r1")
 
 
 def test_a_filter_threshold_below_medium_is_refused(tmp_path):
@@ -253,7 +254,7 @@ def test_a_filter_threshold_below_medium_is_refused(tmp_path):
     f = _filters(tmp_path, {"loose": {"platform": "Railway", "min_grade": "LOW"}})
     with pytest.raises(approvals.ApprovalsError, match="below MEDIUM"):
         approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                       filters_path=f, latest_run="r1")
+                       config_path=f, latest_run="r1")
 
 
 def test_a_filter_reruns_against_the_latest_run_each_time(tmp_path):
@@ -264,7 +265,7 @@ def test_a_filter_reruns_against_the_latest_run_each_time(tmp_path):
     f = _filters(tmp_path, {"reg": {"sources": ["registry"], "platform": "Railway",
                                     "min_grade": "MEDIUM"}})
     first = json.load(open(approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                                          filters_path=f, latest_run="r1")))
+                                          config_path=f, latest_run="r1")))
     assert len(first["approvals"]) == 1
 
     _run(tmp_path, "r2", [_row("a.up.railway.app", "tenant_slot", "MEDIUM", "Railway"),
@@ -274,7 +275,7 @@ def test_a_filter_reruns_against_the_latest_run_each_time(tmp_path):
                {"target_id": "new.up.railway.app:443",
                 "sources": [{"source": "registry:official"}]}])
     second = json.load(open(approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                                           filters_path=f)))
+                                           config_path=f)))
     assert sorted(r["slot"] for r in second["approvals"]) == ["a", "new"]
 
 
@@ -285,7 +286,7 @@ def test_a_human_decision_and_a_filter_naming_the_same_host_acquire_once(tmp_pat
     f = _filters(tmp_path, {"reg": {"sources": ["registry"], "platform": "Railway",
                                     "min_grade": "MEDIUM"}})
     out = json.load(open(approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                                        db_path=db, filters_path=f, latest_run="r1")))
+                                        db_path=db, config_path=f, latest_run="r1")))
     assert len(out["approvals"]) == 1
     assert out["approvals"][0]["approved_by"] == "human"
 
@@ -298,7 +299,7 @@ def test_one_unresolvable_row_does_not_drop_the_batch(tmp_path):
                {"target_id": "app.github.io:443", "sources": [{"source": "registry:x"}]}])
     f = _filters(tmp_path, {"reg": {"sources": ["registry"], "min_grade": "MEDIUM"}})
     out = json.load(open(approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                                        filters_path=f, latest_run="r1")))
+                                        config_path=f, latest_run="r1")))
     assert [r["domain"] for r in out["approvals"]] == ["good.example"]
     assert len(out["unresolved"]) == 1
     assert "public suffix" in out["unresolved"][0]["reason"]
@@ -315,7 +316,7 @@ def test_the_output_feeds_acquire_unchanged(tmp_path, monkeypatch):
                {"target_id": "s.up.railway.app:443", "sources": [{"source": "registry:x"}]}])
     f = _filters(tmp_path, {"reg": {"sources": ["registry"], "min_grade": "MEDIUM"}})
     path = approvals.main(str(tmp_path), str(tmp_path / "a.json"),
-                          filters_path=f, latest_run="r1")
+                          config_path=f, latest_run="r1")
 
     monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acq"))
     out = json.load(open(acquire.main(path, dry_run=True,
@@ -324,3 +325,55 @@ def test_the_output_feeds_acquire_unchanged(tmp_path, monkeypatch):
     # grade and via survive the whole way onto the acquire log
     assert all(r["grade"] and r["via"] for r in out["rows"])
     assert all(r["status"] in acquire.ALL_STATUSES for r in out["rows"])
+
+
+# --- where the configuration lives -----------------------------------------
+
+def test_a_named_path_that_is_not_there_stops_the_run(tmp_path):
+    """The old behaviour was to skip it silently, which produced a half-empty
+    approvals file that looked complete."""
+    _run(tmp_path, "r1", [_row("a.example", "rdap")])
+    with pytest.raises(approvals.ApprovalsError, match="approvals config"):
+        approvals.main(str(tmp_path), str(tmp_path / "a.json"),
+                       config_path=str(tmp_path / "nope.json"), latest_run="r1")
+    with pytest.raises(approvals.ApprovalsError, match="decisions db"):
+        approvals.main(str(tmp_path), str(tmp_path / "a.json"),
+                       db_path=str(tmp_path / "nope.sqlite"), latest_run="r1")
+
+
+def test_the_output_names_what_it_actually_read(tmp_path):
+    _run(tmp_path, "r1", [_row("a.example", "rdap")],
+         seed=[{"target_id": "a.example:443", "sources": [{"source": "registry:x"}]}])
+    f = _filters(tmp_path, {"reg": {"sources": ["registry"], "min_grade": "MEDIUM"}})
+    out = json.load(open(approvals.main(
+        str(tmp_path), str(tmp_path / "a.json"), config_path=f, latest_run="r1")))
+    assert out["read_from"]["approvals_config"] == f
+    # no decisions db anywhere near tmp_path, and that is stated rather than implied
+    assert out["read_from"]["decisions_db"] is None
+    assert len(out["approvals"]) == 1
+
+
+def test_the_defaults_sit_beside_the_decisions_store():
+    assert approvals.DECISIONS_DB == decisions.DB_PATH
+    assert os.path.dirname(approvals.APPROVALS_CONFIG) == decisions.DB_DIR
+
+
+def test_a_filter_never_selects_a_host_that_is_serving_something(tmp_path):
+    """served=APP means somebody's application is live on that slot. A grade
+    says nothing about it, and a standing rule would claim it unattended."""
+    rows = []
+    for host, served in [("free.up.railway.app", "NOTHING"),
+                         ("busy.up.railway.app", "APP"),
+                         ("dunno.up.railway.app", "UNKNOWN")]:
+        r = _row(host, "tenant_slot", "MEDIUM", "Railway")
+        r["verdict"]["served"] = served
+        rows.append(r)
+    _run(tmp_path, "r1", rows,
+         seed=[{"target_id": f"{r['host']}:443", "sources": [{"source": "registry:x"}]}
+               for r in rows])
+    c = _filters(tmp_path, {"reg": {"sources": ["registry"], "min_grade": "MEDIUM"}})
+    out = json.load(open(approvals.main(
+        str(tmp_path), str(tmp_path / "a.json"), config_path=c, latest_run="r1")))
+    assert [r["host"] for r in out["approvals"]] == ["free.up.railway.app"]
+    # skipped, not refused: it is not a broken row, it is one we must not touch
+    assert out["unresolved"] == []

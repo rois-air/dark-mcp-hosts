@@ -19,8 +19,9 @@ Not the newest run: the newest one may not even contain the host, because
 seeds change between runs, and an absence there is indistinguishable from
 "no longer claimable".
 
-STANDING FILTERS. A config file of predicates ("registry-sourced Railway
-names graded HIGH"). These are re-evaluated against the LATEST run on every
+STANDING FILTERS. The approvals configuration (analysis-db/approvals-config.json)
+- a file of named predicates ("registry-sourced Railway names graded MEDIUM or
+better"). These are re-evaluated against the LATEST run on every
 invocation, so a filter keeps authorising new matches as the pipeline finds
 them - that is what a standing rule means, and it is why every row one
 produces is stamped `approved_by: "filter:<name>"` rather than passed off as
@@ -41,7 +42,15 @@ import os
 import sqlite3
 
 import acquire
+from analysis import decisions
 from darkhosts.stages.s4_takeover import _registrable_domain
+
+# Both halves of "what is approved" live beside the store they belong to, so
+# there is one place to look. Without a default, an unset --db produced a
+# config-only file and an unset --config produced a decisions-only one, both
+# silently - config nobody can find is config nobody sets.
+DECISIONS_DB = decisions.DB_PATH                                # analysis-db/census.sqlite
+APPROVALS_CONFIG = os.path.join(decisions.DB_DIR, "approvals-config.json")
 
 VERDICTS_FILE = "04_verdicts.json"
 SEED_FILE = "01_seed.json"
@@ -54,6 +63,15 @@ SEED_FILE = "01_seed.json"
 # below MEDIUM at all; a human can still confirm any single row by hand.
 GRADE_RANK = {"NO": 0, "UNKNOWN": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4}
 MIN_FILTER_GRADE = "MEDIUM"
+
+# A hard floor no filter can opt out of. `served` says what the host answers
+# with RIGHT NOW, and a grade says nothing about it: on the reference run 295
+# of 461 MEDIUM Railway rows answer served=APP, i.e. somebody's application is
+# live on that slot. Claiming those is not a defensive hold, it is a collision
+# with a live tenant, and a standing rule would do it 295 times unattended.
+# UNKNOWN is excluded for the same reason it is excluded from `is_claim` - we
+# could not tell, and that is not permission.
+FILTER_REQUIRES_SERVED = "NOTHING"
 
 
 class ApprovalsError(Exception):
@@ -240,6 +258,16 @@ def _source_names(sources):
     return sorted(names)
 
 
+def _resolve(given, default, what):
+    """The explicit path if given - and it must exist - else the default if it
+    happens to be there, else None."""
+    if given:
+        if not os.path.exists(given):
+            raise ApprovalsError(f"{what} {given!r} does not exist")
+        return given
+    return default if os.path.exists(default) else None
+
+
 def live_confirmed(db_path):
     """Every confirmed, not-superseded review decision. An absent table means
     nobody has decided anything yet - which is zero approvals, not an error."""
@@ -263,11 +291,15 @@ def live_confirmed(db_path):
 def matches(verdict_row, sources, spec):
     """Does one verdict row satisfy one filter spec?
 
-    Every clause is optional; an empty spec matches everything, which is why
-    `main` refuses to run a filter that names no clause at all.
+    Every clause in the spec is optional; an empty spec matches everything,
+    which is why `main` refuses to run a filter that names no clause at all.
+    The `served` floor is not part of the spec and cannot be relaxed by one.
     """
     verdict = verdict_row.get("verdict") or {}
     claimable = verdict.get("claimable") or {}
+
+    if verdict.get("served") != FILTER_REQUIRES_SERVED:
+        return False
 
     want_sources = spec.get("sources")
     if want_sources and not set(want_sources) & set(sources):
@@ -301,8 +333,13 @@ def _check_spec(name, spec):
             f"low threshold approves rows we could not judge at all")
 
 
-def main(runs_dir, out_path, db_path=None, filters_path=None, latest_run=None):
-    db_path = db_path or os.environ.get("DARKHOSTS_DECISIONS_DB")
+def main(runs_dir, out_path, db_path=None, config_path=None, latest_run=None):
+    # A path someone named and that is not there is a mistake worth stopping
+    # for; a default that is not there just means that half is unused.
+    db_path = _resolve(db_path or os.environ.get("DARKHOSTS_DECISIONS_DB"),
+                       DECISIONS_DB, "decisions db")
+    config_path = _resolve(config_path or os.environ.get("DARKHOSTS_APPROVALS_CONFIG"),
+                           APPROVALS_CONFIG, "approvals config")
     approvals, unresolved = [], []
 
     def take(row, run_id, approved_by):
@@ -348,8 +385,8 @@ def main(runs_dir, out_path, db_path=None, filters_path=None, latest_run=None):
             continue
         take(row, run_id, "human")
 
-    if filters_path and os.path.exists(filters_path):
-        with open(filters_path) as f:
+    if config_path:
+        with open(config_path) as f:
             specs = json.load(f)
         latest = latest_run or _latest_run(runs_dir)
         sources_by_target = _seed_sources(os.path.join(runs_dir, latest))
@@ -372,10 +409,13 @@ def main(runs_dir, out_path, db_path=None, filters_path=None, latest_run=None):
         seen.add(key)
         deduped.append(row)
 
-    out = {"approvals": deduped, "unresolved": unresolved}
+    read_from = {"decisions_db": db_path, "approvals_config": config_path}
+    out = {"approvals": deduped, "unresolved": unresolved, "read_from": read_from}
     with open(out_path, "w") as f:
         json.dump(out, f, indent=2)
     print(f"wrote {out_path}: {len(deduped)} approvals, {len(unresolved)} unresolved")
+    for what, path in sorted(read_from.items()):
+        print(f"  {what}: {path or 'not found, contributed nothing'}")
     return out_path
 
 
@@ -393,6 +433,7 @@ if __name__ == "__main__":
     ap.add_argument("--runs-dir", default=os.environ.get("DARKHOSTS_RUNS_DIR", "runs"))
     ap.add_argument("--out", default="approvals.json")
     ap.add_argument("--db", default=os.environ.get("DARKHOSTS_DECISIONS_DB"))
-    ap.add_argument("--filters", default=os.environ.get("DARKHOSTS_FILTERS"))
+    ap.add_argument("--config", default=os.environ.get("DARKHOSTS_APPROVALS_CONFIG"),
+                    help="approvals configuration: the standing filters")
     a = ap.parse_args()
-    main(a.runs_dir, a.out, db_path=a.db, filters_path=a.filters)
+    main(a.runs_dir, a.out, db_path=a.db, config_path=a.config)
