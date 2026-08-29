@@ -1,6 +1,6 @@
 # acquire.py — defensive holds
 
-Design agreed 2026-08-24. Not implemented yet.
+Design agreed 2026-08-24. Implemented; `approvals.py` produces its input.
 
 Names in this document are `.example` placeholders on purpose: real
 third-party hostnames do not travel with the code (see `.gitignore`).
@@ -38,10 +38,24 @@ incidental.
 
 ## Inputs
 
-**Approvals file** (JSON, produced by another branch). Each row carries the
-**explicit domain to buy** — not a host. The heuristic in
-`s4_takeover._registrable_domain` is not a public-suffix lookup and must not be
-load-bearing for a purchase; a human names the domain when approving.
+**Approvals file** (JSON, produced by `approvals.py`). Each row carries the
+**resolved acquisition target** — `domain` for the registrar lane, `platform` +
+`slot` for the platform lane — never a bare host. `acquire.py` does not derive
+it and has no fallback if it is missing.
+
+Nobody types a domain. `approvals.py` derives it from the pinned run: the
+registrable name via `s4_takeover._registrable_domain`, which is a
+last-two-labels heuristic with an eight-entry SLD list and *not* a
+public-suffix lookup. It stays that way on purpose — it must return the same
+name stage 4 handed to RDAP, or we would buy something whose availability was
+never checked. The guard behind it is on this side: `_is_bare_public_suffix`
+refuses a target that reduces to a public suffix (`github.io`, `ne.jp`), so a
+wrong boundary becomes a refused row rather than a wrong purchase.
+
+A slot is read off the platform's own `cname_patterns` suffix from
+`platforms.json`, taken from the host or from its CNAME chain in the run's
+`02_captures.jsonl` when the host is a custom domain pointed at the platform.
+A remainder that still contains a dot is refused, not approximated.
 
 **Config** (`config.py` or acquire-local constants; secrets from env, never the
 tree — `test_no_real_contact_address_anywhere_in_the_tree` enforces that):
@@ -52,9 +66,21 @@ tree — `test_no_real_contact_address_anywhere_in_the_tree` enforces that):
 | `ACQUIRE_MAX_SPEND_PER_RUN` | hard per-run ceiling |
 | `ACQUIRE_SINKHOLE_IP` | A-record target for acquired domains |
 | `ACQUIRE_SINKHOLE_URL` | proxy destination for held tenant slots (needs TLS) |
-| `VERCEL_TOKEN` / `RAILWAY_TOKEN` | platform auth |
+| `VERCEL_TOKEN` | Vercel auth |
+| `RAILWAY_TOKEN` / `RAILWAY_PROJECT_ID` / `RAILWAY_ENVIRONMENT_ID` | Railway auth; a service lives inside a project and environment |
 | Namecheap `API_USER` / `API_KEY` / `USERNAME` / `CLIENT_IP` | registrar auth |
 | Registrant contact fields | ICANN-required; env only |
+
+`preflight()` checks these once, before any client is built, and raises
+`ConfigError` naming every missing setting at once. Only what the batch
+actually uses is checked: a Railway-only file is never asked for registrar
+credentials, a dry run is never asked for a platform token (no platform client
+is built in one), and the registrant contact is asked for only by a live run,
+since `domains.create` is its only caller. A caller that passes its own client
+has solved auth its own way and that lane is skipped.
+
+The one asymmetry worth knowing: the `getList` reconcile runs in BOTH modes, so
+a domain row needs Namecheap credentials even for a dry run.
 
 ## Registrar
 
@@ -67,6 +93,8 @@ item. **Never a silent skip.**
 
 ## Run
 
+0. Preflight the credentials this batch needs. Nothing is called or written if
+   any are missing.
 1. Load approvals.
 2. Reconcile against `namecheap.domains.getList` — the registrar is source of
    truth. This closes the charged-but-not-logged crash window for one API call.

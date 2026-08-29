@@ -43,6 +43,7 @@ import datetime
 import json
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 
 import httpx
@@ -149,6 +150,72 @@ def _registrant_contact():
         "Phone": REGISTRANT_PHONE,
         "EmailAddress": REGISTRANT_EMAIL,
     }
+
+
+class ConfigError(Exception):
+    """Credentials the batch needs are missing. Raised before any client is
+    built, so nothing is called and nothing is written."""
+
+
+def _missing(names):
+    """Which of these module-level settings are unset or blank. Reads the
+    module attributes, not os.environ, because that is what the clients
+    actually get handed."""
+    return [n for n in names if not (globals().get(n) or "").strip()]
+
+
+NAMECHEAP_VARS = ["NAMECHEAP_API_USER", "NAMECHEAP_API_KEY",
+                  "NAMECHEAP_USERNAME", "NAMECHEAP_CLIENT_IP"]
+RAILWAY_VARS = ["RAILWAY_TOKEN", "RAILWAY_PROJECT_ID", "RAILWAY_ENVIRONMENT_ID"]
+VERCEL_VARS = ["VERCEL_TOKEN"]
+REGISTRANT_VARS = ["ACQUIRE_REGISTRANT_" + n for n in
+                   ["FIRST_NAME", "LAST_NAME", "EMAIL", "PHONE", "ADDRESS",
+                    "CITY", "STATE", "POSTAL_CODE", "COUNTRY"]]
+# The env var and the module constant differ in name for the registrant
+# fields only (ACQUIRE_REGISTRANT_CITY -> REGISTRANT_CITY).
+_REGISTRANT_ATTRS = [n[len("ACQUIRE_"):] for n in REGISTRANT_VARS]
+
+
+def preflight(approved, dry_run, has_registrar_client=False,
+              has_vercel_client=False, has_railway_client=False):
+    """Check the credentials THIS batch needs, once, before anything runs.
+
+    Without it a misconfigured live run makes one doomed authenticated call
+    per row and writes a log of identical CLAIM_FAILED reasons - 135 of them
+    for the reference Railway batch. Only what the batch uses is checked: a
+    Railway-only file needs no registrar credentials, and a dry run needs no
+    platform token because no platform client is ever built (see main).
+
+    A caller that passes its own client has already solved auth its own way,
+    so that lane is not checked. Raises ConfigError naming every missing
+    setting at once, rather than one per run.
+    """
+    domain_rows = [r for r in approved if "domain" in r]
+    platform = [r for r in approved if "domain" not in r]
+    missing = []
+
+    # The getList reconcile runs in BOTH modes, so a domain row needs registrar
+    # credentials even for a dry run.
+    if domain_rows and not has_registrar_client:
+        missing += _missing(NAMECHEAP_VARS)
+        # domains.create is the only caller of the contact, and only a live
+        # run reaches it.
+        if not dry_run:
+            missing += ["ACQUIRE_" + a for a in _missing(_REGISTRANT_ATTRS)]
+
+    if not dry_run:
+        if not has_vercel_client and any(r.get("platform") == "vercel" for r in platform):
+            missing += _missing(VERCEL_VARS)
+        # A custom-domain Railway row logs MECHANISM_UNSUPPORTED without a
+        # client, exactly as main gates it - it needs no token.
+        if not has_railway_client and any(
+                r.get("platform") == "railway" and not r.get("custom_domain")
+                for r in platform):
+            missing += _missing(RAILWAY_VARS)
+
+    if missing:
+        raise ConfigError(
+            "not configured for this batch - set: " + ", ".join(sorted(set(missing))))
 
 
 class NamecheapError(Exception):
@@ -771,6 +838,11 @@ def main(approvals_path, dry_run=True, registrar_client=None, now=None,
     conflicts = {i: why for i, why in conflicts.items() if why}
     approved_ok = [r for i, r in enumerate(approved) if i not in conflicts]
 
+    preflight(approved_ok, dry_run,
+              has_registrar_client=registrar_client is not None,
+              has_vercel_client=vercel_client is not None,
+              has_railway_client=railway_client is not None)
+
     domain_rows = [r for r in approved_ok if "domain" in r]
     if domain_rows and registrar_client is None:
         registrar_client = _default_registrar_client()
@@ -841,4 +913,7 @@ if __name__ == "__main__":
                          "quote and the cap arithmetic runs for real, but no "
                          "domain is created and no platform slot is claimed.")
     a = ap.parse_args()
-    main(a.approvals, dry_run=not a.live)
+    try:
+        main(a.approvals, dry_run=not a.live)
+    except ConfigError as exc:
+        sys.exit(str(exc))

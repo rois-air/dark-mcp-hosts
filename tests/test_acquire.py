@@ -507,3 +507,68 @@ def test_the_refusal_does_not_strand_the_rows_after_it(tmp_path, monkeypatch):
 def test_the_psl_lookup_never_reaches_the_network(tmp_path, monkeypatch):
     """suffix_list_urls=() or a run silently depends on a PSL download."""
     assert acquire._PSL.suffix_list_urls == ()
+
+
+# --- preflight -------------------------------------------------------------
+
+def _unset_all(monkeypatch):
+    for name in (acquire.NAMECHEAP_VARS + acquire.RAILWAY_VARS
+                 + acquire.VERCEL_VARS + acquire._REGISTRANT_ATTRS):
+        monkeypatch.setattr(acquire, name, None)
+
+
+def test_a_live_railway_batch_names_every_missing_setting_at_once(tmp_path, monkeypatch):
+    """One ConfigError listing all three, not one doomed API call per row."""
+    _unset_all(monkeypatch)
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acq"))
+    path = _write_approvals(tmp_path, [{"platform": "railway", "slot": "s"}])
+    with pytest.raises(acquire.ConfigError) as exc:
+        acquire.main(path, dry_run=False)
+    for name in acquire.RAILWAY_VARS:
+        assert name in str(exc.value)
+    # nothing ran, so nothing was written
+    assert not os.path.isdir(tmp_path / "acq")
+
+
+def test_a_dry_platform_run_needs_no_token(tmp_path, monkeypatch):
+    """No platform client is ever built in a dry run, so demanding a token
+    would refuse a batch that makes no calls at all."""
+    _unset_all(monkeypatch)
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acq"))
+    path = _write_approvals(tmp_path, [{"platform": "railway", "slot": "s"}])
+    out = json.load(open(acquire.main(path, dry_run=True)))
+    assert [r["status"] for r in out["rows"]] == ["DRY_RUN"]
+
+
+def test_a_domain_row_needs_the_registrar_even_dry(tmp_path, monkeypatch):
+    """The getList reconcile runs in both modes."""
+    _unset_all(monkeypatch)
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acq"))
+    path = _write_approvals(tmp_path, [{"domain": "a.example"}])
+    with pytest.raises(acquire.ConfigError, match="NAMECHEAP_API_KEY"):
+        acquire.main(path, dry_run=True)
+    # ...but the registrant contact is only used by create, so a dry run
+    # does not ask for it
+    with pytest.raises(acquire.ConfigError) as exc:
+        acquire.main(path, dry_run=True)
+    assert "ACQUIRE_REGISTRANT_EMAIL" not in str(exc.value)
+    with pytest.raises(acquire.ConfigError, match="ACQUIRE_REGISTRANT_EMAIL"):
+        acquire.main(path, dry_run=False)
+
+
+def test_a_railway_only_batch_is_not_asked_for_registrar_credentials(tmp_path, monkeypatch):
+    _unset_all(monkeypatch)
+    monkeypatch.setattr(acquire, "RAILWAY_TOKEN", "t")
+    monkeypatch.setattr(acquire, "RAILWAY_PROJECT_ID", "p")
+    monkeypatch.setattr(acquire, "RAILWAY_ENVIRONMENT_ID", "e")
+    monkeypatch.setenv("DARKHOSTS_ACQUIRE_DIR", str(tmp_path / "acq"))
+    path = _write_approvals(tmp_path, [{"platform": "railway", "slot": "s"}])
+    acquire.preflight(json.load(open(path)), dry_run=False)  # no raise
+
+
+def test_a_caller_supplying_its_own_client_is_not_asked_for_env(tmp_path, monkeypatch):
+    """Every other test in this file relies on this: a FakeRegistrar has
+    already solved auth, so that lane is not checked."""
+    _unset_all(monkeypatch)
+    acquire.preflight([{"domain": "a.example"}], dry_run=False,
+                      has_registrar_client=True)  # no raise
