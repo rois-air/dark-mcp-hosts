@@ -35,11 +35,8 @@ WATCH_OVERSTATEMENT_DIR = os.path.join(HERE, "fixtures", "watch_overstatement")
 
 
 @pytest.fixture
-def db_path(tmp_path):
-    path = str(tmp_path / "census.sqlite")
-    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE_D09, FIXTURE_EXTRA):
-        load.load_snapshot(fixture, path)
-    return path
+def db_path(snapshot_db):
+    return snapshot_db(FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE_D09, FIXTURE_EXTRA)
 
 
 @pytest.fixture
@@ -75,7 +72,7 @@ def test_composition_lists_every_loaded_snapshot_with_its_arm(conn):
     assert sum(v[1] for v in rows.values()) == header["probe_targets"] == 24
 
 
-def test_composition_sums_to_the_header_where_the_old_seed_grain_did_not(tmp_path):
+def test_composition_sums_to_the_header_where_the_old_seed_grain_did_not(snapshot_db):
     # D38's actual defect, reproduced: analysis_snapshot_3 and _4 share
     # shared.example:443 (D03's own overlap fixture) - _4's later observation
     # wins the dedup. Raw seed rows sum to 5 (4 + 1), but the header's own
@@ -83,9 +80,7 @@ def test_composition_sums_to_the_header_where_the_old_seed_grain_did_not(tmp_pat
     # `seed`-grain composition would have rendered "5" beneath a "4" headline
     # with no reconciliation - exactly the "sums to 2,158 more than the
     # headline" defect. inventory_derived-grain composition sums to exactly 4.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_RUN1, db_path)
-    load.load_snapshot(FIXTURE_RUN2, db_path)
+    db_path = snapshot_db(FIXTURE_RUN1, FIXTURE_RUN2)
     c = sqlite3.connect(db_path)
     try:
         seed_sum = c.execute("SELECT count(*) FROM seed").fetchone()[0]
@@ -344,14 +339,13 @@ def test_dark_rung_query_details_carries_both_definitions_and_reproduces(conn, d
         assert list(result.rows) == list(card.rows)
 
 
-def test_impossible_row_names_the_handshake_and_the_dark_hosts_claim(tmp_path):
+def test_impossible_row_names_the_handshake_and_the_dark_hosts_claim(snapshot_db):
     # A dedicated fixture (analysis_snapshot_d22_extra) carrying the shape of
     # the real 08-13 example (ascap.mv.technology, kept out of every
     # committed fixture - all committed hostnames are synthetic): a record
     # whose own liveness/mcp_state say it completed an HTTP_OK MCP handshake
     # while its own dark_hosts entry claims the name has no DNS record.
-    path = str(tmp_path / "d22.sqlite")
-    load.load_snapshot(FIXTURE_D22, path)
+    path = snapshot_db(FIXTURE_D22)
     conn = sqlite3.connect(path)
     try:
         payload_ = funnel.build_payload(conn)
@@ -655,13 +649,12 @@ def test_confidence_pane_header_names_scope_and_reconciles_to_the_header_total(c
     assert f"{none_targets:,} carry no MCP evidence" in conf_section
 
 
-def test_unreached_states_render_in_separate_confidence_tiers_never_merged(tmp_path):
+def test_unreached_states_render_in_separate_confidence_tiers_never_merged(snapshot_db):
     # AC3: on a fixture carrying both MCP_PRESENT_UNREACHED (INDICATED) and
     # MCP_ENDPOINT_PROBE_FAILED (PROBABLE) - the exact pair the dropped
     # Access pane's UNREACHED band used to merge into one - they must appear
     # as separate named states in different confidence tiers.
-    db_path_ = str(tmp_path / "rv04.sqlite")
-    load.load_snapshot(FIXTURE_RV04_EXTRA, db_path_)
+    db_path_ = snapshot_db(FIXTURE_RV04_EXTRA)
     c = sqlite3.connect(db_path_)
     try:
         header = funnel.header_counts(c)
@@ -1157,7 +1150,7 @@ def test_paas_zone_which_sources_followup_is_seeded_with_a_query_that_names_them
     assert "seen_by" not in result.columns
 
 
-def test_paas_zone_source_followup_names_the_actual_registries_not_one_arm_label(tmp_path):
+def test_paas_zone_source_followup_names_the_actual_registries_not_one_arm_label(snapshot_db):
     # D106: on the real census, workers.dev's 211 open hosts are seeded by
     # SIX distinct registry:* sources, but `seen_by` collapses all of them
     # into the single label "registry only" - the followup asked "Which
@@ -1169,8 +1162,7 @@ def test_paas_zone_source_followup_names_the_actual_registries_not_one_arm_label
     # old SQL was stuck reporting. VERIFY AGAINST THE RENDERED BYTES: curl
     # the live /funnel route and execute the followup's own seeded SQL
     # through the real read-only path (D05), never render_body() in-process.
-    db_path = str(tmp_path / "d106.sqlite")
-    load.load_snapshot(FIXTURE_D106_PAAS_SOURCES, db_path)
+    db_path = snapshot_db(FIXTURE_D106_PAAS_SOURCES)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/funnel")
@@ -1249,14 +1241,13 @@ def test_paas_zone_progression_climbs_when_the_data_actually_does():
     assert funnel._paas_zone_progression_climbs(names)
 
 
-def test_paas_zone_progression_excludes_a_non_watchlist_paas_zone(tmp_path):
+def test_paas_zone_progression_excludes_a_non_watchlist_paas_zone(snapshot_db):
     # D48: appspot.com is PAAS_TENANT (classify.PAAS_ZONES) but NOT on
     # classify.ZONE_WATCHLIST - the by-arm progression used to have no
     # watchlist filter at all (`WHERE paas_zone IS NOT NULL`, all 37 zones),
     # so a host like leaky.appspot.com leaked into "MCP-present PaaS-zone
     # NAMES" despite the heading and gloss both claiming a fixed watchlist.
-    path = str(tmp_path / "d48.sqlite")
-    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    path = snapshot_db(FIXTURE_D48_DEDUP)
     conn = sqlite3.connect(path)
     try:
         inventory.ensure_views(conn)
@@ -1283,13 +1274,12 @@ GROUP BY arm
         conn.close()
 
 
-def test_paas_zone_by_watchlist_counts_names_not_targets(tmp_path):
+def test_paas_zone_by_watchlist_counts_names_not_targets(snapshot_db):
     # D48: a host probed on two ports (dedup1.workers.dev:443 and :80, both
     # MCP-present) must count once, not twice - the exact mechanism the
     # story pins to the real census's azurewebsites.net (218 probed / 197
     # present at target grain vs 113 / 102 at name grain).
-    path = str(tmp_path / "d48b.sqlite")
-    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    path = snapshot_db(FIXTURE_D48_DEDUP)
     conn = sqlite3.connect(path)
     try:
         inventory.ensure_views(conn)
@@ -1313,14 +1303,13 @@ FROM inventory_derived WHERE paas_zone = 'workers.dev'
         conn.close()
 
 
-def test_paas_zone_watchlist_partition_matches_an_independent_total(tmp_path):
+def test_paas_zone_watchlist_partition_matches_an_independent_total(snapshot_db):
     # D48 requirement 5: the partition's expected_total must come from a
     # query written independently of the by-zone breakdown, so a future
     # edit that drops the watchlist filter from only ONE of the two queries
     # (exactly how this story's defect happened) fails loudly via
     # cards.PartitionMismatch instead of rendering silently.
-    path = str(tmp_path / "d48c.sqlite")
-    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    path = snapshot_db(FIXTURE_D48_DEDUP)
     conn = sqlite3.connect(path)
     try:
         inventory.ensure_views(conn)
@@ -1339,13 +1328,12 @@ def test_paas_zone_watchlist_partition_matches_an_independent_total(tmp_path):
         conn.close()
 
 
-def test_paas_zone_meaning_fallback_is_reachable_with_a_single_loaded_arm(tmp_path):
+def test_paas_zone_meaning_fallback_is_reachable_with_a_single_loaded_arm(snapshot_db):
     # D48 requirement 4: _PAAS_ZONE_MEANING must be reachable, not dead
     # weight the no-hardcoded-counts guard protects for nothing. It renders
     # whenever fewer than two arms carry watchlist data - true of every
     # single-snapshot load, not just a hypothetical.
-    path = str(tmp_path / "d48d.sqlite")
-    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    path = snapshot_db(FIXTURE_D48_DEDUP)
     conn = sqlite3.connect(path)
     try:
         inventory.ensure_views(conn)
@@ -1406,14 +1394,13 @@ def test_paas_zone_caveat_names_exactly_the_zones_seen_by_no_arm_over_http(db_pa
         srv.shutdown()
 
 
-def test_paas_zone_caveat_tracks_a_changed_zero_zone_set(tmp_path):
+def test_paas_zone_caveat_tracks_a_changed_zero_zone_set(snapshot_db):
     # D63 AC: "the test must fail if a fourth such zone appears" - proven
     # here by loading a DIFFERENT fixture set (FIXTURE_D48_DEDUP, one arm,
     # one watchlist zone probed) and checking the caveat's named set moves
     # with it rather than staying pinned to whatever the other test's
     # fixture set happened to produce.
-    path = str(tmp_path / "d63.sqlite")
-    load.load_snapshot(FIXTURE_D48_DEDUP, path)
+    path = snapshot_db(FIXTURE_D48_DEDUP)
     conn = sqlite3.connect(path)
     try:
         inventory.ensure_views(conn)
@@ -1452,7 +1439,7 @@ FIXTURE_D70_ARM1 = os.path.join(HERE, "fixtures", "analysis_snapshot_d70_arm1")
 FIXTURE_D70_ARM2 = os.path.join(HERE, "fixtures", "analysis_snapshot_d70_arm2")
 
 
-def test_paas_zone_by_arm_counts_each_arms_own_observation_not_the_dedup_winner(tmp_path):
+def test_paas_zone_by_arm_counts_each_arms_own_observation_not_the_dedup_winner(snapshot_db):
     # D70: armold genuinely found BOTH shift.workers.dev and
     # steady.workers.dev MCP-present (2 names). armnew later re-probes
     # shift.workers.dev and finds it NOT MCP-present; dedup's "latest
@@ -1461,9 +1448,7 @@ def test_paas_zone_by_arm_counts_each_arms_own_observation_not_the_dedup_winner(
     # silently drop to 1 (steady only). The fix must equal the value
     # `count(DISTINCT host)` over `state` gives directly for armold's own
     # snapshot - not a comparison of the fixed query against itself.
-    db_path = str(tmp_path / "d70.sqlite")
-    load.load_snapshot(FIXTURE_D70_ARM1, db_path)
-    load.load_snapshot(FIXTURE_D70_ARM2, db_path)
+    db_path = snapshot_db(FIXTURE_D70_ARM1, FIXTURE_D70_ARM2)
     conn = sqlite3.connect(db_path)
     try:
         progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
@@ -1494,12 +1479,10 @@ def test_paas_zone_by_arm_counts_each_arms_own_observation_not_the_dedup_winner(
         conn.close()
 
 
-def test_paas_zone_heading_over_http_credits_the_arm_that_actually_observed_it(tmp_path):
+def test_paas_zone_heading_over_http_credits_the_arm_that_actually_observed_it(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route rather
     # than calling render_body() in-process.
-    db_path = str(tmp_path / "d70_http.sqlite")
-    load.load_snapshot(FIXTURE_D70_ARM1, db_path)
-    load.load_snapshot(FIXTURE_D70_ARM2, db_path)
+    db_path = snapshot_db(FIXTURE_D70_ARM1, FIXTURE_D70_ARM2)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/funnel")
@@ -1512,7 +1495,7 @@ def test_paas_zone_heading_over_http_credits_the_arm_that_actually_observed_it(t
         srv.server_close()
 
 
-def test_paas_zone_heading_and_footer_totals_are_reconciled_over_http(tmp_path):
+def test_paas_zone_heading_and_footer_totals_are_reconciled_over_http(snapshot_db):
     # D95: on this same fixture pair the heading's per-arm figures (state
     # grain, 2 + 1 = 3) and the card's own whole-watchlist footer total
     # (dedup union, 2) disagree, both labelled "MCP-present names", with
@@ -1520,9 +1503,7 @@ def test_paas_zone_heading_and_footer_totals_are_reconciled_over_http(tmp_path):
     # named reconciliation clause all appear together - never a hardcoded
     # gap, so this fails again if a future edit reintroduces a silent
     # mismatch with a different gap size.
-    db_path = str(tmp_path / "d95_http.sqlite")
-    load.load_snapshot(FIXTURE_D70_ARM1, db_path)
-    load.load_snapshot(FIXTURE_D70_ARM2, db_path)
+    db_path = snapshot_db(FIXTURE_D70_ARM1, FIXTURE_D70_ARM2)
     conn = sqlite3.connect(db_path)
     try:
         progression = derivations.paas_zone_mcp_present_by_arm(conn).rows
@@ -1643,9 +1624,8 @@ def test_primary_path_count_literal_is_gone():
     assert not hasattr(funnel, "_PRIMARY_PATH_COUNT")
 
 
-def test_residue_caveat_reports_the_measured_distribution_not_a_constant(tmp_path):
-    db_path = str(tmp_path / "d50.sqlite")
-    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+def test_residue_caveat_reports_the_measured_distribution_not_a_constant(snapshot_db):
+    db_path = snapshot_db(FIXTURE_D50_RESIDUE)
     conn = sqlite3.connect(db_path)
     try:
         distribution = derivations.residue_path_count_distribution(conn).rows
@@ -1662,15 +1642,14 @@ def test_residue_caveat_reports_the_measured_distribution_not_a_constant(tmp_pat
         conn.close()
 
 
-def test_residue_caveat_never_hardcodes_six_paths(tmp_path):
+def test_residue_caveat_never_hardcodes_six_paths(snapshot_db):
     # A cohort whose real distribution is NOT six-dominant must never fall
     # back to the old literal - this fixture's mode is 6 but with a genuine
     # spread either side, so a hardcoded "six paths probed" phrase (with no
     # spread reported) would pass this fixture undetected were it still
     # present; assert the spread clauses are what actually carries the
     # claim, not a bare "6 paths probed" sentence.
-    db_path = str(tmp_path / "d50b.sqlite")
-    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+    db_path = snapshot_db(FIXTURE_D50_RESIDUE)
     conn = sqlite3.connect(db_path)
     try:
         body = funnel.render_body(conn)
@@ -1680,9 +1659,8 @@ def test_residue_caveat_never_hardcodes_six_paths(tmp_path):
         conn.close()
 
 
-def test_residue_path_distribution_query_is_shown_and_reproduces_via_d05(tmp_path):
-    db_path = str(tmp_path / "d50c.sqlite")
-    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+def test_residue_path_distribution_query_is_shown_and_reproduces_via_d05(snapshot_db):
+    db_path = snapshot_db(FIXTURE_D50_RESIDUE)
     conn = sqlite3.connect(db_path)
     try:
         distribution_card = derivations.residue_path_count_distribution(conn)
@@ -1758,12 +1736,11 @@ def _get(srv, path):
         conn.close()
 
 
-def test_residue_caveat_over_http_shows_the_measured_distribution(tmp_path):
+def test_residue_caveat_over_http_shows_the_measured_distribution(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route rather
     # than calling render_body() in-process - the claim this story fixes was
     # about what a reader of the actual page sees.
-    db_path = str(tmp_path / "d50_http.sqlite")
-    load.load_snapshot(FIXTURE_D50_RESIDUE, db_path)
+    db_path = snapshot_db(FIXTURE_D50_RESIDUE)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/funnel")
@@ -1778,12 +1755,10 @@ def test_residue_caveat_over_http_shows_the_measured_distribution(tmp_path):
         srv.server_close()
 
 
-def test_diff_caveat_over_http_never_asserts_byte_identity(tmp_path):
+def test_diff_caveat_over_http_never_asserts_byte_identity(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: curl the live /runs route, where
     # the byte-identity claim about s3_classify.py used to actually render.
-    db_path = str(tmp_path / "d12_http.sqlite")
-    for fixture in (FIXTURE_D12_A, FIXTURE_D12_B):
-        load.load_snapshot(fixture, db_path)
+    db_path = snapshot_db(FIXTURE_D12_A, FIXTURE_D12_B)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/runs")
@@ -1812,12 +1787,11 @@ def _evidence_tbody_first_cells(body):
     return [row[0] for row in cells if row]
 
 
-def test_evidence_tier_gloss_and_code_over_http(tmp_path):
+def test_evidence_tier_gloss_and_code_over_http(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route and
     # parse the evidence-tiers card's own cell subtree, not render_body()
     # in-process and not a bare substring anywhere on the page.
-    db_path = str(tmp_path / "d61_http.sqlite")
-    load.load_snapshot(FIXTURE_D61, db_path)
+    db_path = snapshot_db(FIXTURE_D61)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/funnel")
@@ -1853,7 +1827,7 @@ def _evidence_tbody_rows(body):
     return [re.findall(r"<td[^>]*>(.*?)</td>", row, re.DOTALL) for row in rows]
 
 
-def test_every_low_tier_evidence_row_carries_a_gloss_over_http(tmp_path):
+def test_every_low_tier_evidence_row_carries_a_gloss_over_http(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: strip <style> (emitted on every
     # route and full of incidental ".gloss"/"low" substrings), then select
     # every row whose OWN Tier cell reads "low" and assert its description
@@ -1861,8 +1835,7 @@ def test_every_low_tier_evidence_row_carries_a_gloss_over_http(tmp_path):
     # row set from the rendered Tier column - rather than naming "the
     # response-body row" - is exactly what D61 failed to do: its own
     # acceptance criterion checked one row, so only one row got fixed.
-    db_path = str(tmp_path / "d90_http.sqlite")
-    load.load_snapshot(FIXTURE_D61, db_path)
+    db_path = snapshot_db(FIXTURE_D61)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/funnel")
@@ -2118,7 +2091,7 @@ def _paas_zone_row_cells(funnel_body, zone):
     return tuple(int(g.replace(",", "")) for g in row.groups())
 
 
-def test_paas_zone_open_cell_can_diverge_from_targets_by_grain_over_http(tmp_path):
+def test_paas_zone_open_cell_can_diverge_from_targets_by_grain_over_http(snapshot_db):
     # D76 fixed the STATE mismatch (access='OPEN' vs mcp_state='MCP_OPEN'),
     # but its own fixture is every-host-single-port, so "any port OPEN" (the
     # zone card, reading `inventory_derived`) and "strongest port OPEN" (the
@@ -2128,8 +2101,7 @@ def test_paas_zone_open_cell_can_diverge_from_targets_by_grain_over_http(tmp_pat
     # fixture's one host has an OPEN port (:8443) shadowed by a same-strength
     # AUTH_GATED port at a lower number (:443, which wins the rollup's
     # tie-break), so the two counts genuinely disagree here.
-    db_path = str(tmp_path / "d96.sqlite")
-    load.load_snapshot(FIXTURE_D96_OPEN_GRAIN_MISMATCH, db_path)
+    db_path = snapshot_db(FIXTURE_D96_OPEN_GRAIN_MISMATCH)
 
     conn = sqlite3.connect(db_path)
     try:
@@ -2206,14 +2178,13 @@ def _paas_zone_table_rows(funnel_body):
     ]
 
 
-def test_paas_zone_caveat_scopes_never_looked_to_probed_zero_rows_over_http(tmp_path):
+def test_paas_zone_caveat_scopes_never_looked_to_probed_zero_rows_over_http(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route. FIXTURE_WEB
     # loaded alone (single arm) reproduces the exact real-census shape this story was
     # filed against: azurecontainerapps.io is probed, MCP-present, and 0 in the Open
     # column - looked and found none, not "never looked". Other watchlist zones in
     # this same render (e.g. cloudfront.net) are genuinely never-probed (Probed = 0).
-    db_path = str(tmp_path / "d87.sqlite")
-    load.load_snapshot(FIXTURE_WEB, db_path)
+    db_path = snapshot_db(FIXTURE_WEB)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/funnel")
@@ -2277,11 +2248,10 @@ def test_paas_zone_seed_probe_note_states_the_zero_skipped_figure_as_queried(con
     assert "every seeded target was probed (0 seeded-but-unprobed)" in section
 
 
-def test_paas_zone_seed_probe_note_changes_when_a_seeded_target_is_unprobed(tmp_path):
+def test_paas_zone_seed_probe_note_changes_when_a_seeded_target_is_unprobed(snapshot_db):
     # AC3: build a fixture with a seeded-but-unprobed target and confirm the
     # figure goes non-zero AND the identity sentence stops claiming equality.
-    path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_RV07_UNPROBED, path)
+    path = snapshot_db(FIXTURE_RV07_UNPROBED)
     c = sqlite3.connect(path)
     try:
         assert derivations.unprobed_seed_count(c) == 1
@@ -2293,12 +2263,10 @@ def test_paas_zone_seed_probe_note_changes_when_a_seeded_target_is_unprobed(tmp_
         c.close()
 
 
-def test_paas_zone_seed_probe_note_explains_the_seed_rows_vs_distinct_targets_gap(tmp_path):
+def test_paas_zone_seed_probe_note_explains_the_seed_rows_vs_distinct_targets_gap(snapshot_db):
     # AC4: a reader comparing the raw seed file's row count to this table
     # must be told a target seeded twice is not two targets that vanished.
-    path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_D12_A, path)
-    load.load_snapshot(FIXTURE_D12_B, path)
+    path = snapshot_db(FIXTURE_D12_A, FIXTURE_D12_B)
     c = sqlite3.connect(path)
     try:
         seed_rows = derivations.seed_row_count(c)
@@ -2334,13 +2302,11 @@ FIXTURE_D40_A = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt")
 FIXTURE_D40_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt_2")
 
 
-def test_paas_zone_seed_probe_note_names_the_inverse_gap_on_a_seedless_fixture(tmp_path):
+def test_paas_zone_seed_probe_note_names_the_inverse_gap_on_a_seedless_fixture(snapshot_db):
     # AC6, the positive case: D40's own fixture pair has 19-shaped seedless
     # rows (2 distinct here) - the note must name that figure, never imply
     # every probed target traces back to a seed record.
-    path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_D40_A, path)
-    load.load_snapshot(FIXTURE_D40_B, path)
+    path = snapshot_db(FIXTURE_D40_A, FIXTURE_D40_B)
     c = sqlite3.connect(path)
     try:
         seedless = derivations.seedless_state_reconciliation(c)["distinct_count"]
@@ -2402,7 +2368,7 @@ host_agg AS (
         conn.close()
 
 
-def test_dark_disagreement_caveat_impossible_count_is_a_true_subset_over_http(tmp_path):
+def test_dark_disagreement_caveat_impossible_count_is_a_true_subset_over_http(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: curl the live /funnel route, pull the
     # two numbers the caveat prints ("disagree on N hostnames, and of those, M
     # are impossible"), and check M<=N is backed by an ACTUAL SET CONTAINMENT
@@ -2410,8 +2376,7 @@ def test_dark_disagreement_caveat_impossible_count_is_a_true_subset_over_http(tm
     # shadowed-impossible.example is impossible on its :443 row alone but
     # agrees at the host grain via its :8443 row - it must not inflate M past
     # what N's own host set actually contains.
-    db_path = str(tmp_path / "d98_http.sqlite")
-    load.load_snapshot(FIXTURE_D98, db_path)
+    db_path = snapshot_db(FIXTURE_D98)
 
     disagreeing, impossible = _dark_caveat_host_sets_over_http(db_path)
     # AC precondition: the fixture must express the exact gap D98 fixes -
@@ -2457,15 +2422,14 @@ def test_dark_disagreement_caveat_impossible_count_is_a_true_subset_over_http(tm
 # --- the predicate satisfies, not just the ones whose host also survives  --
 # --- the hostnames containment filter -------------------------------------
 
-def test_impossible_row_probe_targets_cell_is_a_different_derivation_over_http(tmp_path):
+def test_impossible_row_probe_targets_cell_is_a_different_derivation_over_http(snapshot_db):
     # shadowed-impossible.example:443 satisfies the impossible predicate on
     # its own row but its host AGREES at the host grain (its :8443 port is
     # dark under both fields) - so it must count toward probe_targets (every
     # record satisfying the predicate) while staying OUT of hostnames (the
     # contained, host-grain count D98 fixed). Re-derived two DIFFERENT ways
     # against the live db so one number cannot vacuously satisfy both cells.
-    db_path = str(tmp_path / "d114_http.sqlite")
-    load.load_snapshot(FIXTURE_D98, db_path)
+    db_path = snapshot_db(FIXTURE_D98)
 
     conn = sqlite3.connect(db_path)
     try:
@@ -2521,9 +2485,8 @@ def test_impossible_row_probe_targets_cell_is_a_different_derivation_over_http(t
 
 # --- RV19: per-source PaaS-zone breakdown - arm is a run, not a source -----
 
-def _load_rv19_paas_sources(tmp_path):
-    db_path = str(tmp_path / "rv19.sqlite")
-    load.load_snapshot(FIXTURE_RV19_PAAS_SOURCES, db_path)
+def _load_rv19_paas_sources(snapshot_db):
+    db_path = snapshot_db(FIXTURE_RV19_PAAS_SOURCES)
     conn = sqlite3.connect(db_path)
     inventory.ensure_views(conn)
     derive.ensure_view(conn)
@@ -2531,11 +2494,11 @@ def _load_rv19_paas_sources(tmp_path):
     return conn, db_path
 
 
-def test_paas_zone_by_source_family_counts_a_two_source_host_under_both(tmp_path):
+def test_paas_zone_by_source_family_counts_a_two_source_host_under_both(snapshot_db):
     # RV19 acceptance 1: rv19b.workers.dev carries two sources (shodan,
     # censys) in the fixture's own seed - the per-source pivot must count
     # it under BOTH columns, not split it or drop one.
-    conn, _db_path = _load_rv19_paas_sources(tmp_path)
+    conn, _db_path = _load_rv19_paas_sources(snapshot_db)
     try:
         families = derivations.paas_zone_source_families(conn)
         card = derivations.paas_zone_by_source_family(conn, families=families)
@@ -2549,11 +2512,11 @@ def test_paas_zone_by_source_family_counts_a_two_source_host_under_both(tmp_path
         conn.close()
 
 
-def test_paas_zone_by_source_family_gets_a_column_for_an_unseen_family_with_no_code_change(tmp_path):
+def test_paas_zone_by_source_family_gets_a_column_for_an_unseen_family_with_no_code_change(snapshot_db):
     # RV19 acceptance 3: `crtsh` names no family anywhere in the source code
     # - it only exists in this fixture's seed - and still gets its own
     # column, because `paas_zone_source_families` queries the data.
-    conn, _db_path = _load_rv19_paas_sources(tmp_path)
+    conn, _db_path = _load_rv19_paas_sources(snapshot_db)
     try:
         families = derivations.paas_zone_source_families(conn)
         assert "crtsh" in families
@@ -2575,11 +2538,11 @@ def test_paas_zone_by_source_family_omits_a_column_for_a_family_absent_from_the_
     assert "crtsh" not in card.columns
 
 
-def test_paas_zone_by_source_panel_states_the_overlap_and_never_sums_source_columns_to_100(tmp_path):
+def test_paas_zone_by_source_panel_states_the_overlap_and_never_sums_source_columns_to_100(snapshot_db):
     # RV19 acceptance 2: VERIFY AGAINST THE RENDERED BYTES - curl the live
     # /funnel route and check the per-source card's own text, not just the
     # underlying query result.
-    _conn, db_path = _load_rv19_paas_sources(tmp_path)
+    _conn, db_path = _load_rv19_paas_sources(snapshot_db)
     _conn.close()
     srv = _running_server(db_path)
     try:
@@ -2609,11 +2572,11 @@ def test_paas_zone_arm_and_source_views_are_distinctly_labelled(conn):
     assert "which source vouched for it" in source_section
 
 
-def test_paas_zone_by_source_card_sql_reproduces_its_rows_via_d05(tmp_path):
+def test_paas_zone_by_source_card_sql_reproduces_its_rows_via_d05(snapshot_db):
     # Same D05 reproducibility guarantee every other funnel card carries -
     # the query in the collapsed <details> must be the exact query that
     # produced the rendered rows.
-    conn, db_path = _load_rv19_paas_sources(tmp_path)
+    conn, db_path = _load_rv19_paas_sources(snapshot_db)
     try:
         families = derivations.paas_zone_source_families(conn)
         card = derivations.paas_zone_by_source_family(conn, families=families)

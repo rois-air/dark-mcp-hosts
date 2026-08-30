@@ -16,18 +16,8 @@ FIXTURE_D40_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d40_corrupt_2"
 
 
 @pytest.fixture
-def db_path(tmp_path):
-    path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_REGISTRY, path)
-    load.load_snapshot(FIXTURE_WEB, path)
-    conn = sqlite3.connect(path)
-    try:
-        inventory.ensure_views(conn)
-        derive.ensure_view(conn)
-        conn.commit()
-    finally:
-        conn.close()
-    return path
+def db_path(snapshot_db):
+    return snapshot_db(FIXTURE_REGISTRY, FIXTURE_WEB)
 
 
 @pytest.fixture
@@ -267,13 +257,8 @@ FIXTURE_D48_DEDUP = os.path.join(HERE, "fixtures", "analysis_snapshot_d48_paas_d
 
 
 @pytest.fixture
-def d48_conn(tmp_path):
-    path = str(tmp_path / "d48.sqlite")
-    load.load_snapshot(FIXTURE_D48_DEDUP, path)
-    c = sqlite3.connect(path)
-    inventory.ensure_views(c)
-    derive.ensure_view(c)
-    c.commit()
+def d48_conn(snapshot_db):
+    c = sqlite3.connect(snapshot_db(FIXTURE_D48_DEDUP))
     yield c
     c.close()
 
@@ -352,17 +337,8 @@ def test_dark_definitions_side_by_side(conn, db_path):
 # --- dark_field_disagreement (D22) ----------------------------------------------
 
 @pytest.fixture
-def d22_db_path(tmp_path):
-    path = str(tmp_path / "d22.sqlite")
-    load.load_snapshot(FIXTURE_D22, path)
-    conn = sqlite3.connect(path)
-    try:
-        inventory.ensure_views(conn)
-        derive.ensure_view(conn)
-        conn.commit()
-    finally:
-        conn.close()
-    return path
+def d22_db_path(snapshot_db):
+    return snapshot_db(FIXTURE_D22)
 
 
 @pytest.fixture
@@ -407,17 +383,8 @@ FIXTURE_D98 = os.path.join(HERE, "fixtures", "analysis_snapshot_d98_impossible_n
 
 
 @pytest.fixture
-def d98_db_path(tmp_path):
-    path = str(tmp_path / "d98.sqlite")
-    load.load_snapshot(FIXTURE_D98, path)
-    conn = sqlite3.connect(path)
-    try:
-        inventory.ensure_views(conn)
-        derive.ensure_view(conn)
-        conn.commit()
-    finally:
-        conn.close()
-    return path
+def d98_db_path(snapshot_db):
+    return snapshot_db(FIXTURE_D98)
 
 
 @pytest.fixture
@@ -555,10 +522,8 @@ FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
 
 
 @pytest.fixture
-def d47_db_path(tmp_path):
-    path = str(tmp_path / "d47.sqlite")
-    load.load_snapshot(FIXTURE_D47, path)
-    return path
+def d47_db_path(snapshot_db):
+    return snapshot_db(FIXTURE_D47)
 
 
 @pytest.fixture
@@ -726,11 +691,8 @@ def test_drill_state_distribution_carries_a_meaning_column_matching_state_gloss(
 # --- seedless_state_reconciliation (D40) --------------------------------------
 
 @pytest.fixture
-def d40_db_path(tmp_path):
-    path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_D40_A, path)
-    load.load_snapshot(FIXTURE_D40_B, path)
-    return path
+def d40_db_path(snapshot_db):
+    return snapshot_db(FIXTURE_D40_A, FIXTURE_D40_B)
 
 
 @pytest.fixture
@@ -836,10 +798,8 @@ FIXTURE_RV22 = os.path.join(HERE, "fixtures", "analysis_snapshot_rv22_scanner_la
 
 
 @pytest.fixture
-def rv22_conn(tmp_path):
-    path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_RV22, path)
-    c = sqlite3.connect(path)
+def rv22_conn(snapshot_db):
+    c = sqlite3.connect(snapshot_db(FIXTURE_RV22))
     yield c
     c.close()
 

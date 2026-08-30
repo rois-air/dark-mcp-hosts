@@ -93,8 +93,8 @@ def _fake_llm(replies):
     return fn, calls
 
 
-def test_index_returns_200_against_fixture_db(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_index_returns_200_against_fixture_db(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         status, _ = _get(srv, "/")
@@ -104,8 +104,8 @@ def test_index_returns_200_against_fixture_db(tmp_path):
         srv.server_close()
 
 
-def test_bind_address_is_127_0_0_1_only(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_bind_address_is_127_0_0_1_only(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = server.make_server(port=0, db_path=db_path)
     try:
         assert srv.server_address[0] == "127.0.0.1"
@@ -145,7 +145,7 @@ def test_missing_database_prints_loader_instruction_and_exits_nonzero(capsys, tm
     assert "python -m analysis load" in capsys.readouterr().err
 
 
-def test_stale_materialisation_prints_rebuild_instruction_and_exits_nonzero(capsys, tmp_path):
+def test_stale_materialisation_prints_rebuild_instruction_and_exits_nonzero(capsys, snapshot_db):
     """D18 acceptance: 'if the materialised table is missing (a DB loaded by
     an older build), the server says so and names the command to rebuild -
     it does not fall back to the slow path and hang.' Simulate an
@@ -154,7 +154,7 @@ def test_stale_materialisation_prints_rebuild_instruction_and_exits_nonzero(caps
     look like once its own view-shaped `inventory` is torn down)."""
     from analysis import __main__ as cli
 
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     conn = sqlite3.connect(db_path)
     try:
         conn.execute("DROP TABLE inventory")
@@ -170,8 +170,8 @@ def test_stale_materialisation_prints_rebuild_instruction_and_exits_nonzero(caps
     assert db_path in err
 
 
-def test_make_server_raises_stale_materialisation_error_not_a_hang(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_make_server_raises_stale_materialisation_error_not_a_hang(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     conn = sqlite3.connect(db_path)
     try:
         conn.execute("DROP TABLE inventory")
@@ -183,8 +183,8 @@ def test_make_server_raises_stale_materialisation_error_not_a_hang(tmp_path):
         server.make_server(port=0, db_path=db_path)
 
 
-def test_banner_lists_exactly_the_snapshots_present_in_the_db(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+def test_banner_lists_exactly_the_snapshots_present_in_the_db(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR, FIXTURE_DIR_2)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/")
@@ -258,8 +258,8 @@ def test_checksum_status_reports_not_verifiable_snapshot_by_name(tmp_path):
         srv.server_close()
 
 
-def test_rendered_html_has_no_external_http_reference(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_rendered_html_has_no_external_http_reference(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         for path in ("/", "/funnel", "/targets", "/runs", "/drill"):
@@ -271,8 +271,8 @@ def test_rendered_html_has_no_external_http_reference(tmp_path):
         srv.server_close()
 
 
-def test_four_named_routes_return_200_and_drill_renders_the_chat(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_four_named_routes_return_200_and_drill_renders_the_chat(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         for path in ("/funnel", "/targets", "/runs", "/drill"):
@@ -286,8 +286,8 @@ def test_four_named_routes_return_200_and_drill_renders_the_chat(tmp_path):
         srv.server_close()
 
 
-def test_drill_route_pre_seeds_the_chat_from_a_followup_link(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_drill_route_pre_seeds_the_chat_from_a_followup_link(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         question = "Why are PaaS tenants so common here?"
@@ -301,8 +301,8 @@ def test_drill_route_pre_seeds_the_chat_from_a_followup_link(tmp_path):
         srv.server_close()
 
 
-def test_drill_route_with_no_followup_params_renders_plain_chat_form(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_drill_route_with_no_followup_params_renders_plain_chat_form(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/drill")
@@ -313,8 +313,8 @@ def test_drill_route_with_no_followup_params_renders_plain_chat_form(tmp_path):
         srv.server_close()
 
 
-def test_unknown_route_is_404(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_unknown_route_is_404(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         status, _ = _get(srv, "/nope")
@@ -324,11 +324,11 @@ def test_unknown_route_is_404(tmp_path):
         srv.server_close()
 
 
-def test_head_on_index_returns_200_with_no_body_and_a_matching_content_length(tmp_path):
+def test_head_on_index_returns_200_with_no_body_and_a_matching_content_length(snapshot_db):
     # D57: with no do_HEAD, http.server's own dispatch falls through to a
     # bare 501 "Unsupported method" - HEAD is mandatory for an HTTP/1.1
     # server (RFC 7231 SS4.3.2).
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         conn = http.client.HTTPConnection(*srv.server_address)
@@ -348,8 +348,8 @@ def test_head_on_index_returns_200_with_no_body_and_a_matching_content_length(tm
         srv.server_close()
 
 
-def test_head_on_unknown_route_returns_404(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_head_on_unknown_route_returns_404(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         conn = http.client.HTTPConnection(*srv.server_address)
@@ -393,7 +393,7 @@ def _raw_head(srv, path):
     return status, headers, body_bytes
 
 
-def test_head_matches_get_across_every_route_including_the_500_path(tmp_path, monkeypatch):
+def test_head_matches_get_across_every_route_including_the_500_path(snapshot_db, monkeypatch):
     # D80: do_HEAD's exception branch used to call _send_error() with its
     # default write_body=True, so a HEAD that hit a render exception got
     # the equivalent GET's headers (correct - same status, same
@@ -401,7 +401,7 @@ def test_head_matches_get_across_every_route_including_the_500_path(tmp_path, mo
     # forbids a body on any HEAD response). Covers all four tabs plus the
     # unknown-path 404, first on the happy path, then with each tab's own
     # render function forced to raise.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
 
     def _assert_head_matches_get(path):
@@ -436,13 +436,13 @@ def test_head_matches_get_across_every_route_including_the_500_path(tmp_path, mo
         srv.server_close()
 
 
-def test_post_to_a_get_only_route_is_405_with_allow_header(tmp_path):
+def test_post_to_a_get_only_route_is_405_with_allow_header(snapshot_db):
     # D57: this used to be a bare 404 - the route exists (GET works fine on
     # it), only POST doesn't, which is what 405 + Allow (RFC 7231 SS6.5.5)
     # names. D110: the route also serves HEAD (D80), so a literal "GET"
     # Allow header denies a method the route actually supports - it must
     # list every method the route really serves.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         status, _ = _post(srv, "/funnel", {"q": "anything"})
@@ -461,8 +461,8 @@ def test_post_to_a_get_only_route_is_405_with_allow_header(tmp_path):
         srv.server_close()
 
 
-def test_post_to_an_unknown_route_is_still_404_not_405(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_post_to_an_unknown_route_is_still_404_not_405(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         status, _ = _post(srv, "/nope", {"q": "anything"})
@@ -476,8 +476,8 @@ def test_post_to_an_unknown_route_is_still_404_not_405(tmp_path):
 # never drop the connection (HTTP 000, no body). do_GET/do_POST wrap every
 # render path in try/except and answer with a named 500 page instead.
 
-def test_an_injected_render_exception_returns_500_naming_the_failure(tmp_path, monkeypatch):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_an_injected_render_exception_returns_500_naming_the_failure(snapshot_db, monkeypatch):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         def _boom(*args, **kwargs):
@@ -493,8 +493,8 @@ def test_an_injected_render_exception_returns_500_naming_the_failure(tmp_path, m
         srv.server_close()
 
 
-def test_an_injected_post_render_exception_returns_500_not_a_dropped_connection(tmp_path, monkeypatch):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_an_injected_post_render_exception_returns_500_not_a_dropped_connection(snapshot_db, monkeypatch):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         def _boom(*args, **kwargs):
@@ -509,8 +509,8 @@ def test_an_injected_post_render_exception_returns_500_not_a_dropped_connection(
         srv.server_close()
 
 
-def test_malformed_targets_query_string_returns_200_not_a_dropped_connection(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_malformed_targets_query_string_returns_200_not_a_dropped_connection(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         for query in ("page=abc", "page=-1", "page=999999", "mcp_confidence=not-a-real-tier"):
@@ -532,8 +532,8 @@ _D75_KEYS = sorted(targets.FILTER_KEYS) + ["page", "page_size"]
 
 
 @pytest.mark.parametrize("key", _D75_KEYS)
-def test_a_percent_in_any_targets_filter_value_renders_200_with_the_value_intact(tmp_path, key):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_a_percent_in_any_targets_filter_value_renders_200_with_the_value_intact(snapshot_db, key):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, f"/targets?{key}=a%25b")
@@ -549,12 +549,12 @@ def test_a_percent_in_any_targets_filter_value_renders_200_with_the_value_intact
         srv.server_close()
 
 
-def test_targets_guard_still_rejects_a_reintroduced_bare_percentage_in_card_text(tmp_path, monkeypatch):
+def test_targets_guard_still_rejects_a_reintroduced_bare_percentage_in_card_text(snapshot_db, monkeypatch):
     # D75's fix scopes the guard to `form_html + caveats_html` so a visitor's
     # echoed value can't trip it - this pins that the guard still catches a
     # genuine bug in that developer-authored text, so the fix is a scoping
     # change, not a disabling of the check.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     conn = sqlite3.connect(db_path)
     monkeypatch.setattr(targets, "_checked_at_caveat", lambda conn: "a bare 50% caveat, never vetted")
     with pytest.raises(targets.cards.BarePercentageError):
@@ -588,11 +588,11 @@ def _status_of(response_bytes):
     return int(response_bytes.split(b"\r\n", 1)[0].split(b" ")[1])
 
 
-def test_page_overflow_boundary_around_2_pow_63_renders_200(tmp_path):
+def test_page_overflow_boundary_around_2_pow_63_renders_200(snapshot_db):
     # D54 already clamps _parse_page to MAX_SAFE_PAGE, well below the point
     # where (page - 1) * page_size could leave 64-bit signed range - this
     # pins the exact boundary D58 measured a 500 at before that clamp landed.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         for page in (
@@ -610,8 +610,8 @@ def test_page_overflow_boundary_around_2_pow_63_renders_200(tmp_path):
         srv.server_close()
 
 
-def test_malformed_content_length_returns_400_not_500(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_malformed_content_length_returns_400_not_500(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         for bad_length in ("abc", "-5", "1e2", "0x10", "5, 5"):
@@ -629,8 +629,8 @@ def test_malformed_content_length_returns_400_not_500(tmp_path):
         srv.server_close()
 
 
-def test_non_utf8_post_body_returns_400_not_500(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_non_utf8_post_body_returns_400_not_500(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         body = b"q=" + bytes([0xFF, 0xFE])
@@ -648,12 +648,12 @@ def test_non_utf8_post_body_returns_400_not_500(tmp_path):
         srv.server_close()
 
 
-def test_half_open_post_is_closed_by_timeout_not_left_pinning_a_thread(tmp_path, monkeypatch):
+def test_half_open_post_is_closed_by_timeout_not_left_pinning_a_thread(snapshot_db, monkeypatch):
     # D58: Handler.timeout was never set, so a POST that declares more bytes
     # than it sends never gets a response and pins a thread until the client
     # closes. Shrink the timeout so the test doesn't wait 30s for it to fire.
     monkeypatch.setattr(server.Handler, "timeout", 0.5)
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         before = threading.active_count()
@@ -685,10 +685,10 @@ def test_half_open_post_is_closed_by_timeout_not_left_pinning_a_thread(tmp_path,
         srv.server_close()
 
 
-def test_backstop_500_still_fires_after_d58s_input_guards(tmp_path, monkeypatch):
+def test_backstop_500_still_fires_after_d58s_input_guards(snapshot_db, monkeypatch):
     # D29's named-500 backstop must stay intact for genuine render failures -
     # D58's new guards sit in front of it, not instead of it.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         def _boom(*args, **kwargs):
@@ -703,7 +703,7 @@ def test_backstop_500_still_fires_after_d58s_input_guards(tmp_path, monkeypatch)
         srv.server_close()
 
 
-def test_targets_and_drill_respond_consistently_to_a_bogus_snapshot(tmp_path):
+def test_targets_and_drill_respond_consistently_to_a_bogus_snapshot(snapshot_db):
     # D54: `/targets?snapshot=nope` used to silently empty the table (the
     # value was applied as a WHERE clause nothing matches) while
     # `/drill?snapshot=nope` correctly said "showing the latest" - the exact
@@ -711,7 +711,7 @@ def test_targets_and_drill_respond_consistently_to_a_bogus_snapshot(tmp_path):
     # route may now apply an unrecognised snapshot silently: /targets drops
     # the filter (all snapshots), /drill falls back to the latest run - both
     # explain the substitution in a rendered note.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         t_status, t_body = _get(srv, "/targets?snapshot=nope")
@@ -726,7 +726,7 @@ def test_targets_and_drill_respond_consistently_to_a_bogus_snapshot(tmp_path):
         srv.server_close()
 
 
-def test_targets_caveats_state_their_scope_and_dont_contradict_the_kind_filter(tmp_path):
+def test_targets_caveats_state_their_scope_and_dont_contradict_the_kind_filter(snapshot_db):
     # D56, verified over live HTTP: the Checked and IP-keyed/empty-date
     # caveats are computed over the whole census regardless of the active
     # filter, so under any filter they must say so rather than let a reader
@@ -735,7 +735,7 @@ def test_targets_caveats_state_their_scope_and_dont_contradict_the_kind_filter(t
     # below" must flip once a Kind=name filter has actually removed them
     # from that view.
     FIXTURE_D09 = os.path.join(HERE, "fixtures", "analysis_snapshot_d09")
-    db_path = _db_with(tmp_path, FIXTURE_D09)
+    db_path = snapshot_db(FIXTURE_D09)
     srv = _running_server(db_path)
     try:
         for query in ("", "host=multi", "mcp_confidence=CONFIRMED"):
@@ -754,14 +754,14 @@ def test_targets_caveats_state_their_scope_and_dont_contradict_the_kind_filter(t
         srv.server_close()
 
 
-def test_checked_caveat_number_word_matches_the_bucket_count_over_http(tmp_path):
+def test_checked_caveat_number_word_matches_the_bucket_count_over_http(snapshot_db):
     # D73: the caveat's opening sentence used to hardcode "three different
     # reasons" no matter how many of the four Takeover-column buckets it
     # then went on to enumerate. FIXTURE_DIR here has exactly two non-zero
     # buckets (not_dark, unstamped) at host-row grain - if the word were
     # still hardcoded this would render "three" and list only two, which is
     # exactly today's-bytes defect the story names.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/targets")
@@ -776,12 +776,11 @@ def test_checked_caveat_number_word_matches_the_bucket_count_over_http(tmp_path)
         srv.server_close()
 
 
-def test_checked_caveat_number_word_rises_to_three_with_a_third_bucket_over_http(tmp_path):
+def test_checked_caveat_number_word_rises_to_three_with_a_third_bucket_over_http(snapshot_db):
     # Same route, a combined census with three non-zero buckets (not_dark,
     # never_checked, ip_na) - proves the word tracks the DB rather than
     # being pinned to whichever fixture the D73 fix was eyeballed against.
-    db_path = _db_with(
-        tmp_path,
+    db_path = snapshot_db(
         os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry"),
         os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"),
         os.path.join(HERE, "fixtures", "analysis_snapshot_d09"),
@@ -797,14 +796,14 @@ def test_checked_caveat_number_word_rises_to_three_with_a_third_bucket_over_http
         srv.server_close()
 
 
-def test_last_seen_source_options_partition_the_full_inventory_over_http(tmp_path):
+def test_last_seen_source_options_partition_the_full_inventory_over_http(snapshot_db):
     # D81: PROBE + SEED alone left the real census's 1,097 NULL-source rows
     # with no way to select them - ABSENT closes that (D57's fix, already in
     # analysis/targets.py). What was still missing is this check: parse the
     # axis's own rendered <option> values, never a hardcoded list, so a
     # future source added to the data without a matching option shows up as
     # a sum short of the unfiltered total rather than passing unnoticed.
-    db_path = _db_with(tmp_path, os.path.join(HERE, "fixtures", "analysis_snapshot_d09"))
+    db_path = snapshot_db(os.path.join(HERE, "fixtures", "analysis_snapshot_d09"))
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/targets")
@@ -830,7 +829,7 @@ def test_last_seen_source_options_partition_the_full_inventory_over_http(tmp_pat
         srv.server_close()
 
 
-def test_dark_reachability_caveat_names_a_filter_that_actually_narrows_over_http(tmp_path):
+def test_dark_reachability_caveat_names_a_filter_that_actually_narrows_over_http(snapshot_db):
     # D92: the caveat used to end "expand the row to see the dark port's own
     # resolution_status directly" - an instruction that presupposes the
     # reader already knows which of the 41,584 rows to expand, with no axis
@@ -839,7 +838,7 @@ def test_dark_reachability_caveat_names_a_filter_that_actually_narrows_over_http
     # host-grain rollup shows it live via :443, exactly the row this
     # caveat's hand-off must be able to select on its own.
     FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
-    db_path = _db_with(tmp_path, FIXTURE_D47)
+    db_path = snapshot_db(FIXTURE_D47)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/targets")
@@ -890,8 +889,8 @@ def test_do_get_and_do_post_wrap_their_entire_body_in_a_try_except():
         assert method.body[0].handlers, f"{name}'s try has no except clause"
 
 
-def test_refuses_to_start_on_a_port_already_in_use(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_refuses_to_start_on_a_port_already_in_use(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     occupied = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     occupied.bind(("127.0.0.1", 0))
     occupied.listen(1)
@@ -903,7 +902,7 @@ def test_refuses_to_start_on_a_port_already_in_use(tmp_path):
         occupied.close()
 
 
-def test_restarting_on_a_lingering_port_names_cause_and_remedy(capsys, tmp_path):
+def test_restarting_on_a_lingering_port_names_cause_and_remedy(capsys, snapshot_db):
     # D115: `ss -ltn` shows nothing listening, yet a restart on the same
     # port fails - because allow_reuse_address is deliberately False (D07)
     # and the old socket is still draining TIME_WAIT. The operator's own
@@ -911,7 +910,7 @@ def test_restarting_on_a_lingering_port_names_cause_and_remedy(capsys, tmp_path)
     # message; the port and the wording are both read from this run.
     from analysis import __main__ as cli
 
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     occupied = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     occupied.bind(("127.0.0.1", 0))
     occupied.listen(1)
@@ -931,13 +930,13 @@ def test_restarting_on_a_lingering_port_names_cause_and_remedy(capsys, tmp_path)
     assert "--port" in err
 
 
-def test_a_different_bind_oserror_still_gets_todays_plain_wording(tmp_path, capsys, monkeypatch):
+def test_a_different_bind_oserror_still_gets_todays_plain_wording(snapshot_db, capsys, monkeypatch):
     # The fix must not be a blanket rewrite of the OSError handler: any
     # cause other than EADDRINUSE (e.g. permission denied on a low port)
     # keeps exactly today's one-line message.
     from analysis import __main__ as cli
 
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
 
     def _raise_eacces(*args, **kwargs):
         raise PermissionError(errno.EACCES, "Permission denied")
@@ -1009,8 +1008,8 @@ def _token_names(css_text):
     return set(re.findall(r"--([a-zA-Z0-9_-]+)\s*:", css_text))
 
 
-def test_style_block_defines_every_component_selector(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_style_block_defines_every_component_selector(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         for path in ("/", "/funnel", "/targets", "/runs", "/drill"):
@@ -1127,8 +1126,8 @@ def test_every_style_class_is_emitted_by_some_route_or_explicitly_exempt(tmp_pat
 # checked on the RENDERED bytes of every route that has one - not just the
 # /targets "Ports" header D42's own worked example names.
 
-def test_th_class_n_on_every_numeric_column_header_across_all_routes(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+def test_th_class_n_on_every_numeric_column_header_across_all_routes(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR, FIXTURE_DIR_2)
     srv = _running_server(db_path)
     try:
         _, index_body = _get(srv, "/")
@@ -1161,8 +1160,8 @@ def test_th_class_n_on_every_numeric_column_header_across_all_routes(tmp_path):
 # that were never built. Verified against the RENDERED bytes (curl of the
 # live route), never a function return value - D01-D19's own defect.
 
-def test_index_shows_what_this_census_found_with_both_narrative_cards(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_index_shows_what_this_census_found_with_both_narrative_cards(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/")
@@ -1179,14 +1178,14 @@ def test_index_shows_what_this_census_found_with_both_narrative_cards(tmp_path):
         srv.server_close()
 
 
-def test_every_route_shows_at_least_one_followup_link(tmp_path):
+def test_every_route_shows_at_least_one_followup_link(snapshot_db):
     # D43: `body.count("followups")` is unconditionally > 0 on every route -
     # `_STYLE` emits the literal word five times (`.followups{`, `.followups
     # .lbl{`, ...) whether or not a single followup link is rendered. Count
     # the actual div class and a real drill href instead - either is absent
     # from `_STYLE` (a CSS rule is never `class="followups"` verbatim, and
     # `_STYLE` contains no `href="/drill?` at all).
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, home = _get(srv, "/")
@@ -1200,12 +1199,12 @@ def test_every_route_shows_at_least_one_followup_link(tmp_path):
         srv.server_close()
 
 
-def test_funnel_route_with_a_fixture_watch_dir_renders_the_coverage_line_on_bytes(tmp_path):
+def test_funnel_route_with_a_fixture_watch_dir_renders_the_coverage_line_on_bytes(snapshot_db):
     # D43 AC5: every existing watch-related assertion calls funnel.render_body
     # directly; none of them fetch a route over real HTTP with a fixture
     # watch_dir wired into the running server the way `--watch-dir` actually
     # is in production (analysis/__main__.py -> server.make_server).
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     watch_dir = os.path.join(HERE, "fixtures", "watch")
     srv = _running_server(db_path, watch_dir=watch_dir)
     try:
@@ -1219,8 +1218,8 @@ def test_funnel_route_with_a_fixture_watch_dir_renders_the_coverage_line_on_byte
         srv.server_close()
 
 
-def test_no_colour_token_is_declared_only_inside_a_media_or_theme_block(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_no_colour_token_is_declared_only_inside_a_media_or_theme_block(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/")
@@ -1278,8 +1277,8 @@ def _contrast_ratio(hex_a, hex_b):
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def test_global_anchor_rule_colours_every_link_in_both_themes(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_global_anchor_rule_colours_every_link_in_both_themes(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/")
@@ -1296,8 +1295,8 @@ def test_global_anchor_rule_colours_every_link_in_both_themes(tmp_path):
         srv.server_close()
 
 
-def test_link_contrast_clears_wcag_aa_in_both_themes(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_link_contrast_clears_wcag_aa_in_both_themes(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/")
@@ -1325,8 +1324,8 @@ def test_link_contrast_clears_wcag_aa_in_both_themes(tmp_path):
         srv.server_close()
 
 
-def test_base_font_is_16px_and_prose_keeps_its_ch_measure(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_base_font_is_16px_and_prose_keeps_its_ch_measure(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/")
@@ -1354,8 +1353,8 @@ def _sql_and_narration_replies(sql, narration, not_checked=None):
     return _fake_llm([sql_reply, narr_reply])
 
 
-def test_post_to_drill_renders_sql_rows_and_narration_into_chat_log(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_post_to_drill_renders_sql_rows_and_narration_into_chat_log(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     run_fn, calls = _sql_and_narration_replies(
         "SELECT target_id FROM state ORDER BY target_id LIMIT 2", "Two targets, as asked.",
     )
@@ -1374,8 +1373,8 @@ def test_post_to_drill_renders_sql_rows_and_narration_into_chat_log(tmp_path):
         srv.server_close()
 
 
-def test_post_to_drill_form_has_method_post(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_post_to_drill_form_has_method_post(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/drill")
@@ -1386,8 +1385,8 @@ def test_post_to_drill_form_has_method_post(tmp_path):
         srv.server_close()
 
 
-def test_head_note_and_body_wrapper_match_the_mockups_chat_shape(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_head_note_and_body_wrapper_match_the_mockups_chat_shape(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/drill")
@@ -1403,8 +1402,8 @@ def test_head_note_and_body_wrapper_match_the_mockups_chat_shape(tmp_path):
         srv.server_close()
 
 
-def test_a_1000_row_result_over_http_does_not_hang_or_500_and_reports_the_cap(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_a_1000_row_result_over_http_does_not_hang_or_500_and_reports_the_cap(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     big_query = (
         "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM cnt WHERE x<1000) "
         "SELECT x FROM cnt"
@@ -1421,8 +1420,8 @@ def test_a_1000_row_result_over_http_does_not_hang_or_500_and_reports_the_cap(tm
         srv.server_close()
 
 
-def test_missing_claude_binary_over_http_renders_a_named_failure_not_a_500(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_missing_claude_binary_over_http_renders_a_named_failure_not_a_500(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
 
     def fn(argv, **kwargs):
         raise FileNotFoundError("claude: command not found")
@@ -1437,8 +1436,8 @@ def test_missing_claude_binary_over_http_renders_a_named_failure_not_a_500(tmp_p
         srv.server_close()
 
 
-def test_unparseable_reply_over_http_does_not_promote_prose_to_narration(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+def test_unparseable_reply_over_http_does_not_promote_prose_to_narration(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR)
     run_fn, _calls = _fake_llm([_envelope("I refuse to answer that.")])
     srv = _running_server(db_path, run_fn=run_fn)
     try:
@@ -1452,8 +1451,8 @@ def test_unparseable_reply_over_http_does_not_promote_prose_to_narration(tmp_pat
         srv.server_close()
 
 
-def test_following_a_followup_link_and_posting_keeps_sql_context_and_snapshot(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+def test_following_a_followup_link_and_posting_keeps_sql_context_and_snapshot(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR, FIXTURE_DIR_2)
     run_fn, _calls = _sql_and_narration_replies("SELECT 1", "ok")
     srv = _running_server(db_path, run_fn=run_fn)
     try:
@@ -1491,10 +1490,10 @@ def test_following_a_followup_link_and_posting_keeps_sql_context_and_snapshot(tm
 # wall clock - the census is frozen, so `now` must always be resolved from
 # the data itself and passed through explicitly at the production call site.
 
-def test_targets_route_passes_an_explicit_non_none_census_relative_now(tmp_path, monkeypatch):
+def test_targets_route_passes_an_explicit_non_none_census_relative_now(snapshot_db, monkeypatch):
     from analysis import targets as targets_module
 
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         captured = {}
@@ -1550,8 +1549,8 @@ def _counts(body):
     }
 
 
-def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+def test_rendered_bytes_regression_funnel_and_targets_and_drill(snapshot_db):
+    db_path = snapshot_db(FIXTURE_DIR, FIXTURE_DIR_2)
     srv = _running_server(db_path)
     try:
         status, funnel_body = _get(srv, "/funnel")
@@ -1615,8 +1614,8 @@ def test_rendered_bytes_regression_funnel_and_targets_and_drill(tmp_path):
         srv.server_close()
 
 
-def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_path):
-    db_path = _db_with(tmp_path, FIXTURE_D33_A, FIXTURE_D33_B)
+def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(snapshot_db):
+    db_path = snapshot_db(FIXTURE_D33_A, FIXTURE_D33_B)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/runs")
@@ -1661,7 +1660,7 @@ def test_rendered_bytes_regression_runs_with_retraction_and_disagreement(tmp_pat
         srv.server_close()
 
 
-def test_composition_and_runs_screens_agree_on_the_dedup_contribution_over_http(tmp_path):
+def test_composition_and_runs_screens_agree_on_the_dedup_contribution_over_http(snapshot_db):
     # D38 round 3: VERIFIED_FAIL found the previous fix's own regression test
     # vacuous - it only proved equality on fixtures with no cross-run
     # overlap, and on the real census (which does overlap) the funnel's
@@ -1675,7 +1674,7 @@ def test_composition_and_runs_screens_agree_on_the_dedup_contribution_over_http(
     # deduplicated union, which /runs now prints beside its own raw count
     # (runs.dedup_contribution reuses funnel.composition's own query rather
     # than restating it, so the two numbers are identical by construction).
-    db_path = _db_with(tmp_path, FIXTURE_RUN1, FIXTURE_RUN2)
+    db_path = snapshot_db(FIXTURE_RUN1, FIXTURE_RUN2)
     srv = _running_server(db_path)
     try:
         _, funnel_body = _get(srv, "/funnel")
@@ -1740,12 +1739,12 @@ def _tfoot_alignment(table_html):
     return headers, label_colspan
 
 
-def test_drill_tfoot_total_lands_under_targets_not_the_last_column(tmp_path):
+def test_drill_tfoot_total_lands_under_targets_not_the_last_column(snapshot_db):
     # D39: mockup.html:464 puts the drilldown's state-partition total in the
     # "Targets" column (index 1 of State/Targets/% of run), with an empty
     # trailing cell under "% of run" - not in the last column, which is what
     # the pre-fix renderer always did.
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/drill")
@@ -1758,7 +1757,7 @@ def test_drill_tfoot_total_lands_under_targets_not_the_last_column(tmp_path):
         srv.server_close()
 
 
-def test_every_partitioning_table_across_all_routes_aligns_total_under_its_header(tmp_path):
+def test_every_partitioning_table_across_all_routes_aligns_total_under_its_header(snapshot_db):
     # D39 acceptance criterion 3: check every partitioning table on every
     # route, not only /drill. This fixture pair renders a tfoot on both
     # /funnel (the evidence-tier card AND, since D48, the PaaS-zone card)
@@ -1778,7 +1777,7 @@ def test_every_partitioning_table_across_all_routes_aligns_total_under_its_heade
     # while the alignment assertion below (`total_index != len(headers) -
     # 1` at each specific site) still catches the original defect.
     _ACCEPTABLE_PARTITION_TOTAL_HEADERS = {"targets", "mcp present"}
-    db_path = _db_with(tmp_path, FIXTURE_DIR, FIXTURE_DIR_2)
+    db_path = snapshot_db(FIXTURE_DIR, FIXTURE_DIR_2)
     srv = _running_server(db_path)
     try:
         checked = 0
@@ -1796,7 +1795,7 @@ def test_every_partitioning_table_across_all_routes_aligns_total_under_its_heade
         srv.server_close()
 
 
-def test_funnel_and_runs_probe_targets_figures_name_their_grain_and_reconcile(tmp_path):
+def test_funnel_and_runs_probe_targets_figures_name_their_grain_and_reconcile(snapshot_db):
     # D40: the funnel's header prints "probe targets" over `inventory`
     # (which requires a matching seed row) while /runs' overlap card counts
     # a wider grain (every (host,port) any run actually probed, seed or
@@ -1804,7 +1803,7 @@ def test_funnel_and_runs_probe_targets_figures_name_their_grain_and_reconcile(tm
     # gap - this fixture pair makes the two figures GENUINELY differ (one
     # seed-less target repeated across two runs, one seen once), so the
     # comparison below isn't vacuous.
-    db_path = _db_with(tmp_path, FIXTURE_D40_A, FIXTURE_D40_B)
+    db_path = snapshot_db(FIXTURE_D40_A, FIXTURE_D40_B)
     srv = _running_server(db_path)
     try:
         _, funnel_body = _get(srv, "/funnel")
@@ -1836,7 +1835,7 @@ def test_funnel_and_runs_probe_targets_figures_name_their_grain_and_reconcile(tm
         srv.server_close()
 
 
-def test_seedless_caveat_names_the_upstream_defect_with_examples_not_a_redirect(tmp_path):
+def test_seedless_caveat_names_the_upstream_defect_with_examples_not_a_redirect(snapshot_db):
     # D40: this caveat used to assert "a redirect's final host/path,
     # discovered mid-probe" for EVERY seed-less row - a plausible-sounding
     # mechanism the data does not support. It must now name the actual
@@ -1845,7 +1844,7 @@ def test_seedless_caveat_names_the_upstream_defect_with_examples_not_a_redirect(
     # than folding it into the same story, and state both the per-
     # observation total (3) and the distinct (host,port) count (2) with
     # what each counts.
-    db_path = _db_with(tmp_path, FIXTURE_D40_A, FIXTURE_D40_B)
+    db_path = snapshot_db(FIXTURE_D40_A, FIXTURE_D40_B)
     srv = _running_server(db_path)
     try:
         _, body = _get(srv, "/runs")
@@ -1889,13 +1888,13 @@ def test_no_test_spawns_the_claude_binary():
     assert "subprocess" not in imported
 
 
-def test_unchanged_get_is_served_without_touching_the_database(tmp_path):
+def test_unchanged_get_is_served_without_touching_the_database(snapshot_db, tmp_path):
     """Rendering `/` costs ~5s of CPU in 26 aggregate queries over the real
     census, so a browser reload of a frozen census must not pay it twice.
     Proven by sabotage rather than by timing: once the page is cached, the
     server's connection accessor is replaced with one that raises, so a
     second identical GET can only succeed if no query ran at all."""
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path, snapshots_root=str(tmp_path))
     try:
         status, first = _get(srv, "/")
@@ -1926,11 +1925,11 @@ def test_unchanged_get_is_served_without_touching_the_database(tmp_path):
         srv.server_close()
 
 
-def test_absent_watch_dir_does_not_disable_the_page_cache(tmp_path):
+def test_absent_watch_dir_does_not_disable_the_page_cache(snapshot_db, tmp_path):
     """A configured watch dir that does not exist is an ordinary state (the
     funnel renders a reason for it), and it is the CLI default. Stamping it
     as unstampable silently turned the cache off for every real run."""
-    db_path = _db_with(tmp_path, FIXTURE_DIR)
+    db_path = snapshot_db(FIXTURE_DIR)
     srv = _running_server(db_path, watch_dir=str(tmp_path / "no-such-watch-dir"))
     try:
         assert srv.cache_key("/") is not None

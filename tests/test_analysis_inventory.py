@@ -13,12 +13,8 @@ FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 
 
 @pytest.fixture
-def conn(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_RUN1, db_path)
-    load.load_snapshot(FIXTURE_RUN2, db_path)
-    c = sqlite3.connect(db_path)
-    inventory.ensure_views(c)
+def conn(snapshot_db):
+    c = sqlite3.connect(snapshot_db(FIXTURE_RUN1, FIXTURE_RUN2))
     yield c
     c.close()
 

@@ -24,46 +24,39 @@ FIXTURE_RV09 = os.path.join(HERE, "fixtures", "analysis_snapshot_rv09_rollup")
 NOW = "2026-08-18T00:00:00+00:00"
 
 
+# ponytail: load.load_snapshot already runs inventory.ensure_views and
+# derive.ensure_view inside its own transaction, so the database these
+# fixtures are handed is fully materialised. Re-running them here rebuilt the
+# same 40 objects per test at ~1.3s a time - standalone, every DDL statement
+# autocommits and fsyncs, where the loader pays one commit. Verified
+# byte-identical rows and object set before removing.
 @pytest.fixture
-def conn(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
-    c = sqlite3.connect(db_path)
-    inventory.ensure_views(c)
-    derive.ensure_view(c)
+def conn(snapshot_db):
+    c = sqlite3.connect(snapshot_db(FIXTURE))
     yield c
     c.close()
 
 
 @pytest.fixture
-def rv09_conn(tmp_path):
-    db_path = str(tmp_path / "rv09_census.sqlite")
-    load.load_snapshot(FIXTURE_RV09, db_path)
-    c = sqlite3.connect(db_path)
-    inventory.ensure_views(c)
-    derive.ensure_view(c)
+def rv09_conn(snapshot_db):
+    c = sqlite3.connect(snapshot_db(FIXTURE_RV09))
     yield c
     c.close()
 
 
 @pytest.fixture
-def combined_db_path(tmp_path):
+def combined_db_path(snapshot_db):
     # D49: the D09 fixture alone has only one arm and no PROBABLE/DISABLED
     # band, which can't exercise all twelve (4 mcp_confidence x 4 access x 4
     # arm) filter/value pairs the story measured on the real census. This is
     # the same 4-fixture combination test_analysis_funnel.py's own `db_path`
     # fixture uses, which does have all twelve.
-    path = str(tmp_path / "d49_census.sqlite")
-    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA):
-        load.load_snapshot(fixture, path)
-    return path
+    return snapshot_db(FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA)
 
 
 @pytest.fixture
 def combined_conn(combined_db_path):
     c = sqlite3.connect(combined_db_path)
-    inventory.ensure_views(c)
-    derive.ensure_view(c)
     yield c
     c.close()
 
@@ -358,13 +351,12 @@ def test_mcp_state_options_partition_the_full_inventory(conn):
     assert covered == total
 
 
-def test_mcp_state_control_rendered_options_reach_every_row_over_http(tmp_path):
+def test_mcp_state_control_rendered_options_reach_every_row_over_http(snapshot_db):
     # RV08 AC: the option list must be read from the rendered <select> itself
     # (so a state added without a matching option fails this test), and
     # submitting each one over HTTP must produce host-row counts that sum
     # exactly to the unfiltered total.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+    db_path = snapshot_db(FIXTURE)
     srv = _running_server(db_path)
     try:
         status, unfiltered = _get(srv, "/targets")
@@ -885,15 +877,14 @@ def test_expanded_multi_port_host_shows_a_distinguishable_detail_per_port(conn):
 
 # --- D62: resolution_status was the one bare enum in the sub-row -------------
 
-def test_every_enum_token_in_expanded_sub_rows_is_glossed_on_first_use(tmp_path):
+def test_every_enum_token_in_expanded_sub_rows_is_glossed_on_first_use(snapshot_db):
     # AC1: over HTTP, with at least three expanded multi-port hosts, every
     # distinct [A-Z][A-Z0-9_]{2,} token found inside tr.sub cells must carry
     # a .gloss on its FIRST occurrence. Before D62, resolution_status
     # (ALIVE_MCP, NO_DNS, DANGLING_CNAME, DEAD_A_RECORD, ALIVE_NOT_MCP) had
     # no gloss map at all, so this failed on exactly those five tokens while
     # the mcp_state tokens (already glossed since D36) passed clean.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_D62, db_path)
+    db_path = snapshot_db(FIXTURE_D62)
 
     # Independently derived from the DB, never hardcoded - the set of
     # resolution_status values this fixture actually carries, so the sweep
@@ -1013,7 +1004,7 @@ def test_caveat_names_both_reason_codes_and_the_ip_keyed_row_figures(conn):
     assert inventory.IP_EXCLUSION_REASON in html.unescape(body)
 
 
-def test_ip_keyed_followup_is_seeded_with_a_query_that_actually_names_a_snapshot(tmp_path):
+def test_ip_keyed_followup_is_seeded_with_a_query_that_actually_names_a_snapshot(snapshot_db):
     # D57: this followup used to be seeded with IP_KEYED_SUMMARY_SQL, which
     # has no snapshot column at all - a "which snapshots contributed..."
     # question can't be answered by re-running it. The seeded query must
@@ -1022,8 +1013,7 @@ def test_ip_keyed_followup_is_seeded_with_a_query_that_actually_names_a_snapshot
     from urllib.parse import unquote_plus
     from analysis import sql as sql_module
 
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+    db_path = snapshot_db(FIXTURE)
     conn = sqlite3.connect(db_path)
     inventory.ensure_views(conn)
     derive.ensure_view(conn)
@@ -1037,12 +1027,11 @@ def test_ip_keyed_followup_is_seeded_with_a_query_that_actually_names_a_snapshot
     assert "snapshot" in result.columns
 
 
-def test_caveat_ip_figures_change_when_the_fixture_set_changes(tmp_path):
+def test_caveat_ip_figures_change_when_the_fixture_set_changes(snapshot_db):
     # Proves the figures are re-derived from the connection, not hardcoded:
     # loading a second snapshot that adds another IP-keyed host must move
     # every one of the three numbers.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+    db_path = snapshot_db(FIXTURE)
     load.load_snapshot(
         os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry"), db_path
     )
@@ -1200,13 +1189,12 @@ def test_ip_caveat_clause_flips_with_actual_survival_on_every_select_axis(combin
 
 # --- RV03: a filter axis with fewer than 2 distinct loaded values doesn't render ---
 
-def test_arm_and_snapshot_controls_are_absent_when_only_one_value_is_loaded(tmp_path):
+def test_arm_and_snapshot_controls_are_absent_when_only_one_value_is_loaded(snapshot_db):
     # analysis_snapshot_d06_web is a single-run load: a single snapshot/arm
     # load gives `arm`/`snapshot` exactly one distinct value each - the two
     # DB-distinct-backed axes RV03 covers - and neither can narrow anything
     # on this fixture.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    db_path = snapshot_db(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"))
     conn2 = sqlite3.connect(db_path)
     try:
         inventory.ensure_views(conn2)
@@ -1223,14 +1211,13 @@ def test_arm_and_snapshot_controls_are_absent_when_only_one_value_is_loaded(tmp_
         conn2.close()
 
 
-def test_a_stale_bookmarked_value_for_a_suppressed_axis_is_dropped_and_named(tmp_path):
+def test_a_stale_bookmarked_value_for_a_suppressed_axis_is_dropped_and_named(snapshot_db):
     # RV03 requirement 3: a query string naming a value for a suppressed
     # axis must not apply it - and must report the drop by naming the axis,
     # the same way an unrecognised value already is - even though "registry"
     # is a perfectly real arm value elsewhere (analysis_snapshot_d06_registry);
     # it is not usable here because this census has no second distinct value.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    db_path = snapshot_db(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"))
     conn2 = sqlite3.connect(db_path)
     try:
         inventory.ensure_views(conn2)
@@ -1282,13 +1269,12 @@ def test_checked_at_caveat_buckets_sum_to_the_blank_total(combined_conn):
     assert not_dark + never_checked + ip_na + unstamped == total - present
 
 
-def test_checked_at_caveat_names_the_unstamped_reason_when_a_verdict_predates_the_field(tmp_path):
+def test_checked_at_caveat_names_the_unstamped_reason_when_a_verdict_predates_the_field(snapshot_db):
     # A verdict that exists but was written before checked_at landed
     # upstream (this fixture's verdicts.json carries no checked_at key at
     # all) is a DIFFERENT reason for a blank cell than "never checked" -
     # both must be named, never collapsed into one vague caveat.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot"), db_path)
+    db_path = snapshot_db(os.path.join(HERE, "fixtures", "analysis_snapshot"))
     conn2 = sqlite3.connect(db_path)
     try:
         inventory.ensure_views(conn2)
@@ -1317,9 +1303,8 @@ FIXTURE_D47 = os.path.join(HERE, "fixtures", "analysis_snapshot_d47_rollup")
 
 
 @pytest.fixture
-def d47_conn(tmp_path):
-    db_path = str(tmp_path / "d47.sqlite")
-    load.load_snapshot(FIXTURE_D47, db_path)
+def d47_conn(snapshot_db):
+    db_path = snapshot_db(FIXTURE_D47)
     c = sqlite3.connect(db_path)
     yield c
     c.close()
@@ -1452,13 +1437,11 @@ def test_render_body_count_line_names_both_grains(combined_conn):
     assert "port grain" in body
 
 
-def test_targets_and_funnel_routes_agree_on_the_confirmed_probe_target_figure_over_http(tmp_path):
+def test_targets_and_funnel_routes_agree_on_the_confirmed_probe_target_figure_over_http(snapshot_db):
     # VERIFY AGAINST THE RENDERED BYTES: curl both live routes under the
     # same filter/band and compare the numbers actually printed, not the
     # internal functions in isolation.
-    db_path = str(tmp_path / "census.sqlite")
-    for fixture in (FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA):
-        load.load_snapshot(fixture, db_path)
+    db_path = snapshot_db(FIXTURE_REGISTRY, FIXTURE_WEB, FIXTURE, FIXTURE_EXTRA)
     srv = _running_server(db_path)
     try:
         status, targets_body = _get(srv, "/targets?mcp_confidence=NONE")
@@ -1681,13 +1664,12 @@ def _get(srv, path):
         conn.close()
 
 
-def test_targets_route_rejects_python_only_page_syntax_over_http(tmp_path):
+def test_targets_route_rejects_python_only_page_syntax_over_http(snapshot_db):
     # D83 acceptance criterion, verified against rendered bytes over a live
     # HTTP route (not the pure function): ?page=5_0, ?page=+5 and an
     # Arabic-Indic page value must each render the SAME named rejection note
     # ?page=abc already produces, showing page 1 - not page 50/5.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+    db_path = snapshot_db(FIXTURE)
     srv = _running_server(db_path)
     try:
         status_abc, body_abc = _get(srv, "/targets?page=abc")
@@ -1708,14 +1690,13 @@ def test_targets_route_rejects_python_only_page_syntax_over_http(tmp_path):
         srv.shutdown()
 
 
-def test_targets_route_rejects_unknown_expand_values_over_http(tmp_path):
+def test_targets_route_rejects_unknown_expand_values_over_http(snapshot_db):
     # D109 acceptance criterion, verified against rendered bytes over a live
     # HTTP route: an expand value naming no host on the requested page must
     # be echoed back in a named note and must appear in ZERO href attributes
     # (growth-by-propagation, the story's own measured defect, is the thing
     # this guards against).
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+    db_path = snapshot_db(FIXTURE)
     srv = _running_server(db_path)
     try:
         for raw, echoed in (
@@ -1753,9 +1734,8 @@ def test_targets_route_applies_query_string_filters_end_to_end(tmp_path):
 
 # --- D31: pager + host search + per-port evidence, over the live route --------
 
-def test_targets_route_host_search_and_pager_end_to_end(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+def test_targets_route_host_search_and_pager_end_to_end(snapshot_db):
+    db_path = snapshot_db(FIXTURE)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/targets?host=multi")
@@ -1949,13 +1929,12 @@ def test_multiselect_ors_within_one_axis_and_ands_across_two_axes(combined_conn)
     assert total_intersection == direct_intersection == 5
 
 
-def test_multiselect_via_a_real_repeated_query_string_over_http(tmp_path):
+def test_multiselect_via_a_real_repeated_query_string_over_http(snapshot_db):
     # The actual wire format a <select multiple> GET form submits: the same
     # key twice. Proves the whole path - query string -> render_body ->
     # query_targets - not just the pure function called with a pre-built
     # tuple.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+    db_path = snapshot_db(FIXTURE)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/targets?mcp_state=MCP_OPEN&mcp_state=MCP_AUTH_PROTECTED")
@@ -2034,11 +2013,10 @@ def test_no_filter_states_that_plainly_in_words(conn):
     assert "No filter applied." in unescaped
 
 
-def test_clearing_an_axis_via_its_link_is_unconstrained_again(tmp_path):
+def test_clearing_an_axis_via_its_link_is_unconstrained_again(snapshot_db):
     # The one-action "clear" affordance: following it must drop only that
     # axis's values and leave every other active filter untouched.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+    db_path = snapshot_db(FIXTURE)
     srv = _running_server(db_path)
     try:
         status, body = _get(srv, "/targets?mcp_state=MCP_OPEN&mcp_confidence=CONFIRMED")
@@ -2187,9 +2165,8 @@ def test_domain_class_options_are_classifys_constant_tuple_in_branch_order():
     )
 
 
-def test_render_body_issues_no_distinct_scan_over_the_full_union(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+def test_render_body_issues_no_distinct_scan_over_the_full_union(snapshot_db):
+    db_path = snapshot_db(FIXTURE)
     conn = _recording_conn(db_path)
     inventory.ensure_views(conn)
     derive.ensure_view(conn)
@@ -2224,9 +2201,8 @@ def test_filter_union_source_surfaces_a_value_seen_only_on_an_ip_keyed_row():
     assert "s0" in snapshot_values
 
 
-def test_targets_route_survives_a_non_numeric_page_end_to_end(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE, db_path)
+def test_targets_route_survives_a_non_numeric_page_end_to_end(snapshot_db):
+    db_path = snapshot_db(FIXTURE)
     srv = _running_server(db_path)
     try:
         for query in ("page=abc", "page=-1", "page=999999", "mcp_confidence=garbage"):
@@ -2299,12 +2275,11 @@ def test_review_unrecognised_value_is_dropped_and_named_like_every_other_axis(co
     assert "review=bogus" not in body
 
 
-def test_review_control_is_absent_when_the_fixture_has_only_one_state(tmp_path):
+def test_review_control_is_absent_when_the_fixture_has_only_one_state(snapshot_db):
     # analysis_snapshot_d06_web ships an empty 04_verdicts.json - every row's
     # verdict_review is NULL, so only 'out_of_scope' is a realised state and
     # RV03 says the control must not render at all.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_WEB, db_path)
+    db_path = snapshot_db(FIXTURE_WEB)
     conn2 = sqlite3.connect(db_path)
     try:
         inventory.ensure_views(conn2)
@@ -2316,9 +2291,8 @@ def test_review_control_is_absent_when_the_fixture_has_only_one_state(tmp_path):
         conn2.close()
 
 
-def test_review_stale_bookmarked_value_is_dropped_and_named_when_axis_suppressed(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_WEB, db_path)
+def test_review_stale_bookmarked_value_is_dropped_and_named_when_axis_suppressed(snapshot_db):
+    db_path = snapshot_db(FIXTURE_WEB)
     conn2 = sqlite3.connect(db_path)
     try:
         inventory.ensure_views(conn2)
@@ -2446,11 +2420,10 @@ def test_build_payload_filter_options_present_for_a_multi_valued_axis(combined_c
     assert len(arm_values) >= 2
 
 
-def test_build_payload_filter_options_absent_when_axis_suppressed(tmp_path):
+def test_build_payload_filter_options_absent_when_axis_suppressed(snapshot_db):
     # AC4: fewer than 2 distinct values loaded (RV03) means the axis is
     # entirely ABSENT from filter_options - never a present-but-empty list.
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+    db_path = snapshot_db(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"))
     conn2 = sqlite3.connect(db_path)
     try:
         inventory.ensure_views(conn2)
@@ -2467,9 +2440,8 @@ def test_build_payload_filter_options_absent_when_axis_suppressed(tmp_path):
         conn2.close()
 
 
-def test_build_payload_stale_value_for_a_suppressed_axis_is_dropped_and_named(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"), db_path)
+def test_build_payload_stale_value_for_a_suppressed_axis_is_dropped_and_named(snapshot_db):
+    db_path = snapshot_db(os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web"))
     conn2 = sqlite3.connect(db_path)
     try:
         inventory.ensure_views(conn2)

@@ -7,7 +7,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 
-from analysis import cards, derivations, derive, inventory, load, sql
+from analysis import cards, derivations, load, sql
 
 HERE = os.path.dirname(__file__)
 FIXTURE_REGISTRY = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_registry")
@@ -15,18 +15,8 @@ FIXTURE_WEB = os.path.join(HERE, "fixtures", "analysis_snapshot_d06_web")
 
 
 @pytest.fixture
-def db_path(tmp_path):
-    path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_REGISTRY, path)
-    load.load_snapshot(FIXTURE_WEB, path)
-    conn = sqlite3.connect(path)
-    try:
-        inventory.ensure_views(conn)
-        derive.ensure_view(conn)
-        conn.commit()
-    finally:
-        conn.close()
-    return path
+def db_path(snapshot_db):
+    return snapshot_db(FIXTURE_REGISTRY, FIXTURE_WEB)
 
 
 @pytest.fixture

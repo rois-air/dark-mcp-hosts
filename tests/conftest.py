@@ -13,8 +13,11 @@ fix is two-layered so a *future* writable path can't repeat this by omission:
 """
 import os
 import pathlib
+import shutil
 
 import pytest
+
+from analysis import load
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_ROOT / "data"
@@ -79,3 +82,52 @@ def _repo_data_dir_is_never_touched_by_tests():
     diff = manifest_diff(before, snapshot_dir(DATA_DIR))
     if diff:
         raise AssertionError(f"a test wrote into the repo's data/ directory - {diff}")
+
+
+@pytest.fixture(scope="session")
+def _snapshot_db_cache(tmp_path_factory):
+    cache = tmp_path_factory.mktemp("snapshot_dbs")
+    built = {}
+
+    def build(snapshot_dirs):
+        path = built.get(snapshot_dirs)
+        if path is None:
+            path = str(cache / f"{len(built)}.sqlite")
+            for snapshot_dir in snapshot_dirs:
+                load.load_snapshot(snapshot_dir, path)
+            built[snapshot_dirs] = path
+        return path
+
+    return build
+
+
+@pytest.fixture
+def snapshot_db(_snapshot_db_cache, tmp_path):
+    """Path to a census.sqlite built by loading `snapshot_dirs` in order.
+
+    load.load_snapshot costs ~0.8s a call, almost all of it sqlite DDL fsync,
+    and most tests need its RESULT, not its execution. The build is memoised
+    for the session; every request still gets its own byte-fresh copy (~1ms),
+    so function-scope semantics are unchanged and a test may mutate its
+    database freely.
+
+    The key is the ORDERED tuple of directories, because load_snapshot
+    appends and rebuilds the derived tables across ALL loaded snapshots - a
+    four-snapshot database is not the same artifact as a one-snapshot one.
+
+    ponytail: keyed on directory paths only, so a snapshot directory built
+    inside a test (a tmp_path-derived one, or one mutated in place) must keep
+    calling load.load_snapshot directly - content-hashing every input to
+    catch those is more machinery than the handful of such sites is worth.
+    with_captures=True is likewise not offered: only test_analysis_load.py
+    uses it, and that module is testing the loader itself.
+    """
+    counter = []
+
+    def make(*snapshot_dirs):
+        counter.append(None)
+        dest = str(tmp_path / f"census{len(counter)}.sqlite")
+        shutil.copy(_snapshot_db_cache(snapshot_dirs), dest)
+        return dest
+
+    return make

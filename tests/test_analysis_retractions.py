@@ -19,11 +19,8 @@ FIXTURE_B = os.path.join(HERE, "fixtures", "analysis_snapshot_d33_b")
 
 
 @pytest.fixture
-def conn(tmp_path):
-    db_path = str(tmp_path / "census.sqlite")
-    load.load_snapshot(FIXTURE_A, db_path)
-    load.load_snapshot(FIXTURE_B, db_path)
-    c = sqlite3.connect(db_path)
+def conn(snapshot_db):
+    c = sqlite3.connect(snapshot_db(FIXTURE_A, FIXTURE_B))
     yield c
     c.close()
 

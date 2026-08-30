@@ -25,11 +25,8 @@ FIXTURE_RUN2 = os.path.join(HERE, "fixtures", "analysis_snapshot_4")
 
 
 @pytest.fixture
-def db_path(tmp_path):
-    path = str(tmp_path / "census.sqlite")
-    for fixture in (FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY):
-        load.load_snapshot(fixture, path)
-    return path
+def db_path(snapshot_db):
+    return snapshot_db(FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY)
 
 
 @pytest.fixture
@@ -40,11 +37,8 @@ def conn(db_path):
 
 
 @pytest.fixture
-def orphan_db_path(tmp_path):
-    path = str(tmp_path / "census_orphan.sqlite")
-    for fixture in (FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY, FIXTURE_ORPHAN):
-        load.load_snapshot(fixture, path)
-    return path
+def orphan_db_path(snapshot_db):
+    return snapshot_db(FIXTURE_A, FIXTURE_B, FIXTURE_LEGACY, FIXTURE_ORPHAN)
 
 
 @pytest.fixture
