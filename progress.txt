@@ -4454,3 +4454,89 @@ out of darkhosts/ and don't trip the action-verb regex; RailwayClient lives
 only in acquire.py. test_acquire.py's platform/heroku fixture swap is a
 legitimate repair (Railway now has a real claim path) not a weakened test.
 Set passes:true in prd.json for T41.
+
+## T25 - Per-source darkness window - the Shodan-only caveat goes silently wrong on a mixed seed
+
+### Verification plan (one sentence per acceptance criterion)
+- AC1 (mixed seed -> separate min/max per source name in the header): new
+  test `test_seed_observation_window_is_reported_per_source_on_a_mixed_seed`
+  builds a seed with one Shodan record and one Censys record and asserts
+  `header["seed_observation_window"] == {"shodan": {...}, "censys": {...}}`.
+- AC2 (single-source run unchanged vs previous code): the existing
+  `test_darkness_age_never_exceeds_the_seed_observation_window` (Shodan-only)
+  is updated to assert `window == {"shodan": {"min_observed_at": ...,
+  "max_observed_at": ...}}` - the same two timestamps the old flat dict
+  reported, just nested one level under the source name.
+- AC3 (FINDINGS.md names the source that bounds a claim): FINDINGS.md in
+  THIS repo is a 16-line pointer (moved 2026-08-09) - the actual darkness-age
+  caveat lives in `/data/dev/air/docs/stages/4-results.md` (confirmed by
+  grep; FINDINGS.md itself names that file as the new home). Rewrote the
+  caveat there and its run-header field table row to state the bound is
+  per-source, keyed by source name, with a worked mixed-seed example.
+
+### What was implemented
+- `darkhosts/stages/s6_output.py`: replaced `_seed_observation_window`
+  (one pooled min/max across every source) with
+  `_seed_observation_window_by_source` - groups each seed record's
+  `sources[].observed_at` by `sources[].source` name and returns
+  `{source_name: {min_observed_at, max_observed_at}}`. `_sources_observed_at`
+  (the per-record "latest timestamp across a record's own sources" pick) is
+  untouched, per requirement 2 - this story only changes how the RUN-WIDE
+  window is reported, not the per-record choice. The header's
+  `seed_observation_window` key now holds this per-source dict instead of
+  one flat `{min_observed_at, max_observed_at}` pair. Module docstring and
+  the header-assembly comment updated to say why (a mixed seed's two sources
+  each have their own refresh cycle; pooling silently lets one source's
+  darkness-age ceiling borrow from the other's window).
+- `tests/test_s6_output.py`: updated the pre-existing
+  `test_darkness_age_never_exceeds_the_seed_observation_window` to the new
+  per-source-keyed shape (AC2), and added
+  `test_seed_observation_window_is_reported_per_source_on_a_mixed_seed`
+  (AC1) with two single-source records (Shodan 07-03, Censys 08-15) proving
+  each source's window is reported independently rather than pooled into
+  one 07-03..08-15 span.
+- `/data/dev/air/docs/stages/4-results.md` (outside this repo - the real
+  home FINDINGS.md's own redirect names): reworded the `seed_observation_window`
+  run-header table row to show the new per-source-keyed shape (still citing
+  the real 08-10 Shodan-only run's actual timestamps, now nested under
+  `"shodan"`), and rewrote the "observable darkness window" disclosure
+  caveat to state the bound is per-source, not pooled, using the real
+  measured Shodan (30d) vs Censys (13d) vs pooled (38d) windows on the
+  `2026-08-13-shodan-censys-18085` snapshot as the worked mixed-seed example
+  (numbers supplied by the peer session holding that snapshot, cross-checked
+  against the shape this story's code now produces).
+
+### Files changed
+- `darkhosts/stages/s6_output.py`
+- `tests/test_s6_output.py`
+- `/data/dev/air/docs/stages/4-results.md` (separate repo - doc only, not
+  committed by me; this repo's own orchestrator handles no git outside it)
+
+### Learnings
+- FINDINGS.md in this repo has been a redirect stub since 2026-08-09 (a
+  prior commit's own decision: "this repository may be shared, and
+  host-level census results should not travel with the code"). Requirement
+  3 as literally written ("rewrite the FINDINGS.md darkness-age caveat")
+  therefore has no text left to rewrite in-repo; the caveat itself lives in
+  the sibling `air` research repo, which FINDINGS.md itself names as the new
+  home. Edited it there rather than silently treating requirement 3 as
+  unsatisfiable - confirmed independently by a peer session auditing the
+  same working tree, who flagged the identical gap before I'd finished
+  addressing it (their message also flagged DASHBOARD.md:228 in both
+  dark-mcp-hosts and dark-mcp-hosts-census as citing the old flat window
+  shape - that file belongs to the separate "analysis dashboard" story
+  track (D-stories) referenced by a different Ralph loop's own prompt, not
+  this one's prd.json, so left untouched here and flagged back to that
+  track instead of edited from this session).
+- `sources[].source` is always present on every seed record's source entries
+  (seeded by s1_seed/adapters); grouping by it needed no new field.
+- Full `pytest -q` (offline, no live network): all green, no failures -
+  confirmed via two independent full-suite runs (background, exit code 0
+  each) plus a direct `tests/test_s6_output.py` run (31 passed in 1.41s).
+  Heavy CPU contention from multiple concurrent Ralph-loop worktrees running
+  `pytest -q` simultaneously on this box made single foreground runs exceed
+  normal ~8s wall time by 10-100x; this is host contention, not a hang in
+  this story's code (confirmed by a peer session's own independent
+  `pytest tests/test_s6_output.py` run: 31 passed in 2.2s).
+
+READY_FOR_VERIFICATION: T25

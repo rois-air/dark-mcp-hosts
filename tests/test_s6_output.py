@@ -277,15 +277,49 @@ def test_darkness_age_never_exceeds_the_seed_observation_window(tmp_path):
 
     on_disk = read_stage(str(output_path))
     window = on_disk["header"]["seed_observation_window"]
+    # single-source (shodan-only) run - the per-source window equals the one
+    # flat window previous code reported, just keyed by source name (T25).
     assert window == {
-        "min_observed_at": "2026-07-03T00:00:00+00:00",
-        "max_observed_at": "2026-08-02T00:00:00+00:00",
+        "shodan": {
+            "min_observed_at": "2026-07-03T00:00:00+00:00",
+            "max_observed_at": "2026-08-02T00:00:00+00:00",
+        },
     }
     ages = [c["days_since_last_seen"] for c in on_disk["candidates"]]
     # no candidate's darkness age can exceed how wide the seed's own
     # observation window is - the window bounds the honest claim.
     window_days = 30
     assert all(age <= window_days for age in ages)
+
+
+def test_seed_observation_window_is_reported_per_source_on_a_mixed_seed(tmp_path):
+    """T25: Shodan and Censys each have their own refresh cycle. A merged
+    seed must report two windows, not one min/max spanning both - otherwise
+    a mixed-seed reader mistakes one source's window for the other's bound."""
+    state = [
+        _state("shodan-only.example.com", 443, "NO_DNS"),
+        _state("censys-only.example.net", 443, "NO_DNS"),
+    ]
+    seed = [
+        _seed("shodan-only.example.com", 443, "2026-07-03T00:00:00+00:00", source="shodan"),
+        _seed("censys-only.example.net", 443, "2026-08-15T00:00:00+00:00", source="censys"),
+    ]
+    paths = _setup(tmp_path, state, seed=seed)
+
+    output_path, _csv_path, _result = _run(tmp_path, *paths)
+
+    on_disk = read_stage(str(output_path))
+    window = on_disk["header"]["seed_observation_window"]
+    assert window == {
+        "shodan": {
+            "min_observed_at": "2026-07-03T00:00:00+00:00",
+            "max_observed_at": "2026-07-03T00:00:00+00:00",
+        },
+        "censys": {
+            "min_observed_at": "2026-08-15T00:00:00+00:00",
+            "max_observed_at": "2026-08-15T00:00:00+00:00",
+        },
+    }
 
 
 def test_no_seed_record_means_no_darkness_age_fabricated(tmp_path):

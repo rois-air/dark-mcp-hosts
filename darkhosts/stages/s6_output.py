@@ -10,11 +10,12 @@ Live targets (ALIVE_MCP, ALIVE_NOT_MCP) are carried through untouched
 whether a live target has since gone dark.
 
 days_since_last_seen is a separate clock from observed_at: it measures how
-long ago *Shodan* last saw the host (the seed's sources[].observed_at), not
-how long ago this pipeline last probed it. That Shodan window is itself
-bounded by the export's own refresh cycle - see seed_observation_window in
-the run header - so a target can never be truthfully reported as darker than
-the seed itself is old.
+long ago the seed source last saw the host (the seed's sources[].observed_at),
+not how long ago this pipeline last probed it. Each source has its OWN refresh
+cycle - see seed_observation_window in the run header, reported PER SOURCE
+NAME (T25) rather than as one min/max spanning every source - so a mixed
+Shodan+Censys seed can never be read as if Censys's window were bounded by
+Shodan's, or vice versa.
 
 T16: joins are keyed on target_id (authority:port), not (ip, port) - see
 darkhosts.adapters. The CSV/candidate `ip` column is best-effort, informational
@@ -76,11 +77,27 @@ def _seed_observed_at_by_target(seed):
     return {r["target_id"]: _sources_observed_at(r) for r in seed}
 
 
-def _seed_observation_window(seed):
-    timestamps = sorted(filter(None, (_sources_observed_at(r) for r in seed)))
-    if not timestamps:
-        return {"min_observed_at": None, "max_observed_at": None}
-    return {"min_observed_at": timestamps[0], "max_observed_at": timestamps[-1]}
+def _seed_observation_window_by_source(seed):
+    """Per-SOURCE min/max observed_at, keyed by source name.
+
+    T25: a merged seed has one window per source, not one spanning all of
+    them - Censys's own refresh cycle bounds Censys-seeded darkness claims,
+    Shodan's bounds Shodan's, and a single pooled min/max would let either
+    source's claim quietly borrow the other's (wider or narrower) window.
+    `_sources_observed_at` still takes the latest timestamp ACROSS a single
+    record's sources - that per-record choice is unchanged; this only changes
+    how the run-wide window is reported."""
+    timestamps_by_source = defaultdict(list)
+    for r in seed:
+        for s in r.get("sources", []):
+            name = s.get("source")
+            ts = s.get("observed_at")
+            if name and ts:
+                timestamps_by_source[name].append(ts)
+    return {
+        name: {"min_observed_at": min(timestamps), "max_observed_at": max(timestamps)}
+        for name, timestamps in sorted(timestamps_by_source.items())
+    }
 
 
 def _read_stage_or_empty(path):
@@ -391,10 +408,12 @@ def run(state_path=None, verdicts_path=None, llm_path=None, seed_path=None,
             "per_host_delay": config.PER_HOST_DELAY,
             "mcp_offer_version": config.MCP_OFFER_VERSION,
         },
-        # The seed's own Shodan observation window bounds every honest darkness
-        # claim: a target can never be truthfully reported as dark for longer
-        # than this window is wide (T13).
-        "seed_observation_window": _seed_observation_window(seed),
+        # Each source's own observation window bounds every honest darkness
+        # claim FOR TARGETS THAT SOURCE SEEDED: a target can never be
+        # truthfully reported as dark for longer than ITS SOURCE's window is
+        # wide (T13). Reported per source name (T25) - a mixed Shodan+Censys
+        # seed has two different windows, not one spanning both.
+        "seed_observation_window": _seed_observation_window_by_source(seed),
         "source_coverage": _source_coverage(candidates),
         # The version census, and the offer it was measured against - a
         # reply below the offer is a ceiling, one at it is only a floor.
