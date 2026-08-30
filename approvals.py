@@ -59,10 +59,11 @@ SEED_FILE = "01_seed.json"
 # on purpose: for triage, "we could not tell" deserves a second look where "we
 # checked and it is not claimable" does not. That ordering is wrong for
 # spending - a threshold at or below LOW quietly sweeps in UNKNOWN, which is
-# the absence of evidence rather than weak evidence. So a filter may not aim
-# below MEDIUM at all; a human can still confirm any single row by hand.
+# the absence of evidence rather than weak evidence.
 GRADE_RANK = {"NO": 0, "UNKNOWN": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4}
-MIN_FILTER_GRADE = "MEDIUM"
+# Not a floor any more. A rule aimed below this is accepted and warned about
+# on every run - see _check_spec.
+WARN_BELOW_GRADE = "MEDIUM"
 
 # A hard floor no filter can opt out of. `served` says what the host answers
 # with RIGHT NOW, and a grade says nothing about it: on the reference run 295
@@ -319,6 +320,8 @@ def matches(verdict_row, sources, spec):
 
 
 def _check_spec(name, spec):
+    """Raise on a spec that is malformed, return a warning string for one that
+    is merely dangerous, None for one that is neither."""
     if not any(spec.get(k) for k in ("sources", "platform", "via", "min_grade")):
         raise ApprovalsError(
             f"filter {name!r} names no clause, so it would approve every row "
@@ -326,11 +329,18 @@ def _check_spec(name, spec):
     min_grade = spec.get("min_grade")
     if min_grade and min_grade not in GRADE_RANK:
         raise ApprovalsError(f"filter {name!r}: unknown grade {min_grade!r}")
-    if min_grade and GRADE_RANK[min_grade] < GRADE_RANK[MIN_FILTER_GRADE]:
-        raise ApprovalsError(
-            f"filter {name!r}: min_grade {min_grade!r} is below "
-            f"{MIN_FILTER_GRADE} - UNKNOWN outranks NO in this scale, so a "
-            f"low threshold approves rows we could not judge at all")
+    if min_grade and GRADE_RANK[min_grade] < GRADE_RANK[WARN_BELOW_GRADE]:
+        # OPERATOR DECISION 2026-08-30: this was a refusal and is now a
+        # warning, deliberately - the console offers a standing rule on every
+        # platform, including the ones whose every grade is UNKNOWN, and a
+        # config the console can write but this file rejects is worse than no
+        # floor at all. What made it a refusal still holds and is why the line
+        # is printed on EVERY run rather than once at authoring time: UNKNOWN
+        # outranks NO in this scale, so the threshold approves rows we could
+        # not judge, unattended, for as long as the rule stands.
+        return (f"filter {name!r}: min_grade {min_grade!r} is below "
+                f"{WARN_BELOW_GRADE} - UNKNOWN outranks NO in this scale, so "
+                f"this rule approves rows we could not judge at all")
 
 
 def main(runs_dir, out_path, db_path=None, config_path=None, latest_run=None):
@@ -340,7 +350,7 @@ def main(runs_dir, out_path, db_path=None, config_path=None, latest_run=None):
                        DECISIONS_DB, "decisions db")
     config_path = _resolve(config_path or os.environ.get("DARKHOSTS_APPROVALS_CONFIG"),
                            APPROVALS_CONFIG, "approvals config")
-    approvals, unresolved = [], []
+    approvals, unresolved, warnings = [], [], []
 
     def take(row, run_id, approved_by):
         try:
@@ -392,7 +402,9 @@ def main(runs_dir, out_path, db_path=None, config_path=None, latest_run=None):
         sources_by_target = _seed_sources(os.path.join(runs_dir, latest))
         index = run_index(latest)
         for name, spec in sorted(specs.items()):
-            _check_spec(name, spec)
+            warning = _check_spec(name, spec)
+            if warning:
+                warnings.append(warning)
             for (target_id, _host), row in sorted(index.items(),
                                                   key=lambda kv: kv[0][0] or ""):
                 if matches(row, sources_by_target.get(target_id, []), spec):
@@ -410,12 +422,15 @@ def main(runs_dir, out_path, db_path=None, config_path=None, latest_run=None):
         deduped.append(row)
 
     read_from = {"decisions_db": db_path, "approvals_config": config_path}
-    out = {"approvals": deduped, "unresolved": unresolved, "read_from": read_from}
+    out = {"approvals": deduped, "unresolved": unresolved,
+           "warnings": warnings, "read_from": read_from}
     with open(out_path, "w") as f:
         json.dump(out, f, indent=2)
     print(f"wrote {out_path}: {len(deduped)} approvals, {len(unresolved)} unresolved")
     for what, path in sorted(read_from.items()):
         print(f"  {what}: {path or 'not found, contributed nothing'}")
+    for warning in warnings:
+        print(f"  WARNING {warning}")
     return out_path
 
 

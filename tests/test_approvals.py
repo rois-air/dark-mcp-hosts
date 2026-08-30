@@ -247,12 +247,38 @@ def test_a_filter_with_no_clause_is_refused(tmp_path):
                        config_path=f, latest_run="r1")
 
 
-def test_a_filter_threshold_below_medium_is_refused(tmp_path):
-    """UNKNOWN outranks NO in s4_takeover's scale, so `min_grade: LOW` quietly
-    approves rows the judge could not call at all."""
+def test_a_filter_threshold_below_medium_warns_on_every_run(tmp_path):
+    """OPERATOR DECISION 2026-08-30: this used to be a refusal. UNKNOWN
+    outranks NO in s4_takeover's scale, so `min_grade: LOW` still approves
+    rows the judge could not call at all - which is why the warning is
+    re-emitted every run, not raised once when the rule is written."""
     _seeded_run(tmp_path)
     f = _filters(tmp_path, {"loose": {"platform": "Railway", "min_grade": "LOW"}})
-    with pytest.raises(approvals.ApprovalsError, match="below MEDIUM"):
+    out = json.load(open(approvals.main(
+        str(tmp_path), str(tmp_path / "a.json"), config_path=f, latest_run="r1")))
+    assert len(out["warnings"]) == 1
+    assert "below MEDIUM" in out["warnings"][0]
+    assert out["approvals"], "the rule is honoured, not just complained about"
+
+
+def test_a_filter_at_or_above_medium_is_silent(tmp_path):
+    _seeded_run(tmp_path)
+    f = _filters(tmp_path, {"ok": {"platform": "Railway", "min_grade": "MEDIUM"}})
+    out = json.load(open(approvals.main(
+        str(tmp_path), str(tmp_path / "a.json"), config_path=f, latest_run="r1")))
+    assert out["warnings"] == []
+
+
+def test_a_malformed_spec_still_raises(tmp_path):
+    """Relaxing the grade floor did not turn every check into a warning: a
+    rule that names no clause at all approves the whole run."""
+    _seeded_run(tmp_path)
+    f = _filters(tmp_path, {"everything": {}})
+    with pytest.raises(approvals.ApprovalsError, match="names no clause"):
+        approvals.main(str(tmp_path), str(tmp_path / "a.json"),
+                       config_path=f, latest_run="r1")
+    f = _filters(tmp_path, {"typo": {"platform": "Railway", "min_grade": "MIDIUM"}})
+    with pytest.raises(approvals.ApprovalsError, match="unknown grade"):
         approvals.main(str(tmp_path), str(tmp_path / "a.json"),
                        config_path=f, latest_run="r1")
 
