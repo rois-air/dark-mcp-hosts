@@ -4540,3 +4540,40 @@ Set passes:true in prd.json for T41.
   `pytest tests/test_s6_output.py` run: 31 passed in 2.2s).
 
 READY_FOR_VERIFICATION: T25
+
+VERIFIED_PASS: T25 — verified by the pipeline session (holds main), not by a ralph
+verifier: no loop was running, so the story would otherwise have sat at
+READY_FOR_VERIFICATION indefinitely while a one-way freeze waited on it.
+
+Criterion 1 (per-source window in the run header): PASS. Checked against real data
+rather than the fixture alone — snapshots/2026-08-13-shodan-censys-18085 emits
+shodan 2026-07-03T20:50:48..2026-08-02T20:11:29 (30d) and censys
+2026-07-28T02:51:45..2026-08-10T14:17:30 (13d) as separate keys. The pre-T25 code
+pooled these into 2026-07-03..2026-08-10 (38d), handing every censys-seeded target
+25 days of darkness ceiling borrowed from a source that never saw it.
+
+Criterion 2 (single-source parity): PASS. snapshots/2026-08-10-shodan-only-1581
+yields {"shodan": {...}} whose min/max are identical to the old flat pair — nested,
+not changed.
+
+Criterion 3 (the caveat names its source): PASS, but landed in the air repo, not
+here. FINDINGS.md in this tree is a 16-line redirect stub with no darkness caveat
+in it; the live text is /data/dev/air/docs/stages/4-results.md, which now carries
+the per-source shape in the header table and a rewritten bound with the 30/13/38
+worked example. The requirement's wording ("FINDINGS.md") outlived the file it
+named. Verified the edit exists; it is uncommitted in that repo, which is a
+separate git repo this session has no commit mandate over.
+
+Tests: full suite 1803 passed, 20 skipped, 0 failed (15:33). Targeted first:
+test_s6_output (31), test_served_claimable, test_watch, test_findings_rewrite,
+test_analysis_json_routes — 156 passed.
+
+KNOWN-OPEN, deliberately not blocking this pass — hand-off to the dashboard track:
+DASHBOARD.md:228, in BOTH this repo and dark-mcp-hosts-census, still says
+`seed_observation_window` is "explicitly {min: null, max: null} on all three arms".
+Post-T25 those arms emit `{}` — the comprehension only emits a key for a source
+that actually carries a timestamp, and registry/censys_web carry none (0/13953 and
+0/12740 non-null observed_at). That sentence is load-bearing for the console's
+last_seen_live reasoning, so it is wrong in a way a reader would act on.
+dark-mcp-hosts-32 was right not to edit another track's design doc; recording it
+here so the story does not close pretending the contract is consistent.

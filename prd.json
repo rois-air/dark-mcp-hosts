@@ -776,7 +776,7 @@
         "WHEN a single-source run is produced, THEN the header's per-source window for that source equals the single window the previous code reported (no regression in the Shodan-only case)",
         "WHEN FINDINGS.md states a darkness-age bound, THEN it names the source whose window bounds it"
       ],
-      "passes": false
+      "passes": true
     },
     {
       "id": "T26",
