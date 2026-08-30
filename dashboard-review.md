@@ -523,9 +523,37 @@ v2 review page:
 - The decision control states, at the control, that confirming authorizes acquisition -
   purchase of a domain or claim of a tenant slot - not merely publication.
 - The name that would be acquired is shown at the point of decision, and the registrable
-  domain is NAMED BY THE HUMAN rather than inferred. `s4_takeover._registrable_domain` is a
-  documented last-two-labels heuristic, fine for asking RDAP a question and not fine for
-  spending; the current pool contains a multi-label ccTLD where it is load-bearing.
+  domain is NAMED BY THE HUMAN rather than inferred.
+
+  **CORRECTION, 2026-08-26 — the justification above was wrong; the requirement stands on
+  a different footing.** This bullet originally read "`_registrable_domain` is a documented
+  last-two-labels heuristic ... the current pool contains a multi-label ccTLD where it is
+  load-bearing", and cited `abcleitner.stemahead.co.za` -> `co.za`. That is false. I did
+  not read the function before writing it. `s4_takeover.py:67` carries `_MULTI_LABEL_SLDS`
+  and `:144` applies it, so measured:
+
+      abcleitner.stemahead.co.za -> stemahead.co.za    correct
+      foo.bar.co.uk              -> bar.co.uk          correct
+      a.b.com.au                 -> b.com.au           correct
+
+  The ccTLD case named as the danger is the case it handles. The real failure is the
+  opposite shape - it returns the PROVIDER SUFFIX ITSELF as if it were buyable:
+
+      thing.vercel.app -> vercel.app      x.herokuapp.com -> herokuapp.com
+      app.github.io    -> github.io       a.b.uk.com      -> uk.com
+
+  Most of those are covered, but not by a suffix list: `platforms.json` vendors the zone
+  and `s4_takeover.py:677` routes a known slot suffix to `NOT_APPLICABLE`. So the cover is
+  our platform list. Measured today: github.io, vercel.app, herokuapp.com and
+  up.railway.app are vendored; **uk.com is not.** An unvendored bare suffix is the live gap.
+
+  This weakens the case for making the human-typed field REQUIRED, and that argument
+  should be heard: a required field puts hand-typed domains on the money path, where a
+  typo becomes a purchase. The opposing case (from the acquire lane) is that PSL plus the
+  registrar's own `domains.check` catch bare suffixes without a human, and that
+  `run_id` + the immutable run dir already recover the exact verdict row the reviewer saw
+  - which supplies the mechanism lane without inference. **Both framings go to Roi; this
+  is not settled here.** What is settled: the guess must never be silently submitted.
 - The mechanism is shown too, because the three confirmations differ: buy a lapsed domain,
   claim a free tenant slot, or attach a dangling custom domain. The pipeline's forthcoming
   `verdict.claimable.via` (rdap / custom_domain / tenant_slot) is the source.
