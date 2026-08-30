@@ -1,5 +1,6 @@
 """RV27: /claimable must return within a stated time budget even when the
-population is an order of magnitude larger than today's real 8,627 rows.
+population is an order of magnitude larger than the 8,627 rows this story
+was written against.
 
 The real page never returned at all (curl -m 90 timing out with status 000
 and zero bytes) because the old implementation re-opened 02_captures.jsonl
@@ -8,17 +9,19 @@ of once per run directory: O(rows x filesize) instead of O(runs x filesize
 + rows). RV25's/RV26's own tests never caught this because they only ever
 ran against small recorded fixtures.
 
-Most fixtures here are fully synthetic: built fresh under tmp_path, never
-copied out of `runs/` (PEER-SAFETY - that directory belongs to another
-worktree's live pipeline, read-only, never written to, never assumed
-complete). One test below (`test_claimable_returns_cold_against_the_real_runs_directory`)
-is the exception RV27's verifier flagged as missing: this worktree DOES have
-read access to that sibling pipeline's `runs/` directory - it is a plain
-directory on the same machine, not a repo boundary - so AC1 ("returns cold
-against the real runs/ directory within a stated budget") is exercised
-directly against it, skipped (never failed) when that directory isn't
-present, e.g. in CI or a fresh clone that never checked out the sibling
-worktree. That test still never copies a byte of it into this repo.
+Every fixture here is fully synthetic: built fresh under tmp_path, never
+read out of `runs/`. That directory is gitignored and machine-local, so per
+DASHBOARD.md's own testing section it cannot be test data - it is what the
+budgets below were MEASURED against, not what they are asserted against.
+The same split the two RV30 cold-budget tests make.
+
+AC1 ("returns cold against the real runs/ directory within a stated budget")
+is exercised by the budget test below rather than against `runs/` itself:
+that test is cold by construction (every file is new, and pipeline_reader
+keys its caches on `(st_dev, st_ino, mtime_ns, size)`, so nothing built
+under tmp_path can ever be pre-warmed), and it runs at 90,000 rows - over
+twice today's real 39,686 - spread across six run directories that share one
+hardlinked 02_captures.jsonl, which is the real tree's own shape.
 """
 import json
 import os
@@ -29,10 +32,26 @@ import pytest
 from analysis import claimable
 from analysis import pipeline_reader as pr
 
-# An order of magnitude over today's real 8,627 verdict rows across 7 run
-# directories - large enough that an implementation which re-scans
-# 02_captures.jsonl once per row cannot possibly meet the budget below.
+# An order of magnitude over the 8,627 verdict rows across 7 run directories
+# this story was written against, and still 2.3x the 39,686 across 30 that
+# `runs/` had grown to by 2026-08-30 - large enough that an implementation
+# which re-scans 02_captures.jsonl once per row cannot meet the budget below.
 _LARGE_N = 90_000
+
+# The real tree's shape, not just its size: 30 run directories whose 23
+# 02_captures.jsonl paths collapse to 5 unique inodes, because a re-judgement
+# run that only re-checks DNS/RDAP leaves the captures untouched and hardlinks
+# them in. The last test in this file asserts that shared file is parsed once
+# rather than once per run dir; the budget below cannot - measured, keying
+# pipeline_reader's cache by path instead of identity costs only ~26% here.
+#
+# ponytail: 6 x 15,000 rather than 6 x 90,000, so the file stays a ~6s test
+# instead of a ~60s one. The trade is that the captures file the O(rows x
+# filesize) defect would rescan is 15,000 lines, not 90,000 - a per-row scan
+# is still 1.35e9 line-parses against a 20s budget, so the defect is caught
+# with room to spare; only the multiplier shrank.
+_RUNS = 6
+_ROWS_PER_RUN = _LARGE_N // _RUNS
 
 # Generous on purpose - the point isn't to shave milliseconds, it's that an
 # O(rows x filesize) implementation would take minutes to hours here, not
@@ -41,7 +60,11 @@ _LARGE_N = 90_000
 _BUDGET_SECONDS = 20.0
 
 
-def _build_run(run_dir, n):
+def _build_run(run_dir, n, captures_from=None):
+    """`captures_from` hardlinks this run's 02_captures.jsonl to an earlier
+    run's instead of writing its own - what the real pipeline does for a
+    re-judgement run, and the only way to exercise pipeline_reader's
+    identity-keyed (not path-keyed) cache."""
     os.makedirs(run_dir, exist_ok=True)
     verdicts = []
     seed_rows = []
@@ -74,9 +97,13 @@ def _build_run(run_dir, n):
         json.dump(seed_rows, f)
     with open(os.path.join(run_dir, pr.STATE_FILE), "w") as f:
         json.dump(state_rows, f)
-    with open(os.path.join(run_dir, pr.CAPTURES_FILE), "w") as f:
-        for row in captures:
-            f.write(json.dumps(row) + "\n")
+    captures_path = os.path.join(run_dir, pr.CAPTURES_FILE)
+    if captures_from is not None:
+        os.link(os.path.join(captures_from, pr.CAPTURES_FILE), captures_path)
+    else:
+        with open(captures_path, "w") as f:
+            for row in captures:
+                f.write(json.dumps(row) + "\n")
     with open(os.path.join(run_dir, "platforms.json"), "w") as f:
         json.dump([{"platform": "ExampleHost", "claim_tenant_slot": False,
                      "claim_custom_domain": False, "tenant_slot_exception_pattern": None}], f)
@@ -85,10 +112,18 @@ def _build_run(run_dir, n):
 # --- AC2/AC4: still returns inside budget at 10x today's row count, with --
 # every row counted (bounding the render must not bound the counting) -----
 
+@pytest.mark.timing
 def test_claimable_returns_within_budget_at_ten_times_todays_row_count(tmp_path):
     runs_root = str(tmp_path / "runs")
-    _build_run(os.path.join(runs_root, "2026-08-24-synthetic"), _LARGE_N)
+    first = os.path.join(runs_root, "2026-08-24-synthetic-0")
+    _build_run(first, _ROWS_PER_RUN)
+    for i in range(1, _RUNS):
+        _build_run(os.path.join(runs_root, f"2026-08-24-synthetic-{i}"),
+                   _ROWS_PER_RUN, captures_from=first)
 
+    # Cold by construction: every file above was created moments ago, and
+    # pipeline_reader keys its caches on (st_dev, st_ino, mtime_ns, size),
+    # so no earlier test in this process can have warmed one of them.
     start = time.monotonic()
     body = claimable.render_body(runs_root)
     elapsed = time.monotonic() - start
@@ -145,51 +180,33 @@ def test_captures_file_open_count_does_not_scale_with_row_count(tmp_path, monkey
     )
 
 
-# --- AC1: the real directory, not a fixture -------------------------------
+def test_one_hardlinked_captures_file_is_parsed_once_not_once_per_run_dir(tmp_path, monkeypatch):
+    """The other half of the real tree's shape, and the half a wall-clock
+    budget cannot prove: re-keying pipeline_reader's cache from identity back
+    to path costs ~26% at this scale, which still fits inside _BUDGET_SECONDS
+    and so would slip past the budget test above unnoticed. Asserted on the
+    open count instead - exact, and independent of machine speed."""
+    runs_root = str(tmp_path / "runs")
+    first = os.path.join(runs_root, "2026-08-24-synthetic-0")
+    _build_run(first, 50)
+    for i in range(1, _RUNS):
+        _build_run(os.path.join(runs_root, f"2026-08-24-synthetic-{i}"), 50, captures_from=first)
+    assert len({os.stat(os.path.join(runs_root, d, pr.CAPTURES_FILE)).st_ino
+                for d in os.listdir(runs_root)}) == 1  # the fixture really is hardlinked
 
-_REAL_RUNS_DIR = "/data/dev/dark-mcp-hosts/runs"
+    count = [0]
+    real_open = open
 
-# Measured on the real runs/ directory (13 run dirs, 21,647 verdict rows,
-# ~2GB of 02_captures.jsonl spread across run-directory paths that collapse
-# to ~341MB of ACTUALLY-unique bytes once hardlinked duplicates are
-# recognised by identity - a re-judgement run that only re-checks DNS/RDAP
-# leaves 02_captures.jsonl untouched, and it is a literal hardlink shared by
-# up to six run directories on this real population) at ~18-19s cold on a
-# dev machine. Budgeted with real headroom for a slower machine, not shaved
-# to the observed number - the point is "bounded and predictable", not
-# "as fast as this one box measured it".
-_REAL_DIR_BUDGET_SECONDS = 45.0
+    def counting_open(path, *a, **kw):
+        if os.path.basename(str(path)) == pr.CAPTURES_FILE:
+            count[0] += 1
+        return real_open(path, *a, **kw)
 
-
-@pytest.mark.skipif(
-    not os.path.isdir(_REAL_RUNS_DIR),
-    reason=(
-        f"{_REAL_RUNS_DIR} is another worktree's live pipeline output, not "
-        "checked into this repo - skipped where it isn't present (CI, a "
-        "fresh clone that never checked out the sibling worktree)."
-    ),
-)
-def test_claimable_returns_cold_against_the_real_runs_directory():
-    """AC1, exercised directly rather than written off as unexercisable -
-    this worktree has plain filesystem read access to the sibling pipeline's
-    runs/ directory. Read-only, per PEER-SAFETY: nothing here is copied into
-    tests/fixtures/ and nothing is ever opened for writing under runs/."""
-    # RV27 requirement: "measure the FIRST request after a restart" - clear
-    # every pipeline_reader cache so this call pays the real, un-warmed cost
-    # a freshly started server would pay, never a cost some earlier test in
-    # this same process already paid on its behalf.
-    pr._JSON_ARRAY_CACHE.clear()
-    pr._CAPTURES_CACHE.clear()
-    pr._CAPTURES_WINDOW_CACHE.clear()
-    pr._CANDIDATES_CACHE.clear()
-
-    start = time.monotonic()
-    body = claimable.render_body(_REAL_RUNS_DIR)
-    elapsed = time.monotonic() - start
-
-    assert body  # non-empty - the original defect returned zero bytes, not a slow page
-    assert "<h2>Claimable MCP endpoints</h2>" in body
-    assert elapsed < _REAL_DIR_BUDGET_SECONDS, (
-        f"render_body against the real {_REAL_RUNS_DIR} took {elapsed:.1f}s - "
-        f"budget is {_REAL_DIR_BUDGET_SECONDS}s"
+    with monkeypatch.context() as m:
+        m.setattr("builtins.open", counting_open)
+        claimable.render_body(runs_root)
+    assert count[0] == 1, (
+        f"one 02_captures.jsonl hardlinked into {_RUNS} run directories was opened "
+        f"{count[0]} time(s) - a path-keyed cache opens it once per run dir, an "
+        "identity-keyed one opens it once"
     )

@@ -30,6 +30,15 @@ _PATH_ENV_VARS = [
 ]
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "timing: asserts a wall-clock budget, so it measures the machine as much "
+        "as the code and goes flaky under CPU contention. Run it serially - "
+        "`-m 'not timing'` under any parallel runner, then the timing tests alone.",
+    )
+
+
 @pytest.fixture(autouse=True)
 def _isolate_darkhosts_paths(monkeypatch, tmp_path):
     for name in _PATH_ENV_VARS:
