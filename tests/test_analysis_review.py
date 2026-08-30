@@ -8,6 +8,7 @@ import http.client
 import json
 import os
 import re
+import subprocess
 import threading
 
 from analysis import load, review, server
@@ -186,30 +187,33 @@ def test_groups_render_smallest_first_by_document_position(tmp_path):
 def test_unlisted_platform_still_groups_with_the_right_count(tmp_path):
     runs_root = str(tmp_path / "runs")
     platform_name = "QuantumFooBarPlatform"
-    # Confirm the fixture's own premise: this name is not in platforms.json
-    # or anywhere else in the repo's source.
+    # Confirm the fixture's own premise: this name is not in platforms.json or
+    # anywhere else in the repo's LIVE source. The tracked set IS that scope -
+    # the guard catches a hardcoded platform list, and a hardcoded list only
+    # ships if it is committed. The os.walk this replaced read every gitignored
+    # byte in the tree too (runs/, out/, data/: 4.7 GB, 33s) to reach the same
+    # ~500 source files. Same NUL-terminated `git ls-files -z` idiom as
+    # tests/test_detection_only.py, for the same reason: a tracked filename can
+    # contain a space but never a NUL.
     repo_root = os.path.dirname(HERE)
-    for dirpath, _dirnames, filenames in os.walk(repo_root):
-        # "archive" joins the list for the same reason progress.txt is exempt
-        # below: it holds CLOSED records - the v1 PRD and its narration log -
-        # which quote this fixture's sentinel while describing this very test.
-        # The guard catches a hardcoded platform list in LIVE source; nothing
-        # under archive/ is live source.
-        if any(part in dirpath for part in (".git", "snapshots", "analysis-db", "__pycache__", "archive")):
+    tracked = [p for p in subprocess.run(
+        ["git", "-C", repo_root, "ls-files", "-z"],
+        capture_output=True, text=True, check=True).stdout.split("\0") if p]
+    for rel in tracked:
+        # archive/ holds CLOSED records - the v1 PRD and its narration log - and
+        # progress.txt is the ralph loop's live narration log. Both necessarily
+        # quote this fixture's sentinel while describing this very test, and
+        # neither is the "hardcoded platform list" the assertion exists to catch.
+        if rel.startswith("archive/") or os.path.basename(rel) in (
+                os.path.basename(__file__), "progress.txt"):
             continue
-        for filename in filenames:
-            # progress.txt is the ralph loop's narration log, not a source list: it
-            # necessarily quotes this fixture's own sentinel string when describing
-            # this very test, which is not the "hardcoded platform list" the
-            # assertion exists to catch.
-            if filename in (os.path.basename(__file__), "progress.txt"):
-                continue
-            path = os.path.join(dirpath, filename)
-            try:
-                with open(path, "r", errors="ignore") as f:
-                    assert platform_name not in f.read(), path
-            except (UnicodeDecodeError, IsADirectoryError, PermissionError):
-                continue
+        try:
+            # ponytail: no suffix skip-list for binaries - the five tracked PNGs
+            # are exactly the files that raise here, so the except covers them.
+            with open(os.path.join(repo_root, rel), "r") as f:
+                assert platform_name not in f.read(), rel
+        except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
+            continue
 
     rows = [
         _verdict_row(f"quantum{i}.example:443", f"quantum{i}.example", "RESOLVES",
