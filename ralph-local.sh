@@ -5,12 +5,40 @@
 #   SCRIPT does every commit in plain bash (a git process spawned by the script is
 #   not routed through the tool-permission layer).
 #
-# Advancement is keyed off prd.json's pass-count (the verifier setting passes:true),
+# Advancement is keyed off $PRD's pass-count (the verifier setting passes:true),
 # NOT off any stdout marker. Story selection honours depends_on + priority per this
 # PRD's loop_instructions. Each agent run is bounded by `timeout`; a story that fails
 # MAX_RETRIES times pauses the loop for human intervention rather than spinning.
 #
 # Usage: ./ralph-local.sh [max-iterations]
+# ---------------------------------------------------------------------------
+# Which PRD, which log. Defaults are the historical names, so a repo with no
+# ralph.env behaves exactly as before - this file stays IDENTICAL across repos
+# and the per-repo difference lives in ralph.env, which is three lines.
+#
+# The census console repo names its own because it once carried a byte-identical
+# copy of the pipeline's prd.json: two repos, two loops, same filenames, same
+# content, and nothing to tell an agent which project it was in. Distinct names
+# make a wrong-repo start a MISSING FILE instead of silent wrong work.
+# ---------------------------------------------------------------------------
+[ -f ./ralph.env ] && . ./ralph.env
+PRD=${PRD:-prd.json}
+PROGRESS=${PROGRESS:-progress.txt}
+[ -f "$PRD" ] || { echo "no $PRD in $PWD - wrong directory?" >&2; exit 2; }
+
+# WARN, never block: the check can itself be wrong, and a loop that refuses to
+# start on a bad guard is worse than one that starts loudly. Fires only when
+# ralph.env names an expectation.
+if [ -n "${EXPECT_PROJECT:-}" ]; then
+  HAVE=$(python3 -c "import json;print(json.load(open('$PRD')).get('project',''))")
+  if [ "$HAVE" != "$EXPECT_PROJECT" ]; then
+    echo "!! $PRD says project=$HAVE, ralph.env expects $EXPECT_PROJECT." >&2
+    echo "!! If that is the sibling repo's PRD, STOP - the loop will implement" >&2
+    echo "!! its stories against this tree and commit them. Continuing in 10s." >&2
+    sleep 10
+  fi
+fi
+
 MAX_ITERATIONS=${1:-40}
 MAX_RETRIES=3
 AGENT_TIMEOUT=1800          # per agent invocation, seconds
@@ -19,15 +47,15 @@ if [ -f "$LOCK" ]; then echo "lock exists ($LOCK); delete to force-start"; exit 
 echo $$ > "$LOCK"
 trap 'rm -f "$LOCK"' EXIT
 
-TOTAL=$(python3 -c "import json;print(len(json.load(open('prd.json'))['stories']))")
-allpass()  { python3 -c "import json;print('YES' if all(s['passes'] for s in json.load(open('prd.json'))['stories']) else 'NO')"; }
-passcount(){ python3 -c "import json;print(sum(1 for s in json.load(open('prd.json'))['stories'] if s['passes']))"; }
+TOTAL=$(python3 -c "import json;print(len(json.load(open('$PRD'))['stories']))")
+allpass()  { python3 -c "import json;print('YES' if all(s['passes'] for s in json.load(open('$PRD'))['stories']) else 'NO')"; }
+passcount(){ python3 -c "import json;print(sum(1 for s in json.load(open('$PRD'))['stories'] if s['passes']))"; }
 # highest-priority story whose passes is false, whose depends_on all pass, and
 # which is NOT parked ($PARKED = space-separated ids exhausted after MAX_RETRIES).
 nextstory(){ PARKED="$1" python3 -c "
 import json, os
 parked=set(os.environ.get('PARKED','').split())
-d=json.load(open('prd.json'))['stories']
+d=json.load(open('$PRD'))['stories']
 done={s['id'] for s in d if s['passes']}
 c=[s for s in d if not s['passes'] and s['id'] not in parked
    and all(x in done for x in s.get('depends_on',[]))]
@@ -60,14 +88,14 @@ wait_quota() {  # sleep until the reset time the message names, then return so c
   sleep "$w"
 }
 
-IMPL_PROMPT='@prd.json @progress.txt @CLAUDE.md @DASHBOARD.md
+IMPL_PROMPT='@'"$PRD"' @'"$PROGRESS"' @CLAUDE.md @DASHBOARD.md
 
 You are the IMPLEMENTER. Work on exactly ONE story per run.
 
 YOU GET EXACTLY ONE TURN. There is no next turn: this is a headless run and nothing you defer
 will ever resume. Never end your turn saying you will wait for, check back on, or report after a
 background task. Run every command in the FOREGROUND to completion, or do not start it. If a step
-would take longer than your budget, it does not belong in this story - say so in progress.txt.
+would take longer than your budget, it does not belong in this story - say so in '"$PROGRESS"'.
 
 1. Pick the highest-priority story where passes:false whose depends_on all pass.
 2. Before coding, write one sentence per acceptance criterion on how you will verify it.
@@ -81,14 +109,14 @@ would take longer than your budget, it does not belong in this story - say so in
    the counts are a derived tripwire.
 4. DESIGN-REFERENCE-FIRST for every D story: Read mockup.html at the repo root before
    you write any renderer. It is the design the USER APPROVED before implementation began,
-   and prd.json'"'"'s design_reference block plus each D story'"'"'s first requirement name the
+   and '"$PRD"''"'"'s design_reference block plus each D story'"'"'s first requirement name the
    section it covers. Reproduce its structure, wording, column set and — critically — WHERE
    each caveat sits; a caveat moved into a footnote is a failed story. Its aggregate numbers
    are real (measured over the four loaded snapshots) and usable as expected values; its
    hostnames are synthetic and must never appear in output. It has no server, no queries and
    no data layer, and its CSS is a sketch: reproduce the shape, do not copy it as code.
    Where a requirement and the mockup disagree the REQUIREMENT wins — record the deviation
-   in progress.txt.
+   in '"$PROGRESS"'.
 5. DO-NOT-BUILD stories exist: some stories record a dead end and FORBID building a
    thing (its acceptance criterion is phrased so that building it FAILS review).
    Satisfy such a story by documenting the recorded result + honoring its constraint,
@@ -111,7 +139,7 @@ would take longer than your budget, it does not belong in this story - say so in
 IMPORTANT GIT RULE: Do NOT run git at all (commit/checkout/branch/reset/add). The
 orchestrator handles ALL git. git commit is denied for you anyway; do not attempt it.
 
-9. Append to progress.txt:
+9. Append to '"$PROGRESS"':
    ## [ID] - [Title]
    ### What was implemented / Files changed / Learnings
    READY_FOR_VERIFICATION: [ID]
@@ -119,7 +147,7 @@ orchestrator handles ALL git. git commit is denied for you anyway; do not attemp
 DO NOT set passes:true (verifier'"'"'s job). One story only.
 If every story already has passes:true, print exactly: <promise>COMPLETE</promise>'
 
-VERIFIER_PROMPT='@prd.json @progress.txt @CLAUDE.md @DASHBOARD.md
+VERIFIER_PROMPT='@'"$PRD"' @'"$PROGRESS"' @CLAUDE.md @DASHBOARD.md
 
 You are the VERIFIER. Be adversarial. You did NOT write the implementation.
 
@@ -133,14 +161,14 @@ never a deferral.
    failed for a missing marker while their work was correct - the marker tells you WHAT to
    check, so when the diff already tells you, its absence costs a retry and fixes nothing.
 0b. ORCHESTRATOR FILINGS SHARE THE IMPLEMENTER'"'"'S COMMIT BY DESIGN. The orchestrating session
-   edits prd.json while this loop runs, and `git add -A` sweeps those edits into whichever
+   edits '"$PRD"' while this loop runs, and `git add -A` sweeps those edits into whichever
    commit is open. A commit that both implements a story AND adds new stories with
    passes:false is therefore NOT the implementer collapsing roles. An orchestrator filing
    adds whole new story objects, touches no source or test file, and never sets passes:true.
    Judge the implementer on the SOURCE and TEST files in the diff only. Still a real
    violation: an implementer setting passes:true, running git, or doing two stories of work.
-1. Find the story marked READY_FOR_VERIFICATION in progress.txt; read its acceptance
-   criteria in prd.json.
+1. Find the story marked READY_FOR_VERIFICATION in '"$PROGRESS"'; read its acceptance
+   criteria in '"$PRD"'.
 2. For EACH criterion print "CRITERION: ..." then "VERDICT: PASS/FAIL — reason".
    Verify against the ACTUAL code and by running pytest yourself, not the implementer'"'"'s
    claims. A hanging/live-network/claude-spawning test is an automatic FAIL. Confirm the
@@ -154,16 +182,16 @@ never a deferral.
    - For a D story, open mockup.html and check the rendered output against the section it
      covers: same structure, same column set, each caveat adjacent to the number it
      qualifies rather than demoted to a footnote, no synthetic mockup hostname leaking into
-     real output. A deviation is a FAIL unless progress.txt records it and a story
+     real output. A deviation is a FAIL unless '"$PROGRESS"' records it and a story
      requirement justifies it.
    - If any external/scratchpad document (a /tmp or scratchpad path) was copied into the
      repo, FAIL — those are written fresh, never vendored.
 3. If ALL criteria pass AND the suite is green:
-   - Set passes:true for this story in prd.json (edit the file).
-   - Append to progress.txt: VERIFIED_PASS: [ID] — [what was checked]
+   - Set passes:true for this story in '"$PRD"' (edit the file).
+   - Append to '"$PROGRESS"': VERIFIED_PASS: [ID] — [what was checked]
 4. If ANYTHING fails:
    - Leave passes:false.
-   - Append to progress.txt: VERIFIED_FAIL: [ID] — [specific criterion + what was wrong]'
+   - Append to '"$PROGRESS"': VERIFIED_FAIL: [ID] — [specific criterion + what was wrong]'
 
 echo "Starting local Ralph (orchestrator-commit, depends_on-aware), max $MAX_ITERATIONS iterations"
 i=1
