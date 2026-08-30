@@ -24,7 +24,7 @@ import os
 import sqlite3
 import tempfile
 
-from . import derive, inventory
+from . import derive, inventory, pipeline_reader
 
 SNAPSHOTS_ROOT = "snapshots"
 DB_DIR = "analysis-db"
@@ -536,7 +536,12 @@ def load_snapshot(snapshot_dir, db_path=None, with_captures=False):
                 (
                     r["target_id"], r["host"], r["resolution_status"],
                     r["rdap_status"], r["judged_host"],
-                    int(r["verdict"]["takeoverable"]), r["verdict"]["method"],
+                    # The column still stores the old single boolean, and
+                    # `is_claim` IS that boolean - so no migration. ponytail:
+                    # the column conflates the two axes the way the field did;
+                    # widen it to served + claimable_grade when a query needs
+                    # to tell "nothing there" from "mechanism is open".
+                    int(pipeline_reader.is_claim_any_shape(r["verdict"])), r["verdict"]["method"],
                     r["verdict"]["platform"], r["verdict"]["confidence"],
                     int(r["verdict"]["review"]), r.get("provenance"),
                     r.get("checked_at"), arm, snapshot_id,

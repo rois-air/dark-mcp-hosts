@@ -4,7 +4,9 @@ Takeoverable rung (mockup.html #funnel, bottom stage).
 The watcher (watch.py, owned by the peer session "running pipeline") writes
 one dated JSON file per run: {date, names_watched, dark, sources,
 takeoverable[], dark_not_takeoverable[]}. This module only reads that file
-and renders it - it computes no verdict, calls nothing from s4_takeover, and
+and renders it - it computes no verdict of its own. It imports `is_claim`,
+stage 4's own name for "would we publish this", precisely so it cannot
+drift from the judge; it derives nothing further from that, and
 opens no socket. Never write inside snapshots/; this module makes no writes
 at all.
 
@@ -31,7 +33,7 @@ import json
 import os
 import re
 
-from . import payload
+from . import payload, pipeline_reader
 
 _DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})\.json$")
 
@@ -90,17 +92,55 @@ def _e(value):
 _WIDE_DARK_STATUSES = {"NO_DNS", "DANGLING_CNAME", "DEAD_A_RECORD"}
 
 
+def _occupied(row):
+    """"Is something serving on this name?" - which post-split is already
+    settled before this function is reached, and that is the point.
+
+    D51 read `resolution_status not in _WIDE_DARK_STATUSES` as "this row no
+    longer calls itself dark". That worked while resolution and vacancy were one
+    axis. Post-split they are two, and a name that RESOLVES while serving
+    NOTHING is the dangling-app shape - the most actionable finding there is,
+    not a stale one. DNS still points at it, so claiming it WOULD intercept.
+    Measured on watch/2026-08-26.json, the old predicate named two of those,
+    telling the reader to discount the two best findings in the file. (It was
+    not the null resolution_status doing it: spelled RESOLVES they still flag,
+    and so would every future resolving-vacant row.)
+
+    So for a post-split row this returns False, always: `is_claim` requires
+    served == NOTHING, so a claimable row is a vacant row by construction and
+    the caveat cannot fire. Note it is the caveat's PREMISE that is constant
+    here, not merely its field - the sentence it renders asserts "something is
+    still serving on it", which is the `served` axis, and stage 4 has already
+    excluded every row where that is true. Driving it off resolution_status
+    instead would re-merge the two axes the split separated, and would print
+    "would intercept no client" over the resolving-vacant rows, the ones that
+    demonstrably WOULD intercept. It is not dead code - it is the caveat correctly
+    declining to render, and stage 4 now enforces at the source what D51 was
+    compensating for downstream.
+
+    Pre-split rows have no `served`. There resolution_status really was the
+    fresher of the two readings, and the caveat still does its original job.
+
+    ponytail: when the pre-split archive is gone, this whole caveat goes with
+    it - same trigger as is_claim_any_shape's second branch.
+    """
+    verdict = row.get("verdict")
+    if isinstance(verdict, dict) and "served" in verdict:
+        return verdict["served"] == "APP"
+    return row.get("resolution_status") not in _WIDE_DARK_STATUSES
+
+
 def _overstatement_candidates(dark_rows):
-    """D51: verdict.takeoverable=True rows whose OWN resolution_status is
-    not one of the three wide-dark reasons - a name judged takeoverable from
-    a stale/historic dark reading that this row itself no longer calls dark
+    """D51: claimable rows that are nonetheless OCCUPIED - a name judged
+    claimable from a stale/historic reading that something is now serving on
     (coppertruth.net is the real-world worked example, but nothing here
     names it specifically - a run with no such row renders no caveat rather
-    than a stale name)."""
+    than a stale name). Pre-split archive rows only; see _occupied.
+    """
     return sorted({
         r["host"] for r in dark_rows
-        if (r.get("verdict") or {}).get("takeoverable")
-        and r.get("resolution_status") not in _WIDE_DARK_STATUSES
+        # `is_claim`, not the removed `takeoverable` field - see verify_queue.
+        if pipeline_reader.is_claim_any_shape(r.get("verdict")) and _occupied(r)
     })
 
 
@@ -114,9 +154,9 @@ def _overstatement_caveat_html(dark_rows):
     plural_verb = "carries" if len(hosts) == 1 else "carry"
     return (
         f" And the count above overstates what is actionable: {named} {verb} been "
-        f"judged takeoverable, yet {pronoun} {plural_verb} a resolution_status this "
-        f"run does not itself call dark — registering {pronoun} would intercept no "
-        f"client. Check the <b>Sources</b> column below to separate published names "
+        f"judged claimable, yet something is still serving on {pronoun} — "
+        f"registering {pronoun} would intercept no client. Check the "
+        f"<b>Sources</b> column below to separate published names "
         f"from scanner artefacts."
     )
 

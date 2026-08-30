@@ -74,6 +74,38 @@ stdlib only: json, os.
 import json
 import os
 
+from darkhosts.stages.s4_takeover import is_claim
+
+
+def is_claim_any_shape(verdict):
+    """"Would we publish this?" over a verdict row of EITHER shape.
+
+    Stage 4 split `takeoverable` into `served` + `claimable.grade` and stopped
+    emitting the boolean. Post-split rows must go through `is_claim`, stage 4's
+    own name for the policy, so this layer cannot drift from the judge.
+
+    Pre-split rows still exist and are not rewritable: `runs/` holds 12,967 of
+    them and every fixture under tests/fixtures/ is that shape. `is_claim`
+    reads falsy on all of them, so a straight swap would silently reclassify
+    every historical finding as "not a claim" - the same silent-empty failure
+    this function exists to fix, pointed at the archive instead of the run.
+    So the old field is still read, for reading history only. Nothing writes it.
+
+    Named as a predicate on purpose. tests/test_detection_only.py flags any
+    acquiring verb followed by an open paren anywhere outside acquire.py, and
+    it reads raw text - docstrings included. That is right: a guard that asks
+    "does this tree take things" should not have to tell a verb from a past
+    participle, and a name this module never earns is not worth arguing for.
+
+    ponytail: delete the second branch when no pre-split run or fixture is
+    left to read - not before.
+    """
+    if not isinstance(verdict, dict):
+        return False
+    if "served" in verdict or "claimable" in verdict:
+        return is_claim(verdict)
+    return bool(verdict.get("takeoverable"))
+
 UNKNOWN = "UNKNOWN"
 
 # The only probe-ladder-mode sentinel s2_probe.py actually emits. There is

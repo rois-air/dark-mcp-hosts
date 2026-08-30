@@ -74,9 +74,18 @@ def load_verdict_rows(runs_dir):
 
 
 def verify_queue(rows):
-    """Rows the judge called takeoverable - must not be published as a
-    finding until a human has looked at the evidence."""
-    return [r for r in rows if (r.get("verdict") or {}).get("takeoverable")]
+    """Rows the judge called claimable - must not be published as a
+    finding until a human has looked at the evidence.
+
+    Reads `is_claim`, not a `takeoverable` field: stage 4 split that boolean
+    into `served` + `claimable.grade` and stopped emitting it. The old `.get`
+    returned falsy for every post-split row, so this queue went silently empty
+    - and an empty verify queue is indistinguishable from a clean run, which
+    is why it survived. Never re-derive the expression here; drift between the
+    judge and this queue is the bug the split was meant to end.
+    """
+    return [r for r in rows
+            if pipeline_reader.is_claim_any_shape(r.get("verdict"))]
 
 
 def resolve_queue(rows):
